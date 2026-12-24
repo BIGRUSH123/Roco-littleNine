@@ -526,3 +526,81 @@ def test_cuda_graph_inference_parity_and_live_weight_update():
         run_pair(m_v2)
     finally:
         server.stop()
+
+
+def test_mixed_roster_pool_and_tiered_pfsp_weighted_chunks():
+    """验证 mixed 混合阵容池（meta 跨队+随机 6v6+严格 OOD 留出）、三档阶梯 PFSP 与工时均衡分块。"""
+    train_rosters, transfer_rosters = build_roster_pool(
+        "mixed", num_rosters=8, seed=2026, team_size=6, random_frac=0.30
+    )
+    # 8 支 meta 队跨队=64 组，按 30% 随机占比混入 ~27 组随机队 → 共 ~91 组
+    assert len(train_rosters) >= 85
+    # 留出集为剩余未参与训练的 meta 队跨队组合
+    assert len(transfer_rosters) >= 36
+
+    # 三档规则阶梯 PFSP：单轮最多 1 档规则 + 1 个快照，且慢规则配额受 cap 保护
+    pool = PFSPPool(rule_kinds=("rule_fast", "rule", "rule_v3"))
+    pool.add_checkpoint("snap_01", max_snapshots=6)
+    pool.add_checkpoint("snap_02", max_snapshots=6)
+    pool.win_ema["rule_v3:default"] = 0.15
+    pool.win_ema["rule_fast:default"] = 0.90
+
+    rng = random.Random(99)
+    seen_rules: set[str] = set()
+    for _ in range(40):
+        plan = pool.sample_update_plan(100, rng, slow_rule_cap_frac=0.35)
+        assert len(plan) == 2
+        assert sum(c for _, c in plan) == 100
+        (rule_opp, n_rule), (snap_opp, n_snap) = plan
+        assert rule_opp[0] in ("rule_fast", "rule", "rule_v3")
+        assert snap_opp[0] == "model"
+        assert n_rule >= 1 and n_snap >= 1
+        if rule_opp[0] in ("rule", "rule_v3"):
+            assert n_rule <= 35
+        seen_rules.add(rule_opp[0])
+    assert "rule_v3" in seen_rules
+
+    # 工时均衡分块：慢规则（权重 3.0）每个 worker 分到的局数应少于快自博弈（权重 1.0）
+    fake_tasks = [{"opp_spec": ("rule_v3", "default")}] * 40 + [{"opp_spec": ("model", "snap_01")}] * 120
+    chunks = SpireVecWorkerPool._partition_weighted_chunks(fake_tasks, 8)
+    assert len(chunks) == 8
+    assert sum(len(c) for c in chunks) == 160
+    assert len(chunks[0]) < len(chunks[-1])
+
+
+def test_random_lead_rotation_and_rule_v3_opponent():
+    """验证随机首发位交换进场与 FrozenRuleAgentV3 对手在无头对局下稳定运行。"""
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=2, seed=42, team_size=4)
+    torch.manual_seed(5)
+    model = SpireBattleNet(d_model=64, num_layers=1, nhead=4).eval()
+    factory = SimFactory()
+    ev = TorchEvaluator(model, "cpu")
+    task = {
+        "model_path": "live",
+        "pair": 0,
+        "side": "A",
+        "roster_idx": 0,
+        "matchup": rosters[0],
+        "lineup_hash": "h0",
+        "battle_seed": 123,
+        "policy_seed": 456,
+        "max_turns": 15,
+        "stochastic": False,
+        "record": True,
+        "opp_spec": ("rule_v3", "default"),
+        "gamma": 0.99,
+        "gae_lambda": 0.95,
+        "pbrs_scale": 1.0,
+        "lives_weight": 0.4,
+        "hp_weight": 0.2,
+        "lead_a": 2,
+        "lead_b": 1,
+        "restart": None,
+        "collect_restart": True,
+    }
+    row, recs, rst = _run_one_game_core(task, factory, lambda _ref: ev)
+    assert row["opp_key"] == "rule_v3:default"
+    assert row["turns"] >= 1
+    assert len(recs) >= 1
+    if rst is not None:
+        assert rst.lead_a == 2 and rst.lead_b == 1

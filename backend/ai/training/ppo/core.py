@@ -196,21 +196,34 @@ def update_ema(ema_model: SpireBattleNet, live_model: SpireBattleNet, decay: flo
         p_ema.mul_(decay).add_(p_live, alpha=1.0 - decay)
 
 
-class PFSPPool:
-    """Prioritized Fictitious Self-Play：按 (1 - win_rate)^2 + 0.1 加权采样对手。"""
+_SLOW_RULE_KINDS = frozenset({"rule", "rule_v3"})
 
-    def __init__(self, base_rule_kind: str = "rule_fast"):
-        self.opponents: list[tuple[str, str]] = [(base_rule_kind, "default")]
-        self.win_ema: dict[str, float] = {f"{base_rule_kind}:default": 0.5}
+
+class PFSPPool:
+    """Prioritized Fictitious Self-Play：按 (1 - win_rate)^2 + floor 加权采样规则阶梯与历史快照。"""
+
+    def __init__(
+        self,
+        base_rule_kind: str = "rule_fast",
+        rule_kinds: tuple[str, ...] | list[str] | None = None,
+    ):
+        kinds = tuple(rule_kinds) if rule_kinds else (base_rule_kind,)
+        self.rule_opponents: list[tuple[str, str]] = [(k, "default") for k in kinds]
+        self.snapshots: list[tuple[str, str]] = []
+        self.win_ema: dict[str, float] = {f"{k}:default": 0.5 for k in kinds}
+
+    @property
+    def opponents(self) -> list[tuple[str, str]]:
+        return [*self.rule_opponents, *self.snapshots]
 
     def add_checkpoint(self, path: str, max_snapshots: int = 6) -> str | None:
         key = f"model:{path}"
         if key in self.win_ema:
             return None
-        self.opponents.append(("model", path))
+        self.snapshots.append(("model", path))
         self.win_ema[key] = 0.5
-        if len(self.opponents) > 1 + max_snapshots:
-            removed = self.opponents.pop(1)
+        if len(self.snapshots) > max_snapshots:
+            removed = self.snapshots.pop(0)
             self.win_ema.pop(f"{removed[0]}:{removed[1]}", None)
             return removed[1]
         return None
@@ -224,37 +237,58 @@ class PFSPPool:
                 mean_s = float(np.mean(scores))
                 self.win_ema[key] = (1.0 - alpha) * self.win_ema[key] + alpha * mean_s
 
+    def rule_win_rates(self) -> dict[str, float]:
+        return {k: self.win_ema.get(f"{k}:{r}", 0.5) for k, r in self.rule_opponents}
+
     def sample(self, rng: random.Random) -> tuple[str, str]:
+        opps = self.opponents
         weights = []
-        for kind, ref in self.opponents:
+        for kind, ref in opps:
             wr = self.win_ema.get(f"{kind}:{ref}", 0.5)
             w = (1.0 - wr) ** 2 + (0.25 if kind != "model" else 0.1)
             weights.append(w)
-        return rng.choices(self.opponents, weights=weights, k=1)[0]
+        return rng.choices(opps, weights=weights, k=1)[0]
 
-    def sample_update_plan(self, n_pairs: int, rng: random.Random) -> list[tuple[tuple[str, str], int]]:
-        """为整轮更新生成不分裂 GPU batch 的对手配额计划。"""
-        rule_opp = self.opponents[0]
-        snaps = self.opponents[1:]
-        if not snaps or n_pairs <= 0:
-            return [(rule_opp, n_pairs)]
+    def sample_update_plan(
+        self,
+        n_pairs: int,
+        rng: random.Random,
+        *,
+        slow_rule_cap_frac: float = 0.35,
+    ) -> list[tuple[tuple[str, str], int]]:
+        """为整轮更新生成不分裂 GPU batch 的对手配额计划（最多 1 档规则 + 1 个历史快照）。"""
+        if n_pairs <= 0:
+            return [(self.rule_opponents[0], n_pairs)]
 
-        rule_wr = self.win_ema.get(f"{rule_opp[0]}:{rule_opp[1]}", 0.5)
-        w_rule = (1.0 - rule_wr) ** 2 + 0.25
+        rule_floor = 0.25 if len(self.rule_opponents) == 1 else 0.20
+        rule_weights = [
+            (1.0 - self.win_ema.get(f"{k}:{r}", 0.5)) ** 2 + rule_floor
+            for k, r in self.rule_opponents
+        ]
+        chosen_rule = rng.choices(self.rule_opponents, weights=rule_weights, k=1)[0]
+
+        if not self.snapshots:
+            return [(chosen_rule, n_pairs)]
+
+        w_rule_eff = sum(rule_weights) / max(1, len(rule_weights))
         snap_weights = [
             (1.0 - self.win_ema.get(f"{k}:{r}", 0.5)) ** 2 + 0.1
-            for k, r in snaps
+            for k, r in self.snapshots
         ]
         w_snap_sum = sum(snap_weights)
-        chosen_snap = rng.choices(snaps, weights=snap_weights, k=1)[0]
+        chosen_snap = rng.choices(self.snapshots, weights=snap_weights, k=1)[0]
 
         if n_pairs == 1:
-            opp = rule_opp if rng.random() < (w_rule / (w_rule + w_snap_sum)) else chosen_snap
+            opp = chosen_rule if rng.random() < (w_rule_eff / (w_rule_eff + w_snap_sum)) else chosen_snap
             return [(opp, 1)]
 
-        n_rule = round(n_pairs * (w_rule / (w_rule + w_snap_sum)))
+        n_rule = round(n_pairs * (w_rule_eff / (w_rule_eff + w_snap_sum)))
+        # 强规划规则（rule / rule_v3）单局约 14x 慢于 rule_fast，封顶配额使其与同轮自博弈工时均衡
+        if chosen_rule[0] in _SLOW_RULE_KINDS and slow_rule_cap_frac > 0:
+            cap = max(1, round(n_pairs * slow_rule_cap_frac))
+            n_rule = min(n_rule, cap)
         n_rule = max(1, min(n_pairs - 1, n_rule))
-        return [(rule_opp, n_rule), (chosen_snap, n_pairs - n_rule)]
+        return [(chosen_rule, n_rule), (chosen_snap, n_pairs - n_rule)]
 
 
 def _lineup_hash(matchup: tuple) -> str:

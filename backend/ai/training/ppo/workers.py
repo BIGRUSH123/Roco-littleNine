@@ -23,6 +23,7 @@ from backend.ai.models.spire.spire_vec_server import (
 from backend.ai.search.evaluator import TorchEvaluator
 from backend.ai.training.ppo.agents import (
     FrozenRuleAgent,
+    FrozenRuleAgentV3,
     RestartSpec,
     SpirePolicyAgent,
     _ActionRecorder,
@@ -62,6 +63,8 @@ def _make_opponent(opp_spec: tuple[str, str], side: str, player, policy_seed: in
         return FrozenRuleAgent(side, player, strategy=strat)
     if kind == "rule":
         return FrozenRuleAgent(side, player)
+    if kind == "rule_v3":
+        return FrozenRuleAgentV3(side, player)
     if kind == "model":
         ev = eval_factory(ref)
         return SpirePolicyAgent(
@@ -93,9 +96,11 @@ def _run_one_game_core(
     hp_w: float = task["hp_weight"]
     restart: RestartSpec | None = task.get("restart")
     collect_restart: bool = bool(task.get("collect_restart", False))
+    lead_a: int = int(restart.lead_a if restart is not None else task.get("lead_a", 0))
+    lead_b: int = int(restart.lead_b if restart is not None else task.get("lead_b", 0))
 
     random.seed(battle_seed)
-    battle = _build_battle_with_lives(factory, matchup)
+    battle = _build_battle_with_lives(factory, matchup, lead_a=lead_a, lead_b=lead_b)
     used_restart = False
 
     if restart is not None and restart.restart_turn > 0:
@@ -114,7 +119,7 @@ def _run_one_game_core(
             used_restart = True
         else:
             random.seed(battle_seed)
-            battle = _build_battle_with_lives(factory, matchup)
+            battle = _build_battle_with_lives(factory, matchup, lead_a=lead_a, lead_b=lead_b)
 
     player = battle.player_a if side == "A" else battle.player_b
     opp_player = battle.player_b if side == "A" else battle.player_a
@@ -172,6 +177,8 @@ def _run_one_game_core(
             repl_a=list(rec_a.replacements),
             actions_b=list(rec_b.actions),
             repl_b=list(rec_b.replacements),
+            lead_a=lead_a,
+            lead_b=lead_b,
         )
 
     row = {
@@ -338,18 +345,56 @@ class SpireVecWorkerPool:
     def unregister_model(self, model_id: str) -> None:
         self.server.unregister_model(model_id)
 
+    @staticmethod
+    def _partition_weighted_chunks(tasks: list[dict], n_active: int) -> list[list[tuple[int, dict]]]:
+        """按估算单局工时切分连续块：慢规划规则与快自博弈工时均衡，且同模型保持连续不分裂批。"""
+        weights = [
+            3.0 if t.get("opp_spec", ("rule_fast", ""))[0] in ("rule", "rule_v3") else 1.0
+            for t in tasks
+        ]
+        if n_active <= 1 or len(set(weights)) <= 1:
+            base_size, rem = divmod(len(tasks), n_active)
+            chunks: list[list[tuple[int, dict]]] = []
+            cursor = 0
+            for wid in range(n_active):
+                sz = base_size + (1 if wid < rem else 0)
+                chunks.append([(i, tasks[i]) for i in range(cursor, cursor + sz)])
+                cursor += sz
+            return chunks
+
+        total_w = sum(weights)
+        chunks = []
+        cursor = 0
+        rem_w = total_w
+        n = len(tasks)
+        for wid in range(n_active):
+            slots_left = n_active - wid
+            if slots_left == 1:
+                chunks.append([(i, tasks[i]) for i in range(cursor, n)])
+                break
+            target = rem_w / slots_left
+            cur: list[tuple[int, dict]] = []
+            acc = 0.0
+            max_end = n - (slots_left - 1)
+            while cursor < max_end:
+                w = weights[cursor]
+                if cur and acc + w > target and (acc + w - target) > (target - acc):
+                    break
+                cur.append((cursor, tasks[cursor]))
+                acc += w
+                cursor += 1
+                if acc >= target:
+                    break
+            chunks.append(cur)
+            rem_w -= acc
+        return chunks
+
     def collect(self, tasks: list[dict]) -> list[tuple[dict, list[dict], RestartSpec | None]]:
         if not tasks:
             return []
         min_per_worker = min(8, self.envs_per_worker)
         n_active = min(self.num_workers, max(1, (len(tasks) + min_per_worker - 1) // min_per_worker))
-        base_size, rem = divmod(len(tasks), n_active)
-        chunks: list[list[tuple[int, dict]]] = []
-        cursor = 0
-        for wid in range(n_active):
-            sz = base_size + (1 if wid < rem else 0)
-            chunks.append([(i, tasks[i]) for i in range(cursor, cursor + sz)])
-            cursor += sz
+        chunks = self._partition_weighted_chunks(tasks, n_active)
 
         self.server.set_expected_workers(n_active)
         for wid, pairs in enumerate(chunks):

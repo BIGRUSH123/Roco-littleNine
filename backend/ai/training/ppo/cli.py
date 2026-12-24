@@ -24,6 +24,7 @@ import torch
 from backend.ai.models.spire.spire_model import SpireBattleNet
 from backend.ai.training.ppo.agents import (
     FrozenRuleAgent,
+    FrozenRuleAgentV3,
     RestartSpec,
     SpirePolicyAgent,
     _ActionRecorder,
@@ -59,6 +60,7 @@ from backend.ai.training.ppo.workers import (
 __all__ = [
     "terminal_result",
     "FrozenRuleAgent",
+    "FrozenRuleAgentV3",
     "_pair_values",
     "paired_summary",
     "RestartSpec",
@@ -114,7 +116,11 @@ def run(args) -> dict:
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
 
     train_rosters, transfer_rosters = build_roster_pool(
-        args.roster_mode, args.num_rosters, args.seed, team_size=args.team_size
+        args.roster_mode,
+        args.num_rosters,
+        args.seed,
+        team_size=args.team_size,
+        random_frac=float(getattr(args, "random_frac", 0.30)),
     )
     train_hashes = [_lineup_hash(m) for m in train_rosters]
     transfer_hashes = [_lineup_hash(m) for m in transfer_rosters]
@@ -138,9 +144,15 @@ def run(args) -> dict:
     base_path = str(out / "baseline.pt")
     model.save(base_path)
 
-    eval_opp_kind = "rule" if args.eval_opponent == "rule" else "rule_fast"
+    eval_opp_kind = args.eval_opponent if args.eval_opponent in ("rule_fast", "rule", "rule_v3") else "rule_fast"
     eval_opp_spec = (eval_opp_kind, "default")
-    pfsp = PFSPPool("rule" if args.opponent == "rule" else "rule_fast")
+    is_pfsp = args.opponent in ("pfsp", "pfsp_tiered")
+    if args.opponent == "pfsp_tiered":
+        pfsp = PFSPPool(rule_kinds=("rule_fast", "rule", "rule_v3"))
+    else:
+        pfsp = PFSPPool("rule" if args.opponent == "rule" else "rule_fast")
+    random_lead = bool(getattr(args, "random_lead", False))
+    keep_all_updates = bool(getattr(args, "keep_all_updates", False))
     failure_pool: deque[RestartSpec] = deque(maxlen=256)
 
     manifest = {
@@ -242,14 +254,14 @@ def run(args) -> dict:
             cur_ent = args.entropy_coef + (args.entropy_min - args.entropy_coef) * frac
 
             n_pairs = max(1, args.games_per_update // 2)
-            if args.opponent == "pfsp":
+            if is_pfsp:
                 opp_schedule = [
                     opp
                     for opp, cnt in pfsp.sample_update_plan(n_pairs, rng)
                     for _ in range(cnt)
                 ]
-            elif args.opponent == "rule":
-                opp_schedule = [("rule", "default")] * n_pairs
+            elif args.opponent in ("rule", "rule_v3"):
+                opp_schedule = [(args.opponent, "default")] * n_pairs
             else:
                 opp_schedule = [("rule_fast", "default")] * n_pairs
 
@@ -259,6 +271,12 @@ def run(args) -> dict:
                 b_seed = rng.randrange(1, 2**30)
                 p_seed = rng.randrange(1, 2**30)
                 opp_spec = opp_schedule[p_idx]
+                if random_lead:
+                    pair_lead_a = rng.randrange(max(1, len(train_rosters[r_idx][0])))
+                    pair_lead_b = rng.randrange(max(1, len(train_rosters[r_idx][1])))
+                else:
+                    pair_lead_a = 0
+                    pair_lead_b = 0
 
                 for side in ("A", "B"):
                     use_rst = (
@@ -272,10 +290,14 @@ def run(args) -> dict:
                         use_r_idx = rst_obj.roster_idx
                         use_b_seed = rst_obj.battle_seed
                         use_side = rst_obj.side
+                        use_la = rst_obj.lead_a
+                        use_lb = rst_obj.lead_b
                     else:
                         use_r_idx = r_idx
                         use_b_seed = b_seed
                         use_side = side
+                        use_la = pair_lead_a
+                        use_lb = pair_lead_b
 
                     tasks.append(
                         {
@@ -296,6 +318,8 @@ def run(args) -> dict:
                             "pbrs_scale": args.pbrs_scale,
                             "lives_weight": args.pbrs_lives,
                             "hp_weight": args.pbrs_hp,
+                            "lead_a": use_la,
+                            "lead_b": use_lb,
                             "restart": rst_obj,
                             "collect_restart": (rst_obj is None and args.restart_frac > 0 and opp_spec[0] != "model"),
                         }
@@ -309,7 +333,7 @@ def run(args) -> dict:
 
             for rst in new_restarts:
                 failure_pool.append(rst)
-            if args.opponent == "pfsp":
+            if is_pfsp:
                 pfsp.update_results(rows)
 
             t1 = time.monotonic()
@@ -333,7 +357,10 @@ def run(args) -> dict:
             else:
                 update_ema(ema_model, model, args.ema_decay)
 
-            current_path = str(out / f"update_{step:02d}.pt")
+            if keep_all_updates or step % 25 == 0 or step == args.updates:
+                current_path = str(out / f"update_{step:03d}.pt")
+            else:
+                current_path = str(out / "model_latest.pt")
             model.save(current_path)
             ema_path = str(out / "model_ema.pt")
             ema_model.save(ema_path)
@@ -345,10 +372,13 @@ def run(args) -> dict:
                 live_ref = current_path
                 ema_ref = ema_path
 
-            if args.opponent == "pfsp" and step % max(2, args.eval_every) == 0:
-                snap_ref = f"snap_{step:03d}" if use_vec_gpu else current_path
+            if is_pfsp and step % max(2, args.eval_every) == 0:
                 if use_vec_gpu:
+                    snap_ref = f"snap_{step:03d}"
                     pool.register_model(snap_ref, model)
+                else:
+                    snap_ref = str(out / f"snap_{step:03d}.pt")
+                    model.save(snap_ref)
                 evicted = pfsp.add_checkpoint(snap_ref)
                 if use_vec_gpu and evicted is not None:
                     pool.unregister_model(evicted)
@@ -369,6 +399,8 @@ def run(args) -> dict:
                 "entropy_coef": cur_ent,
                 "update": upd,
             }
+            if is_pfsp:
+                entry["pfsp_rule_wr"] = pfsp.rule_win_rates()
 
             if step % args.eval_every == 0 or step == args.updates:
                 _, ev_live = evaluate_suite(
@@ -406,14 +438,7 @@ def run(args) -> dict:
                 entry["eval_live_greedy"] = ev_live
                 entry["eval_ema_greedy"] = ev_ema
 
-                if ev_live["score"] > best_score:
-                    best_score = ev_live["score"]
-                    best_path = str(out / "model_best.pt")
-                    model.save(best_path)
-                    if use_vec_gpu:
-                        pool.register_model("best", model)
-                    else:
-                        best_ref = best_path
+                # 仅以平滑 EMA 权重评选 model_best.pt，避免小样本验证集上单步 live 抖动产生赢家诅咒
                 if ev_ema["score"] > best_score:
                     best_score = ev_ema["score"]
                     best_path = str(out / "model_best.pt")
@@ -423,18 +448,40 @@ def run(args) -> dict:
                     else:
                         best_ref = best_path
 
+                pfsp_note = ""
+                if is_pfsp:
+                    r_str = " ".join(f"{k}={v:.2f}" for k, v in pfsp.rule_win_rates().items())
+                    pfsp_note = f" | pfsp[{r_str}]"
                 print(
-                    f"[Step {step:02d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
+                    f"[Step {step:03d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
                     f"rst={rst_count}/{len(rows)} pool={len(failure_pool)} | "
                     f"H={upd.get('entropy', 0):.2f} vL={upd.get('value_loss', 0):.3f} "
                     f"wAcc={upd.get('win_acc', 0):.2f} | "
-                    f"EVAL live={ev_live['score']:.3f} (Δ={ev_live['delta']:+.3f}) "
-                    f"ema={ev_ema['score']:.3f} (Δ={ev_ema['delta']:+.3f})",
+                    f"EVAL({eval_opp_kind}) live={ev_live['score']:.3f} (Δ={ev_live['delta']:+.3f}) "
+                    f"ema={ev_ema['score']:.3f} (Δ={ev_ema['delta']:+.3f}) best={best_score:.3f}{pfsp_note}",
                     flush=True,
                 )
+                history.append(entry)
+                (out / "progress.json").write_text(
+                    json.dumps(
+                        {
+                            "step": step,
+                            "updates": args.updates,
+                            "elapsed_s": time.monotonic() - started,
+                            "total_decisions": total_decisions,
+                            "best_score": best_score,
+                            "best_checkpoint": best_path,
+                            "latest": entry,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                continue
             else:
                 print(
-                    f"[Step {step:02d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
+                    f"[Step {step:03d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
                     f"rst={rst_count}/{len(rows)} pool={len(failure_pool)} | "
                     f"H={upd.get('entropy', 0):.2f} vL={upd.get('value_loss', 0):.3f} "
                     f"wAcc={upd.get('win_acc', 0):.2f} steps={int(upd.get('optimizer_steps', 0))}",
@@ -558,11 +605,14 @@ def main():
     parser = argparse.ArgumentParser(description="SpireNet/AlphaDefect 风格无搜索 PPO 训练")
     parser.add_argument("--out", required=True, help="输出实验目录")
     parser.add_argument("--resume", default="", help="可选：从已有 SpireBattleNet 检查点续训")
-    parser.add_argument("--roster-mode", choices=["meta_mirror", "meta_cross", "random_mirror", "random_6v6"], default="meta_mirror")
+    parser.add_argument("--roster-mode", choices=["meta_mirror", "meta_cross", "random_mirror", "random_6v6", "mixed"], default="meta_mirror")
     parser.add_argument("--num-rosters", type=int, default=4)
+    parser.add_argument("--random-frac", type=float, default=0.30, help="mixed 模式下随机 6v6 阵容占比")
+    parser.add_argument("--random-lead", action="store_true", default=False, help="训练期对称随机化双方首发位，防过拟合 0 号位")
     parser.add_argument("--team-size", type=int, default=6)
-    parser.add_argument("--opponent", choices=["rule_fast", "rule", "pfsp"], default="rule_fast")
-    parser.add_argument("--eval-opponent", choices=["rule_fast", "rule"], default="rule_fast")
+    parser.add_argument("--opponent", choices=["rule_fast", "rule", "rule_v3", "pfsp", "pfsp_tiered"], default="rule_fast")
+    parser.add_argument("--eval-opponent", choices=["rule_fast", "rule", "rule_v3"], default="rule_fast")
+    parser.add_argument("--keep-all-updates", action="store_true", default=False, help="保留每一步 update_*.pt（默认仅保留 latest/ema/best 与每 25 步里程碑）")
     parser.add_argument("--updates", type=int, default=20)
     parser.add_argument("--games-per-update", type=int, default=48)
     parser.add_argument("--eval-pairs-per-roster", type=int, default=6)

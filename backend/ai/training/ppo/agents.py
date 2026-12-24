@@ -11,6 +11,7 @@ import numpy as np
 
 from backend.ai.datasets.meta_teams import item_from_team, load_meta_teams, spec_from_team
 from backend.ai.heuristic.agent_v2 import RuleAgentV2
+from backend.ai.heuristic.agent_v3 import RuleAgentV3
 from backend.ai.models.spire.spire_encoder import encode_spire_state, state_potential
 from backend.ai.search.evaluator import TorchEvaluator
 from backend.ai.search.mcts import (
@@ -41,6 +42,17 @@ class FrozenRuleAgent(RuleAgentV2):
             battle._agent_a, battle._agent_b = agents
 
 
+class FrozenRuleAgentV3(RuleAgentV3):
+    """保持 RuleAgentV3 决策不变，规划层 rollout 后恢复 battle 真实回调引用。"""
+
+    def choose_action(self, battle):
+        agents = battle._agent_a, battle._agent_b
+        try:
+            return super().choose_action(battle)
+        finally:
+            battle._agent_a, battle._agent_b = agents
+
+
 @dataclass
 class RestartSpec:
     """败局重启记录（只保存确定性动作前缀与种子，不含可变对象）。"""
@@ -53,6 +65,8 @@ class RestartSpec:
     repl_a: list[int]
     actions_b: list[Action]
     repl_b: list[int]
+    lead_a: int = 0
+    lead_b: int = 0
 
 
 def compute_episode_gae(
@@ -253,20 +267,33 @@ def build_roster_pool(
     num_rosters: int,
     seed: int,
     team_size: int = 6,
+    *,
+    random_frac: float = 0.30,
 ) -> tuple[list[tuple], list[tuple]]:
     """返回 (train_rosters, transfer_rosters)，每项为 (team_a, team_b, item_a, item_b)。"""
     factory = SimFactory()
     rng = random.Random(seed)
     team_size = max(1, min(6, int(team_size)))
 
-    if roster_mode in ("meta_mirror", "meta_cross"):
+    if roster_mode in ("meta_mirror", "meta_cross", "mixed"):
         meta = load_meta_teams()
-        if len(meta) < num_rosters + 2:
-            raise ValueError(f"meta_teams 只有 {len(meta)} 支队，不足以切分 {num_rosters} 支训练队")
+        min_holdout = 6 if roster_mode == "mixed" else 2
+        if len(meta) < min_holdout + 2:
+            raise ValueError(f"meta_teams 只有 {len(meta)} 支队，不足以切分训练与留出集")
+        if roster_mode == "mixed":
+            n_meta_train = max(2, min(int(num_rosters), len(meta) - min_holdout))
+        else:
+            if len(meta) < num_rosters + 2:
+                raise ValueError(f"meta_teams 只有 {len(meta)} 支队，不足以切分 {num_rosters} 支训练队")
+            n_meta_train = num_rosters
+
         order = list(range(len(meta)))
         rng.shuffle(order)
-        train_indices = order[:num_rosters]
-        transfer_indices = order[num_rosters : num_rosters + min(num_rosters, len(meta) - num_rosters)]
+        train_indices = order[:n_meta_train]
+        if roster_mode == "mixed":
+            transfer_indices = order[n_meta_train:]
+        else:
+            transfer_indices = order[n_meta_train : n_meta_train + min(n_meta_train, len(meta) - n_meta_train)]
 
         from backend.sim.player import Item
 
@@ -289,10 +316,30 @@ def build_roster_pool(
                     sb, ib = built[j]
                     train_list.append((copy.deepcopy(sa), copy.deepcopy(sb), copy.deepcopy(ia), copy.deepcopy(ib)))
 
+            if roster_mode == "mixed":
+                rf = min(0.8, max(0.0, float(random_frac)))
+                if rf > 0.0:
+                    skills = _load_sprite_skills()
+                    n_rand = max(1, round(len(train_list) * rf / (1.0 - rf)))
+                    for _ in range(n_rand):
+                        ta, tb, ia, ib = _random_teams(
+                            factory, skills, rng=random.Random(rng.randrange(1, 2**30))
+                        )
+                        train_list.append((ta[:team_size], tb[:team_size], ia, ib))
+                rng.shuffle(train_list)
+
         transfer_list: list[tuple] = []
-        for idx in transfer_indices:
-            spec, item = _make_team(meta[idx])
-            transfer_list.append((spec, copy.deepcopy(spec), item, copy.deepcopy(item)))
+        if roster_mode == "mixed":
+            t_built = [_make_team(meta[idx]) for idx in transfer_indices]
+            for i in range(len(t_built)):
+                for j in range(len(t_built)):
+                    sa, ia = t_built[i]
+                    sb, ib = t_built[j]
+                    transfer_list.append((copy.deepcopy(sa), copy.deepcopy(sb), copy.deepcopy(ia), copy.deepcopy(ib)))
+        else:
+            for idx in transfer_indices:
+                spec, item = _make_team(meta[idx])
+                transfer_list.append((spec, copy.deepcopy(spec), item, copy.deepcopy(item)))
         return train_list, transfer_list
 
     skills = _load_sprite_skills()
@@ -312,7 +359,24 @@ def build_roster_pool(
     return train_list, transfer_list
 
 
-def _build_battle_with_lives(factory: SimFactory, matchup: tuple):
+def _rotate_lead(spec: list, lead_idx: int) -> list:
+    if not spec or lead_idx <= 0 or lead_idx >= len(spec):
+        return spec
+    out = list(spec)
+    out[0], out[lead_idx] = out[lead_idx], out[0]
+    return out
+
+
+def _build_battle_with_lives(
+    factory: SimFactory,
+    matchup: tuple,
+    *,
+    lead_a: int = 0,
+    lead_b: int = 0,
+):
+    if lead_a or lead_b:
+        ta, tb, ia, ib = matchup
+        matchup = (_rotate_lead(ta, lead_a), _rotate_lead(tb, lead_b), ia, ib)
     battle = _build_eval_battle(factory, matchup)
     n_a = len(battle.player_a.team)
     n_b = len(battle.player_b.team)
