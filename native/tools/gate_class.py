@@ -1,4 +1,4 @@
-"""gate_class — 统计失败 spec 中「精灵名/species 不同」的数量（形态变换类）。
+﻿"""gate_class — 统计失败 spec 中「精灵名/species 不同」的数量（形态变换类）。
 
 用法：env\\python.exe native/tools/gate_class.py <spec_dir> [--from N] [--to N]
 """
@@ -15,7 +15,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 
 def names_of(digest) -> list[str]:

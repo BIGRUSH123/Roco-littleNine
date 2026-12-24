@@ -1,4 +1,4 @@
-"""dbg_item_trace — 追踪 py 自对弈前几回合的愿力结算与 slot0 技能状态。"""
+﻿"""dbg_item_trace — 追踪 py 自对弈前几回合的愿力结算与 slot0 技能状态。"""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from backend.engine.ai.core.evaluator import TorchEvaluator  # noqa: E402
 from backend.engine.ai.core.mcts import NetworkPolicyAgent  # noqa: E402
 from backend.engine.ai.core.model import ModularBattleNet  # noqa: E402
 from backend.engine.ai.train import MCTSAgent  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.factory import SimFactory  # noqa: E402
 
 spec = json.loads((ROOT / "native" / "gate_specs" / "spec_0001.json").read_text("utf-8"))

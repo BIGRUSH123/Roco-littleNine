@@ -1,4 +1,4 @@
-"""临时调试：打印 spec_0001 双方 index-1 完整摘要。"""
+﻿"""临时调试：打印 spec_0001 双方 index-1 完整摘要。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import battle_from_spec, run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec, run_python  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads(Path("native/gate_specs/spec_0001.json").read_text(encoding="utf-8"))

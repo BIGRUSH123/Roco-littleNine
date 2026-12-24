@@ -1,16 +1,7 @@
-"""exchange opcode — swap something between self and opponent.
-
-V2: Supports typed ExchangeOp alongside backward-compat dict.
-"""
+"""exchange opcode — swap something between self and opponent."""
 
 from ..ctx import Ctx
 from ..journal import Exchange, Mutation
-
-
-def _get(effect, key, default=None):
-    if isinstance(effect, dict):
-        return effect.get(key, default)
-    return getattr(effect, key, default)
 
 
 def op_exchange(ctx: Ctx, effect) -> list[Mutation]:
@@ -18,6 +9,4 @@ def op_exchange(ctx: Ctx, effect) -> list[Mutation]:
 
     what: "hp_ratio" | "effects" | "skills" | "adjacent_skills"
     """
-    what = _get(effect, "what")
-    target = _get(effect, "target", "sprite_opp")
-    return [Exchange(target=target, what=what)]
+    return [Exchange(target=effect.target, what=effect.what)]

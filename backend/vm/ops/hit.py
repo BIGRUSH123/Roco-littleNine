@@ -5,7 +5,6 @@ V2: Supports typed HitOp alongside backward-compat dict.
 
 from ..ctx import Ctx
 from ..damage import calc_damage
-from ..ir_skill import HitOp
 from ..journal import Damage, Mutation
 from ..resolve import resolve
 
@@ -59,20 +58,9 @@ def op_hit(ctx: Ctx, effect) -> list[Mutation]:
     展开（见 `vm/journal.Damage.hits`）。此前把段数并进公式（单事件 ×N），
     等于 N 段只在末尾取整一次、只触发一次受击钩子。
     """
-    if isinstance(effect, dict):
-        power = resolve(ctx, effect.get("power", 0))
-        type_ = effect.get("type", "")
-        element = effect.get("element")
-    elif isinstance(effect, HitOp):
-        power = resolve(ctx, effect.power)
-        type_ = effect.type
-        element = effect.element
-    else:
-        power = resolve(ctx, getattr(effect, "power", 0))
-        type_ = getattr(effect, "type", "")
-        element = getattr(effect, "element", None)
-    if element is None:
-        element = ctx.element_self
+    power = resolve(ctx, effect.power)
+    type_ = effect.type
+    element = effect.element if effect.element is not None else ctx.element_self
 
     if type_ == "物攻":
         atk_base = ctx.atk_self

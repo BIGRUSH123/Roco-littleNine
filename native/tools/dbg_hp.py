@@ -1,4 +1,4 @@
-"""dbg_hp — 打印某回合双方指定精灵的 hp（py/rust）。
+﻿"""dbg_hp — 打印某回合双方指定精灵的 hp（py/rust）。
 
 用法：env\\python.exe native/tools/dbg_hp.py <spec> <player:A|B> <idx> <turn_from> <turn_to>
 """
@@ -14,7 +14,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 pi = 0 if sys.argv[2].upper() == "A" else 1

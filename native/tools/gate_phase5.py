@@ -1,4 +1,4 @@
-"""gate_phase5 — 阶段5门：rust 自对弈对局循环的一致性 + 速度测试。
+﻿"""gate_phase5 — 阶段5门：rust 自对弈对局循环的一致性 + 速度测试。
 
 1. 一致性：py _play_one_rl_battle 核心（MCTSAgent 双方 record）vs
    roco_engine.py_selfplay_game，同种子（spec.seed+1）逐样本对比
@@ -43,7 +43,7 @@ from backend.engine.ai.core.mcts import (  # noqa: E402
 from backend.engine.ai.core.model import ModularBattleNet  # noqa: E402
 from backend.engine.ai.core.outcome import battle_outcome_a  # noqa: E402
 from backend.engine.ai.train import MCTSAgent  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec, gate_digest  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec, gate_digest  # noqa: E402
 from backend.sim.factory import SimFactory  # noqa: E402
 
 OUT = Path(__file__).parent / "_gate_phase5_last.txt"

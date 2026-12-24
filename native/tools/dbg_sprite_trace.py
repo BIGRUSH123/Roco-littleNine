@@ -1,4 +1,4 @@
-"""dbg_sprite_trace — 逐回合追踪某精灵字段（py vs rust）。
+﻿"""dbg_sprite_trace — 逐回合追踪某精灵字段（py vs rust）。
 
 用法：env\\python.exe native/tools/dbg_sprite_trace.py <spec> <player:A|B> <idx> <from> <to>
 """
@@ -15,7 +15,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import battle_from_spec, run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec, run_python  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))

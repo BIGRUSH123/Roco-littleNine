@@ -1,4 +1,4 @@
-"""dbg_py_eff — 打印某回合结束时指定精灵的效果对象明细。
+﻿"""dbg_py_eff — 打印某回合结束时指定精灵的效果对象明细。
 
 用法：env\\python.exe native/tools/dbg_py_eff.py <spec_id> <turn> <A|B> <idx> [输出文件]
 """
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 sid, turn_s = sys.argv[1], sys.argv[2]

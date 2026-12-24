@@ -17,70 +17,66 @@ from ..journal import CounterWrite, MechanismGrant, Mutation
 from ..resolve import resolve
 
 
-def _get(effect, key, default=None):
-    if isinstance(effect, dict):
-        return effect.get(key, default)
-    return getattr(effect, key, default)
-
-
 def _grant(effect, mechanism: str, payload: dict) -> list[Mutation]:
     return [MechanismGrant(
-        target=_get(effect, "target", "sprite_self"),
+        target=effect.target,
         mechanism=mechanism,
         payload=payload,
-        affects=_get(effect, "affects", "self"),
-        scope=_get(effect, "scope", "battlefield"),
-        source=_get(effect, "source") or "",
+        affects=effect.affects,
+        scope=effect.scope,
+        source=effect.source or "",
     )]
 
 
 def op_aura(ctx: Ctx, effect) -> list[Mutation]:
     """注册属性光环：stat += per_unit × count(计数源)。"""
     return _grant(effect, "aura", {
-        "stat": _get(effect, "stat", ""),
-        "count": _get(effect, "count", ""),
-        "per_unit": int(_get(effect, "per_unit", 1) or 1),
-        "count_params": _get(effect, "count_params"),
+        "stat": effect.stat,
+        "count": effect.count,
+        "per_unit": int(effect.per_unit or 1),
+        "count_params": effect.count_params,
     })
 
 
 def op_element_convert(ctx: Ctx, effect) -> list[Mutation]:
     return _grant(effect, "element_convert", {
-        "from": _get(effect, "from", "") or _get(effect, "from_element", ""),
-        "to": _get(effect, "to", "") or _get(effect, "to_element", ""),
-        "skill_filter": _get(effect, "skill_filter"),
-        "skill_where": _get(effect, "skill_where"),
+        "from": effect.from_element,
+        "to": effect.to_element,
+        "skill_filter": effect.skill_filter,
+        "skill_where": effect.skill_where,
     })
 
 
 def op_morph(ctx: Ctx, effect) -> list[Mutation]:
     return _grant(effect, "morph", {
-        "category": _get(effect, "category", "same_element"),
-        "skill_filter": _get(effect, "skill_filter"),
-        "skill_where": _get(effect, "skill_where"),
+        "category": effect.category,
+        "skill_filter": effect.skill_filter,
+        "skill_where": effect.skill_where,
     })
 
 
 def op_grant_choice(ctx: Ctx, effect) -> list[Mutation]:
     return _grant(effect, "grant_choice", {
-        "choices": tuple(_get(effect, "choices", ()) or ()),
-        "action": _get(effect, "action", ""),
-        "name": _get(effect, "name", ""),
-        "skill_filter": _get(effect, "skill_filter"),
-        "skill_where": _get(effect, "skill_where"),
-        "element": _get(effect, "element"),
+        "choices": tuple(effect.choices or ()),
+        "action": effect.action,
+        "name": effect.name,
+        "skill_filter": effect.skill_filter,
+        "skill_where": effect.skill_where,
+        "element": effect.element,
     })
 
 
 def op_counter(ctx: Ctx, effect) -> list[Mutation]:
     """精灵级计数器：mode="set" 覆盖，mode="add" 累加。"""
-    mode = _get(effect, "mode", "add")
-    raw = _get(effect, "value") if mode == "set" else _get(effect, "delta")
+    mode = effect.mode
+    raw = effect.value if mode == "set" else effect.delta
     if raw is None:
-        raw = _get(effect, "delta", 0) if mode == "set" else _get(effect, "value", 0)
+        raw = effect.delta if mode == "set" else effect.value
+    if raw is None:
+        raw = 0
     return [CounterWrite(
-        target=_get(effect, "target", "sprite_self"),
-        key=_get(effect, "key", ""),
+        target=effect.target,
+        key=effect.key,
         delta=int(resolve(ctx, raw) or 0),
         mode=mode,
     )]

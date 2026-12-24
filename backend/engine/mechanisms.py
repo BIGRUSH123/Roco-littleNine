@@ -180,47 +180,25 @@ def _grantors(battle: Battle, sprite: Sprite, mechanism: str):
                 yield e
 
 
-def _matches(bs, payload: dict) -> bool:
-    """技能是否命中声明（复用 replayer 的筛选语义）。"""
-    from backend.engine.modifiers import eval_skill_where
+def _matches(bs, payload: dict, *, sprite=None, battle=None) -> bool:
+    """技能是否命中声明（委托给 `modifiers.match_skill_slot` 单一真源）。"""
+    from backend.engine.modifiers import match_skill_slot
 
-    info = {
-        "name": getattr(bs, 'name', ''),
-        "energy_cost": getattr(bs, 'energy_cost', 0),
-        "element": getattr(bs, 'element', ''),
-        "skill_type": getattr(bs, 'skill_type', ''),
-    }
-    if not eval_skill_where(payload.get("skill_where"), info):
-        return False
-    skill_filter = payload.get("skill_filter")
-    if skill_filter and skill_filter != "all":
-        st = info["skill_type"]
-        if skill_filter == "attack":
-            if st not in ("物攻", "魔攻", "动态攻击"):
-                return False
-        elif skill_filter == "defense":
-            if st != "防御":
-                return False
-        elif skill_filter == "status":
-            if st != "状态":
-                return False
-        elif st != skill_filter:
-            return False
-    element = payload.get("element")
-    if element:
-        expected, negate = (element[1:], True) if element.startswith("!") else (element, False)
-        if negate and info["element"] == expected:
-            return False
-        if not negate and info["element"] != expected:
-            return False
-    return True
+    return match_skill_slot(
+        bs,
+        skill_where=payload.get("skill_where"),
+        skill_filter=payload.get("skill_filter"),
+        element=payload.get("element"),
+        sprite=sprite,
+        battle=battle,
+    )
 
 
 def element_for(battle: Battle, sprite: Sprite, bs) -> str:
     """技能在当前声明下的生效属性（无声明时返回原始属性）。"""
     for e in _grantors(battle, sprite, "element_convert"):
         payload = e.payload
-        if not _matches(bs, payload):
+        if not _matches(bs, payload, sprite=sprite, battle=battle):
             continue
         if payload.get("from") and getattr(bs, 'element', '') != payload["from"]:
             continue
@@ -233,7 +211,7 @@ def element_for(battle: Battle, sprite: Sprite, bs) -> str:
 def morph_category(battle: Battle, sprite: Sprite, bs) -> str:
     """技能当前的巧变类别（无授予时返回 ""）。"""
     for e in _grantors(battle, sprite, "morph"):
-        if _matches(bs, e.payload):
+        if _matches(bs, e.payload, sprite=sprite, battle=battle):
             return e.payload.get("category", "same_element")
     return ""
 
@@ -245,7 +223,7 @@ def choices_for(battle: Battle, sprite: Sprite, action: str = "", bs=None) -> li
         payload = e.payload
         if payload.get("action", "") != action:
             continue
-        if action == "" and bs is not None and not _matches(bs, payload):
+        if action == "" and bs is not None and not _matches(bs, payload, sprite=sprite, battle=battle):
             continue
         out.extend(payload.get("choices", ()) or ())
     return out

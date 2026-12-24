@@ -12,7 +12,7 @@
 import random
 from pathlib import Path
 
-from backend.engine.ai.core.mcts import action_index_to_action, get_valid_actions
+from backend.ai.search.mcts import action_index_to_action, get_valid_actions
 from backend.sim.action import Action
 from backend.sim.agent_v2 import RuleAgentV2, SpriteStrategy, TeamStrategy
 from backend.sim.battle import Battle

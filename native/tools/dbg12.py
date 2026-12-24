@@ -1,4 +1,4 @@
-"""临时调试12：打印 py turn 8 详细事件。"""
+﻿"""临时调试12：打印 py turn 8 详细事件。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads(Path("native/gate_specs/spec_0001.json").read_text(encoding="utf-8"))

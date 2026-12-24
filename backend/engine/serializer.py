@@ -19,6 +19,7 @@ def effect_to_dict(effect: Any) -> dict:
     """Serialize any EffectObject subclass to dict."""
     from backend.vm.effect import (
         AbnormalEffect,
+        GrantEffect,
         MarkEffect,
         ModifierEffect,
         ObserverEffect,
@@ -48,6 +49,15 @@ def effect_to_dict(effect: Any) -> dict:
         base["decay_on_tick"] = effect.decay_on_tick
         base["max_stacks"] = effect.max_stacks
         base["tick_per_stack"] = effect.tick_per_stack
+        base["threshold_stacks"] = effect.threshold_stacks
+        base["threshold_damage_pct"] = effect.threshold_damage_pct
+        base["threshold_element"] = effect.threshold_element
+        base["threshold_consume"] = effect.threshold_consume
+        base["threshold_immune_element"] = effect.threshold_immune_element
+        base["absorb_to_source"] = effect.absorb_to_source
+        base["origin_team"] = effect.origin_team
+        base["release_on_action"] = effect.release_on_action
+        base["release_on_damage"] = effect.release_on_damage
     elif isinstance(effect, StateEffect):
         base["state_type"] = effect.state_type
         base["params"] = dict(effect.params) if effect.params else {}
@@ -67,6 +77,7 @@ def effect_to_dict(effect: Any) -> dict:
         base["energy_mod"] = effect.energy_mod
         base["turn_end_energy"] = effect.turn_end_energy
         base["turn_end_damage_pct"] = effect.turn_end_damage_pct
+        base["turn_end_damage_element"] = effect.turn_end_damage_element
         base["switch_damage_pct"] = effect.switch_damage_pct
         base["switch_energy_loss"] = effect.switch_energy_loss
         base["starfall_damage"] = effect.starfall_damage
@@ -81,6 +92,10 @@ def effect_to_dict(effect: Any) -> dict:
         base["threshold"] = effect.threshold
         base["reset_on_fire"] = effect.reset_on_fire
         base["reset"] = getattr(effect, "reset", "")
+    elif isinstance(effect, GrantEffect):
+        base["mechanism"] = effect.mechanism
+        base["affects"] = effect.affects
+        base["payload"] = deepcopy(effect.payload) if effect.payload else {}
     return base
 
 
@@ -88,6 +103,7 @@ def effect_from_dict(d: dict) -> Any:
     """Deserialize a dict back to an EffectObject subclass."""
     from backend.vm.effect import (
         AbnormalEffect,
+        GrantEffect,
         MarkEffect,
         ModifierEffect,
         ObserverEffect,
@@ -113,6 +129,15 @@ def effect_from_dict(d: dict) -> Any:
             decay_on_tick=d.get("decay_on_tick", False),
             max_stacks=d.get("max_stacks", 0),
             tick_per_stack=d.get("tick_per_stack", True),
+            threshold_stacks=d.get("threshold_stacks", 0),
+            threshold_damage_pct=d.get("threshold_damage_pct", 0.0),
+            threshold_element=d.get("threshold_element", ""),
+            threshold_consume=d.get("threshold_consume", 0),
+            threshold_immune_element=d.get("threshold_immune_element", ""),
+            absorb_to_source=d.get("absorb_to_source", False),
+            origin_team=d.get("origin_team", ""),
+            release_on_action=d.get("release_on_action", False),
+            release_on_damage=d.get("release_on_damage", False),
         )
     if _type == "StateEffect":
         return StateEffect(
@@ -138,6 +163,7 @@ def effect_from_dict(d: dict) -> Any:
             energy_mod=d.get("energy_mod", 0),
             turn_end_energy=d.get("turn_end_energy", 0),
             turn_end_damage_pct=d.get("turn_end_damage_pct", 0.0),
+            turn_end_damage_element=d.get("turn_end_damage_element", ""),
             switch_damage_pct=d.get("switch_damage_pct", 0.0),
             switch_energy_loss=d.get("switch_energy_loss", 0),
             starfall_damage=d.get("starfall_damage", 0),
@@ -154,6 +180,14 @@ def effect_from_dict(d: dict) -> Any:
             reset_on_fire=d.get("reset_on_fire", True),
             reset=d.get("reset", ""),
         )
+    if _type == "GrantEffect":
+        return GrantEffect(
+            name=d["name"], source=d["source"], scope=d.get("scope", "battlefield"),
+            ttl=d.get("ttl", 0),
+            mechanism=d.get("mechanism", ""),
+            affects=d.get("affects", "self"),
+            payload=deepcopy(d.get("payload", {})),
+        )
     raise ValueError(f"Unknown effect type: {_type}")
 
 
@@ -165,6 +199,7 @@ def battle_skill_to_dict(bs) -> dict:
     """Serialize BattleSkill — only stores base skill name as reference."""
     return {
         "base_name": bs.base.name if bs.base else "",
+        "replaced_by_name": bs.replaced_by.name if bs.replaced_by else "",
         "_modifiers": dict(bs._modifiers),
         "sealed": bs.sealed,
         "_transmission": bs._transmission,
@@ -190,10 +225,16 @@ def battle_skill_from_dict(d: dict, skill_loader) -> Any:
     if not skills:
         return None
     bs = skills[0]
+    replaced_name = d.get("replaced_by_name", "")
+    if replaced_name:
+        from backend.engine import morph
+        bs.replaced_by = morph.load_skill(replaced_name)
     bs._modifiers = dict(d.get("_modifiers", {}))
     bs.sealed = d.get("sealed", False)
     bs._transmission = d.get("_transmission", 0)
-    bs._burst_effects = list(d.get("_burst_effects", []))
+    from backend.vm.executor import normalize_effects
+
+    bs._burst_effects = list(normalize_effects(d.get("_burst_effects", [])))
     bs.is_temporary = d.get("is_temporary", False)
     bs.cooldown = d.get("cooldown", 0)
     bs.next_attack_mult = d.get("next_attack_mult", 1.0)
@@ -292,6 +333,9 @@ def sprite_to_dict(sprite) -> dict:
         "_direct_mod_tracked": deepcopy(
             getattr(sprite, "_direct_mod_tracked", None)
         ),
+        "_direct_mod_set_prev": deepcopy(
+            getattr(sprite, "_direct_mod_set_prev", None)
+        ),
         "skills": [battle_skill_to_dict(bs) for bs in (sprite.skills or [])],
     }
 
@@ -300,7 +344,7 @@ def sprite_from_dict(d: dict, species_db, skill_loader) -> Any:
     """Reconstruct Sprite from dict."""
     from backend.sim.sprite import Sprite
 
-    species = species_db(d["species_name"], d.get("species_form", ""))
+    species = species_db(d["species_name"], d.get("species_appearance") or d.get("species_form", ""))
     if species is None:
         raise ValueError(f"Species not found: {d['species_name']!r}")
 
@@ -348,6 +392,7 @@ def sprite_from_dict(d: dict, species_db, skill_loader) -> Any:
     sprite._trait_suppressed = d.get("_trait_suppressed", False)
     sprite._trait_direct_effects = deepcopy(d.get("_trait_direct_effects"))
     sprite._direct_mod_tracked = deepcopy(d.get("_direct_mod_tracked"))
+    sprite._direct_mod_set_prev = deepcopy(d.get("_direct_mod_set_prev"))
 
     if skill_loader is not None:
         sprite.skills = [
@@ -437,6 +482,7 @@ def globals_to_dict(g) -> dict:
     return {
         "weather": g.weather,
         "weather_turns": g.weather_turns,
+        "night": bool(getattr(g, "night", False)),
         "marks_a": [effect_to_dict(m) for m in g.mark_effects.get("A", [])],
         "marks_b": [effect_to_dict(m) for m in g.mark_effects.get("B", [])],
     }
@@ -448,6 +494,7 @@ def globals_from_dict(d: dict) -> Any:
     g = GlobalEffects()
     g.weather = d.get("weather", "")
     g.weather_turns = d.get("weather_turns", 0)
+    g.night = bool(d.get("night", False))
     g.mark_effects["A"] = [effect_from_dict(m) for m in d.get("marks_a", [])]
     g.mark_effects["B"] = [effect_from_dict(m) for m in d.get("marks_b", [])]
     return g
@@ -457,8 +504,13 @@ def globals_from_dict(d: dict) -> Any:
 # VM engine state serialization
 # ═══════════════════════════════════════════════════════════════
 
-def vm_state_to_dict(vm_engine) -> dict:
+def vm_state_to_dict(vm_engine, battle=None) -> dict:
     """Extract VM engine mutable state for serialization."""
+    id_to_key: dict[int, str] = {}
+    if battle is not None:
+        for team, player in (("A", battle.player_a), ("B", battle.player_b)):
+            for idx, sprite in enumerate(player.team):
+                id_to_key[id(sprite)] = f"{team}:{idx}"
     return {
         "counter_values": dict(vm_engine._counter_values),
         "burst_effects": {
@@ -469,7 +521,7 @@ def vm_state_to_dict(vm_engine) -> dict:
             team: list(names) for team, names in vm_engine._burst_names.items()
         },
         "skill_history": {
-            str(sprite_id): [
+            id_to_key.get(sprite_id, str(sprite_id)): [
                 (name, list(effects), dict(tags))
                 for name, effects, tags in history
             ]
@@ -478,24 +530,38 @@ def vm_state_to_dict(vm_engine) -> dict:
     }
 
 
-def vm_state_restore(vm_engine, state: dict) -> None:
+def vm_state_restore(vm_engine, state: dict, battle=None) -> None:
     """Restore VM engine mutable state from dict (in-place mutation)."""
+    from backend.vm.executor import normalize_effects
+
     vm_engine._counter_values = dict(state.get("counter_values", {}))
     vm_engine._burst_effects = {
-        team: [(name, list(effects)) for name, effects in items]
+        team: [(name, list(normalize_effects(effects))) for name, effects in items]
         for team, items in state.get("burst_effects", {}).items()
     }
     vm_engine._burst_names = {
         team: set(names)
         for team, names in state.get("burst_names", {}).items()
     }
-    vm_engine._skill_history = {
-        int(sprite_id): [
-            (name, list(effects), dict(tags))
+    key_to_id: dict[str, int] = {}
+    if battle is not None:
+        for team, player in (("A", battle.player_a), ("B", battle.player_b)):
+            for idx, sprite in enumerate(player.team):
+                key_to_id[f"{team}:{idx}"] = id(sprite)
+    restored_history: dict[int, list] = {}
+    for raw_key, history in state.get("skill_history", {}).items():
+        if raw_key in key_to_id:
+            sprite_id = key_to_id[raw_key]
+        else:
+            try:
+                sprite_id = int(raw_key)
+            except (TypeError, ValueError):
+                continue
+        restored_history[sprite_id] = [
+            (name, list(normalize_effects(effects)), dict(tags))
             for name, effects, tags in history
         ]
-        for sprite_id, history in state.get("skill_history", {}).items()
-    }
+    vm_engine._skill_history = restored_history
 
 
 def observer_counters_to_dict(battle) -> list[dict]:
@@ -509,7 +575,7 @@ def observer_counters_to_dict(battle) -> list[dict]:
                 if obs.owner_sprite_id == id(sprite)
             ]
             for observer_index, obs in enumerate(observers):
-                if obs._hit_count <= 0:
+                if obs._hit_count <= 0 and not obs._fired_once:
                     continue
                 records.append({
                     "team": team,
@@ -520,6 +586,7 @@ def observer_counters_to_dict(battle) -> list[dict]:
                     "listen": sorted(obs.listen),
                     "threshold": obs.threshold,
                     "hit_count": obs._hit_count,
+                    "fired_once": bool(obs._fired_once),
                 })
     return records
 
@@ -550,6 +617,7 @@ def observer_counters_restore(battle, records: list[dict]) -> None:
         )
         if signature_matches:
             obs._hit_count = max(0, int(record.get("hit_count", 0)))
+            obs._fired_once = bool(record.get("fired_once", False))
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -639,7 +707,7 @@ def battle_to_dict(battle, *, include_log: bool = True) -> dict:
         "player_b": player_to_dict(battle.player_b),
         "globals": globals_to_dict(battle.globals),
         "weather": battle.globals.weather,
-        "vm_state": vm_state_to_dict(battle._vm_engine),
+        "vm_state": vm_state_to_dict(battle._vm_engine, battle=battle),
         "observer_counters": observer_counters_to_dict(battle),
         "team_counters": {
             "A": dict(battle.team_counters.get("A", {})),
@@ -692,7 +760,7 @@ def battle_from_dict(d: dict, species_db, skill_loader) -> Any:
 
     battle.log = [round_record_from_dict(r) for r in d.get("log", [])]
 
-    vm_state_restore(battle._vm_engine, d.get("vm_state", {}))
+    vm_state_restore(battle._vm_engine, d.get("vm_state", {}), battle=battle)
     observer_counters_restore(battle, d.get("observer_counters", []))
 
     battle.team_counters = {
@@ -715,6 +783,8 @@ def battle_from_dict(d: dict, species_db, skill_loader) -> Any:
         for team, effects in d.get("pending_effects", {}).items()
     }
 
+    from backend.vm.executor import normalize_effects
+
     battle.scheduled_effects = []
     for se in d.get("scheduled_effects", []):
         source_name = se.get("source_name", "")
@@ -725,7 +795,7 @@ def battle_from_dict(d: dict, species_db, skill_loader) -> Any:
                 break
         battle.scheduled_effects.append({
             "turn": se["turn"], "phase": se["phase"],
-            "effects": list(se.get("effects", [])),
+            "effects": list(normalize_effects(se.get("effects", []))),
             "source": source_sprite,
             "ctx_snapshot": dict(se.get("ctx_snapshot", {})),
         })

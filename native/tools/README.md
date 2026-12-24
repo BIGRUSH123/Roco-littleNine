@@ -16,6 +16,7 @@ env\python.exe native\tools\<脚本名> --help
 | `gen_bc_data.py` | 生成 BC 训练数据（专家口径；`plan_depth=1` 的规划层现在默认开启） |
 | `eval_expert_change.py` | 单条规则 / 规划层的**同局配对 A/B**（`--ab trade\|antiloop\|defend\|status\|plan\|...`） |
 | `eval_fixed_rosters.py` | 固定阵容（非对称）评估，出实战分位 |
+| `eval_fixed_rule_pilot.py` | 从冻结的规则对手试验目录恢复封存评估，不重训或按测试结果选模 |
 | `eval_vs_previous_agent.py` | 对上一版专家的配对评估 |
 | `eval_prediction_mix.py` | 预判混合（belief/EV 层）评估，含两臂 A/B |
 | `eval_bc_holdout.py` / `final_eval.py` | BC 留出集 / 终评 |

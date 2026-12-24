@@ -1,4 +1,4 @@
-"""dbg_diff4 — 打印某回合双方指定精灵的差异明细。
+﻿"""dbg_diff4 — 打印某回合双方指定精灵的差异明细。
 
 用法：env\\python.exe native/tools/dbg_diff4.py <spec> <turn>
 """
@@ -15,7 +15,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 spec = json.loads((ROOT / sys.argv[1]).resolve().read_text(encoding="utf-8"))
 t = int(sys.argv[2])

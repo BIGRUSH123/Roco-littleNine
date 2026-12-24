@@ -1,4 +1,4 @@
-"""gate_triage2 — 按 spec 列表分诊首分歧字段。
+﻿"""gate_triage2 — 按 spec 列表分诊首分歧字段。
 
 用法：env\\python.exe native/tools/gate_triage2.py 0003 0004 ...
 """
@@ -17,7 +17,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 
 def first_diff_path(a, b, path: str = "") -> str:

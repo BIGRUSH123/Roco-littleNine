@@ -191,7 +191,7 @@ class TraitLoader:
                 mark_mod = (mark_mods or {}).get(id(sprite), 0)
                 self._apply_direct_mods(sprite, effects, mark_energy_mod=mark_mod)
 
-    # ── Direct modifiers (non-observer effects like power_mod in effects[]) ──
+    # ── Direct modifiers (non-observer effects like power_mod/mult_mod/burst_grant in effects[]) ──
 
     # Attrs that apply to sprite properties, not skills (consumed by property methods)
     # energy_gain_delta：每次回复能量的修正量（盗魂铃「在场时自己回复的能量-4」，
@@ -201,147 +201,133 @@ class TraitLoader:
         'energy_gain_delta',
     })
 
-    # Ratio stats whose default value is 1.0 (not 0.0)
-    _RATIO_BASE_STATS: frozenset[str] = frozenset({
-        "power_mult", "damage_mult", "energy_cost_mult",
-        "heal_reverse", "ignore_resistance", "ignore_mods", "survive",
-    })
+    # Shared read-only empty Ctx for static direct-mod execution through RISC VM
+    _direct_ctx = None
+
+    @classmethod
+    def _compile_direct_ops(cls, effects: list[dict]) -> list:
+        """Compile raw direct-mod effect dicts into IR ops, filtering to static direct ops.
+
+        Keeps `BurstGrantOp` and static (`Literal`-valued) `PowerModOp` / `MultModOp`
+        (excluding sprite-level attrs), sorted so `energy_cost` runs before other attrs
+        that may filter on `skill_where={"energy_cost": 0}`.
+        """
+        from backend.vm.executor import compile_effects_batch
+        from backend.vm.ir_skill import BurstGrantOp, MultModOp, PowerModOp
+        from backend.vm.ir_values import Literal
+
+        raw = [
+            e for e in effects
+            if isinstance(e, dict) and e.get("op") in ("power_mod", "mult_mod", "burst_grant")
+        ]
+        if not raw:
+            return []
+
+        compiled = compile_effects_batch(raw)
+        ops: list = []
+        for op in compiled:
+            if isinstance(op, BurstGrantOp):
+                ops.append(op)
+            elif isinstance(op, (PowerModOp, MultModOp)):
+                if op.attr in cls._SPRITE_LEVEL_ATTRS:
+                    continue
+                val_node = op.value if op.value is not None else getattr(op, "delta", None)
+                if val_node is not None and not isinstance(val_node, Literal):
+                    continue
+                ops.append(op)
+
+        ops.sort(key=lambda o: 0 if getattr(o, "attr", "") == "energy_cost" else 1)
+        return ops
 
     def _apply_direct_mods(self, sprite, effects: list[dict], mark_energy_mod: int = 0):
-        """Apply non-observer trait effects as permanent modifiers to matching skills.
+        """Apply non-observer trait effects via the unified VM → Replayer pipeline.
 
-        Processes energy_cost effects first so that other attr effects
-        (e.g. power_mult with skill_where={"energy_cost": 0}) see the
-        correctly reduced energy_cost values.
+        Compiles static direct effects (`power_mod` / `mult_mod` / `burst_grant`)
+        to IR, runs `process_effects` to produce `ModifierInjection` / `BurstGrant`
+        mutations, and applies them through `replayer._apply_to_matching_skills` and
+        `replayer.apply_burst_grant_to_sprite` (eliminating duplicate JSON interpreters).
 
         mark_energy_mod: team-level mark energy reduction to include in
         skill_where energy_cost checks.
         """
-        from backend.engine.modifiers import eval_skill_where, matches_skill_filter
-
-        # Sort: energy_cost first, then everything else
-        sorted_effects = sorted(
-            effects,
-            key=lambda e: 0 if e.get("attr") == "energy_cost" else 1,
+        from backend.engine.replayer import (
+            _SKILL_RATIO_BASE_STATS,
+            _apply_to_matching_skills,
+            apply_burst_grant_to_sprite,
         )
+        from backend.vm.ctx import Ctx
+        from backend.vm.executor import process_effects
+        from backend.vm.journal import BurstGrant, ModifierInjection
 
-        tracked: dict[str, dict[str, float]] = {}
-        for effect in sorted_effects:
-            op = effect.get("op", "")
-            if op == "burst_grant":
-                self._apply_burst_grant_direct(sprite, effect)
-                continue
-            # power_mod / mult_mod 都写技能槽 `_modifiers`（读取点相同：build_ctx 的
-            # skill_mods）；此前只吃 power_mod，顶层 `mult_mod`（不移 / 目空）整类被丢弃。
-            if op not in ("power_mod", "mult_mod"):
-                continue
-            attr = effect.get("attr", "")
-            if attr in self._SPRITE_LEVEL_ATTRS:
-                continue  # sprite-level attrs read by property methods
-            delta = effect.get("delta", effect.get("value", 0))
-            if isinstance(delta, dict):
-                continue
-            if attr == "energy_cost":
-                delta *= sprite._modifiers.get("energy_cost_delta_mult", 1.0)
-            skill_where = effect.get("skill_where")
-            skill_filter = effect.get("skill_filter")
-            element_f = effect.get("element")
-            for bs in (sprite.skills or []):
-                bs_mods = getattr(bs, '_modifiers', None)
-                if bs_mods is None:
-                    continue
-                bs_name = getattr(bs, 'name', '')
-                if skill_where or skill_filter or element_f:
-                    skill_info = {
-                        "name": bs_name,
-                        "energy_cost": max(0, getattr(bs, 'energy_cost', 0) - mark_energy_mod),
-                        "element": getattr(getattr(bs, 'base', None), 'element', ''),
-                        "skill_type": getattr(getattr(bs, 'base', None), 'skill_type', ''),
-                    }
-                if skill_where:
-                    if not eval_skill_where(skill_where, skill_info):
-                        continue
-                if skill_filter and skill_filter != "all":
-                    if not matches_skill_filter(skill_filter, bs, sprite=sprite):
-                        continue
-                if element_f:
-                    # "光" 精确匹配；"!幻" 排除该系别
-                    expected = element_f[1:] if element_f.startswith("!") else element_f
-                    actual = skill_info.get("element", "")
-                    if element_f.startswith("!"):
-                        if actual == expected:
-                            continue
-                    elif actual != expected:
-                        continue
-                # power_mod 默认 add；mult_mod 默认 set（与 op_mult_mod 的 IR 默认一致）
-                mode = effect.get("mode", "set" if op == "mult_mod" else "add")
-                if mode == "set":
-                    bs_mods[attr] = delta
-                    tracked.setdefault(bs_name, {})[attr] = delta
-                else:
-                    default = 1.0 if attr in self._RATIO_BASE_STATS else 0.0
-                    cur = bs_mods.get(attr, default)
-                    bs_mods[attr] = cur + delta
-                    tracked.setdefault(bs_name, {})[attr] = tracked.get(bs_name, {}).get(attr, 0.0) + delta
-        sprite._direct_mod_tracked = tracked
-
-    _ATTACK_TYPES: frozenset[str] = frozenset({"物攻", "魔攻", "动态攻击"})
-
-    def _apply_burst_grant_direct(self, sprite, effect: dict):
-        """Apply burst_grant direct effect: write then[] to matching skills' _burst_effects.
-
-        `_burst_effects` 的唯一表示是 **IR**（`data/IR_GUIDE.md` §3D `burst_grant`）。技能显式
-        `then` 与 `from:"triggered"` 两条路径写进去的本来就是已编译 IR，而**本函数所在的特性
-        direct-mods 通道运行期直接解释特性 JSON、不经过编译器**，所以要在这里补编译：
-        写 dict 会与 IR 条目混在同一列表，同源去重按 dict 读 `source` 就崩在 `WhenBlock` 上
-        （2026-09-23 打局千局级实测，`AttributeError: 'WhenBlock' object has no attribute 'get'`）。
-        """
-        from backend.engine.modifiers import eval_skill_where
-        from backend.vm.executor import compile_effects_batch
-
-        skill_where = effect.get("skill_where")
-        skill_filter = effect.get("skill_filter")
-        then_effects = compile_effects_batch(effect.get("then", []) or [])
-        source = effect.get("source", "")
-        if not then_effects:
+        ops = self._compile_direct_ops(effects)
+        if not ops:
+            sprite._direct_mod_tracked = {}
+            sprite._direct_mod_set_prev = None
             return
 
-        for bs in (sprite.skills or []):
-            if skill_where:
-                skill_info = {
-                    "name": getattr(bs, 'name', ''),
-                    "energy_cost": getattr(bs, 'energy_cost', 0),
-                    "element": getattr(getattr(bs, 'base', None), 'element', ''),
-                    "skill_type": getattr(getattr(bs, 'base', None), 'skill_type', ''),
-                }
-                if not eval_skill_where(skill_where, skill_info):
-                    continue
-            if skill_filter and skill_filter != "all":
-                st = getattr(getattr(bs, 'base', None), 'skill_type', '')
-                if skill_filter == "attack" and st not in self._ATTACK_TYPES or skill_filter == "defense" and st != "防御" or skill_filter == "status" and st != "状态":
-                    continue
-            # Remove existing burst effects from same source before re-adding。
-            # `source` 是 IR 字段；池子里取回的顶层条目可能是 `WhenBlock`（没有该字段）
-            # → 读不到就当"不同源"保留，绝不用 `.get()`（那正是崩溃点）。
-            bs._burst_effects = [e for e in bs._burst_effects
-                                if getattr(e, "source", None) != source]
-            bs._burst_effects.extend(then_effects)
-            bs._modifiers["burst"] = float(len(bs._burst_effects) > 0)
+        if TraitLoader._direct_ctx is None:
+            TraitLoader._direct_ctx = Ctx()
+
+        mutations = process_effects(TraitLoader._direct_ctx, tuple(ops))
+
+        tracked: dict[str, dict[str, float]] = {}
+        set_prev: dict[str, dict[str, float | None]] = {}
+        skills = sprite.skills or []
+
+        for m in mutations:
+            if isinstance(m, BurstGrant):
+                apply_burst_grant_to_sprite(sprite, m, dedup_source=True)
+            elif isinstance(m, ModifierInjection):
+                before_vals = [
+                    bs._modifiers.get(m.stat) if getattr(bs, '_modifiers', None) is not None else None
+                    for bs in skills
+                ]
+                _apply_to_matching_skills(
+                    sprite, m, mark_energy_mod=mark_energy_mod, persist=False,
+                )
+                for bs, before in zip(skills, before_vals, strict=True):
+                    bs_mods = getattr(bs, '_modifiers', None)
+                    if bs_mods is None:
+                        continue
+                    after = bs_mods.get(m.stat)
+                    if after == before:
+                        continue
+                    bs_name = getattr(bs, 'name', '')
+                    if m.mode == "add":
+                        default = 1.0 if m.stat in _SKILL_RATIO_BASE_STATS else 0.0
+                        before_val = default if before is None else before
+                        delta = after - before_val
+                        tracked.setdefault(bs_name, {})[m.stat] = (
+                            tracked.get(bs_name, {}).get(m.stat, 0.0) + delta
+                        )
+                    else:
+                        set_prev.setdefault(bs_name, {}).setdefault(m.stat, before)
+
+        sprite._direct_mod_tracked = tracked
+        sprite._direct_mod_set_prev = set_prev or None
 
     def _remove_direct_mods(self, sprite):
         """Remove direct modifiers previously applied to a sprite's skills."""
         tracked = getattr(sprite, '_direct_mod_tracked', None)
-        if not tracked:
+        set_prev = getattr(sprite, '_direct_mod_set_prev', None)
+        if not tracked and not set_prev:
             return
         for bs in (sprite.skills or []):
             bs_mods = getattr(bs, '_modifiers', None)
             if bs_mods is None:
                 continue
             bs_name = getattr(bs, 'name', '')
-            if bs_name in tracked:
+            if tracked and bs_name in tracked:
                 for attr, delta in tracked[bs_name].items():
                     bs_mods[attr] = bs_mods.get(attr, 0.0) - delta
+            if set_prev and bs_name in set_prev:
+                for attr, prev in set_prev[bs_name].items():
+                    if prev is None:
+                        bs_mods.pop(attr, None)
+                    else:
+                        bs_mods[attr] = prev
         sprite._direct_mod_tracked = None
+        sprite._direct_mod_set_prev = None
 
     def _remove_display_effect(self, sprite, effect: dict):
         """Remove the StatBuffEffect matching an expired effect_dict."""
@@ -359,6 +345,8 @@ class TraitLoader:
         for e in to_remove:
             if e in active:
                 active.remove(e)
+        if to_remove and hasattr(sprite, '_invalidate_effects_cache'):
+            sprite._invalidate_effects_cache()
 
     # ── Internal ──
 

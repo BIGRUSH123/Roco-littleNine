@@ -1,4 +1,4 @@
-"""batch_gate — 阶段3 验收门：批量 spec 对拍（py oracle vs rust）。
+﻿"""batch_gate — 阶段3 验收门：批量 spec 对拍（py oracle vs rust）。
 
 用法：env\\python.exe native/tools/batch_gate.py <spec_dir> [--from N] [--to N]
 
@@ -18,7 +18,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 
 def main() -> None:

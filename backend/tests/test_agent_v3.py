@@ -24,7 +24,7 @@ def _skill(name: str) -> Skill:
 
 @pytest.fixture()
 def battle():
-    from backend.engine.ai.data.meta_teams import load_meta_teams, spec_from_team
+    from backend.ai.datasets.meta_teams import load_meta_teams, spec_from_team
 
     factory = SimFactory()
     rng = random.Random(2026)
@@ -102,8 +102,8 @@ def test_opponent_model_works_after_window():
 # ── 整局烟测：V3 能打满一局、动作合法、规则有归属 ──
 
 def _play_v3_vs_v3(max_turns: int = 30):
-    from backend.engine.ai.core.outcome import battle_outcome_a
-    from backend.engine.ai.data.meta_teams import load_meta_teams, spec_from_team
+    from backend.ai.datasets.meta_teams import load_meta_teams, spec_from_team
+    from backend.ai.shared.outcome import battle_outcome_a
 
     factory = SimFactory()
     rng = random.Random(7)
@@ -144,7 +144,7 @@ def test_v3_uses_plan_layer_by_default():
 # ── 收割位：不当首发、名额够时不早登场 ──
 
 def test_closer_not_used_as_lead_or_early_replacement():
-    from backend.engine.ai.data.meta_teams import load_meta_teams, spec_from_team
+    from backend.ai.datasets.meta_teams import load_meta_teams, spec_from_team
     from backend.sim.agent_v2 import SpriteStrategy, TeamStrategy
 
     factory = SimFactory()
@@ -172,7 +172,7 @@ def test_closer_not_used_as_lead_or_early_replacement():
 
 def test_closer_deployed_when_it_can_finish():
     """对手场上残血、收割位能一击拿下时，允许它登场。"""
-    from backend.engine.ai.data.meta_teams import load_meta_teams, spec_from_team
+    from backend.ai.datasets.meta_teams import load_meta_teams, spec_from_team
     from backend.sim.agent_v2 import SpriteStrategy, TeamStrategy
 
     factory = SimFactory()
@@ -201,7 +201,7 @@ def test_v3params_disable_switches_back_to_v2_like_behaviour():
     """参数可一键退回：关掉新规则的收益项后仍能正常决策（不抛异常）。"""
     params = V3Params(rotate_gain=0.0, setup_min_gain=0.0, interrupt_on_charge=False,
                       defend_lethal_ratio=0.0)
-    from backend.engine.ai.data.meta_teams import load_meta_teams, spec_from_team
+    from backend.ai.datasets.meta_teams import load_meta_teams, spec_from_team
 
     factory = SimFactory()
     rng = random.Random(17)

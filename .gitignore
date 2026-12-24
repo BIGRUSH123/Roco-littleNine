@@ -83,3 +83,8 @@ backend/engine/ai/data/nrc_cache/
 
 # native/tools/audit_meta_teams.py 的审计转储（脚本入库、转储不入库）
 /_meta_audit.txt
+
+# 根目录实验日志目录与一次性预检报告 / 外部解压实验包（仅本地保留，不入库）
+/logs/
+/offline_epoch_preflight*.json
+/offline_epoch_compare/

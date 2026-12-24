@@ -1,4 +1,4 @@
-"""临时调试17：追踪 post_enemy_leave 触发细节。"""
+﻿"""临时调试17：追踪 post_enemy_leave 触发细节。"""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def patched_fire(self, trigger, ctx, replayer):
 
 eb.BattleVMEngine._fire_post_event = patched_fire
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads(Path("native/gate_specs/spec_0001.json").read_text(encoding="utf-8"))

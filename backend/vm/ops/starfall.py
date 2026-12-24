@@ -10,14 +10,9 @@ from ..ctx import Ctx
 from ..journal import Mutation, StarfallTrigger
 
 
-def _get(effect, key, default=None):
-    if isinstance(effect, dict):
-        return effect.get(key, default)
-    return getattr(effect, key, default)
-
-
 def op_starfall_trigger(ctx: Ctx, effect) -> list[Mutation]:
     """触发 target（印记持有方）的星陨印记。"""
-    target = _get(effect, "target", "sprite_opp")
-    damage_type = _get(effect, "damage_type", "魔攻") or "魔攻"
-    return [StarfallTrigger(target=target, damage_type=damage_type)]
+    return [StarfallTrigger(
+        target=effect.target,
+        damage_type=effect.damage_type or "魔攻",
+    )]

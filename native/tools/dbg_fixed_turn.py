@@ -1,4 +1,4 @@
-"""dbg_fixed_turn — 固定动作逐回合复现（把 MCTS 仿真步的分歧从树里剥离）。
+﻿"""dbg_fixed_turn — 固定动作逐回合复现（把 MCTS 仿真步的分歧从树里剥离）。
 
 用法：env\\python.exe native/tools/dbg_fixed_turn.py <spec_no> "3,0;1,0" [--dump]
 
@@ -22,7 +22,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 import numpy as np  # noqa: E402
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import battle_from_spec, gate_digest  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec, gate_digest  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 
@@ -254,7 +254,7 @@ def _compare(spec: dict, sims, *, dump: bool = False, expected=None) -> bool:
     校验重放路径与仿真路径是否同轨迹。
     """
     from backend.engine.ai.core.mcts import action_index_to_action
-    from backend.engine.test_rust_gate import _first_diff
+    from backend.engine.tests.test_rust_gate import _first_diff
 
     if os.environ.get("ROCO_DBG_DMG"):
         _install_dmg_traces()
@@ -328,7 +328,7 @@ def _compare(spec: dict, sims, *, dump: bool = False, expected=None) -> bool:
             if bad:
                 break
         if bad:
-            from backend.engine.test_rust_gate import _first_diff as _fd
+            from backend.engine.tests.test_rust_gate import _first_diff as _fd
 
             print(f"⚠ 重放与 MCTS 记录不符：仿真 {bad[0]} 步 {bad[1]}"
                   "（重放路径与仿真路径不同轨迹，多半是换人策略差异，结论不可直接采信）")

@@ -1,4 +1,4 @@
-"""dbg_swap_sym.py — 编码器视角对称性探针。
+﻿"""dbg_swap_sym.py — 编码器视角对称性探针。
 
 验证：encode(state, perspective="B") 是否等于
      swap(state.players) 后 encode(swap_state, perspective="A")。
@@ -32,7 +32,7 @@ def main() -> None:
     import numpy as np
 
     from backend.engine.ai.core.encoder import encode_battle_state
-    from backend.engine.test_rust_gate import battle_from_spec
+    from backend.engine.tests.test_rust_gate import battle_from_spec
     from backend.sim.agent import RuleAgent
 
     KEYS = [

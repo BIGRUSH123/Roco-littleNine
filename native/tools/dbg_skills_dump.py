@@ -1,4 +1,4 @@
-"""dbg_skills_dump — 打印某回合双方某精灵的全技能（名+修饰符）对比。
+﻿"""dbg_skills_dump — 打印某回合双方某精灵的全技能（名+修饰符）对比。
 
 用法：env\\python.exe native/tools/dbg_skills_dump.py <spec> <player:A|B> <idx> <turn_index>
 """
@@ -14,7 +14,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 pi = 0 if sys.argv[2].upper() == "A" else 1

@@ -1,4 +1,4 @@
-"""dbg_mcts37d - trace py resolve decisions for spec 0037 fixed-action step."""
+﻿"""dbg_mcts37d - trace py resolve decisions for spec 0037 fixed-action step."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from backend.engine.ai.core.mcts import (  # noqa: E402
     get_valid_actions,
     policy_select_idx,
 )
-from backend.engine.test_rust_gate import battle_from_spec, gate_digest  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec, gate_digest  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 from backend.sim.battle import Battle  # noqa: E402
 from backend.sim.resolver import SkillResolver  # noqa: E402

@@ -88,8 +88,8 @@
 | `positive_count_self` | `int` | 增益数量 | — |
 | `charged_self` | `bool` | 蓄力已完成 | 与 `is_charging_self`（蓄力中，未释放）互为互斥状态 |
 | `is_charging_self` | `bool` | 正在蓄力中（未完成） | `charged_self`=已蓄力可释放，`is_charging_self`=正在蓄力过程中 |
-| `first_action_self` | `bool` | 本场战斗首次行动 | 与 `first_action_battle_self`（本回合首次行动）的粒度不同 |
-| `first_action_battle_self` | `bool` | 本回合首次行动 | 比 `first_action_self` 更细粒度，每回合重置 |
+| `first_action_self` | `bool` | 本次入场首次行动（迸发） | 每次换入/返场时重置为 `True`，行动后置 `False` |
+| `first_action_battle_self` | `bool` | 本场战斗首次行动 | 整场对局仅首次行动为 `True`，换人/返场不重置 |
 | `times_entered_self` | `int` | 累计入场次数 | — |
 | `times_left_self` | `int` | 累计离场次数 | 每次脱离/换下 +1 |
 | `elements_used_count_self` | `int` | 使用过的不同系别**技能**数 | 写入点与 `distinct_elem:<系别>` 同处：首次使用某系别技能时给该精灵记 `used_elem:<系别>` 计数（随精灵换人保留），快照按计数条数取值 |
@@ -335,7 +335,7 @@
 | `skill_opp_current` | 对方当前技能 |
 | `battle` | 全局战场 |
 
-> 敌方场下全体（`team_opp_benched`）与 `skill_at_1~4` 定位目标**未实现**，不可使用。
+> 敌方场下全体（`team_opp_benched`）**未实现**，不可使用。`skill_at_1~4`（1-indexed 槽位定位）不在技能编译器 `VALID_TARGETS` 白名单内，仅在特性 Observer 路径由 `flag_set(flag:"drive")`、`reset` 与 `reapply_position_modifiers` 消费。
 
 ### 3A. 寄存器修改类
 
@@ -424,7 +424,7 @@
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `target` | `target` | 目标技能或精灵 |
-| `attr` | `"power"` / `"energy_cost"` / `"combo"` / `"priority"` / `"energy_cost_mult"` / `"combo_mult"` / `"energy_cost_delta_mult"` / `"use_count_bonus"` / `"attach_abnormal"` | 目标属性 |
+| `attr` | `"power"` / `"energy_cost"` / `"combo"` / `"priority"` / `"energy_cost_mult"` / `"combo_mult"` / `"energy_cost_delta_mult"` / `"use_count_bonus"` / `"attach_abnormal"` / `"energy_gain_delta"` | 目标属性 |
 | `delta` | `int` / Query / RefExpr | 变化量 |
 | `mode` | `"add"`(默认) / `"set"` / `"multiply"` / `"set_base"` | 语义，见下 |
 | `skill_where` | `dict` | 技能筛选条件（`{"q": "energy_cost", "op": "gt", "value": 3}`） |
@@ -507,7 +507,7 @@
 | `target` | `target` | 目标 |
 | `attr` | `"power_mult"` / `"damage_mult"` / `"damage_reduction"` / `"life_drain"`，以及基础属性倍率 `"atk"` / `"def"` / `"sp_atk"` / `"sp_def"` / `"speed"`，速度点数 `"speed_flat"` | 目标倍率（校验见 `skill_validate.py:VALID_MULT_ATTRS`） |
 | `value` | `float` / Query | 倍率值（1.0=不变）；`attr:"speed_flat"` 时是**速度点数** |
-| `mode` | `"add"` (默认) / `"set"` | `"add"`=累加，`"set"`=直接设置 |
+| `mode` | `"set"` (默认) / `"add"` / `"multiply"` | `"set"`=直接设置，`"add"`=累加，`"multiply"`=累乘（与 `op_mult_mod` / `trait_loader` 一致） |
 
 - **与 `power_mod` 的区别**: `mult_mod` 是乘法倍率（`value`），`power_mod` 是加法增量（`delta`）
 - **与 `stat_stage` 的区别**: `mult_mod` 直接修改最终倍率，`stat_stage` 修改属性阶段（间接影响）
@@ -1146,10 +1146,10 @@ Observer 是 IR 第一公民，显式声明触发条件、可选计数器和生�
   写入前编译**：
   1. 技能显式 `then` —— 编译期由 `SkillParsePass._parse_burst_grant` 编译，`op_burst_grant` 原样传下去；
   2. `from: "triggered"` —— 池子里存的就是「该技能的完整效果列表」（已编译 IR），原样取回；
-  3. **特性 direct-mods 通道**（`trait_loader._apply_burst_grant_direct`，生物电/电流刺激/超负荷）——
-     这条通道运行期直接解释特性 JSON、**不经过编译器**，所以它自己负责 `compile_effects_batch(then)`
-     后再写入（2026-09-23 修：此前写的是未编译的 dict，与 IR 条目混在同一列表里，
-     同源去重按 dict 读 `source` 就崩在 `WhenBlock` 上）。
+  3. 特性直连通道（`trait_loader._apply_direct_mods`，生物电/电流刺激/超负荷）——
+     同样经 `compile_effects_batch` 编译为 `BurstGrantOp` 后走 RISC VM（`process_effects`）
+     与 `replayer.apply_burst_grant_to_sprite(..., dedup_source=True)` 统一落地，不再存在
+     独立 JSON 解释路径。
   写入端去重（同 `source` 替换）读 `source` 时用属性访问（IR 字段）；
   池子里的顶层条目可能是 `WhenBlock`（**没有 `source` 字段**）→ 读不到就当作"不同源"保留。
 - **可执行检查**：`backend/vm/executor.py:assert_ir_effects(effects, where=...)` 在
@@ -1181,7 +1181,7 @@ Observer 是 IR 第一公民，显式声明触发条件、可选计数器和生�
 | `transform` | `backend/vm/ops/transform.py:op_transform()` | 形态变换（`species` + 可选 `skills`） |
 | `team_counter` | `backend/vm/ops/team_counter_write.py:op_team_counter_write()` | 队伍计数器写入（`key`, `delta`, `target_team`） |
 | `lives` | `backend/vm/ops/lives_change.py:op_lives_change()` | 队伍魔力值增减（`delta`, `target_team`） |
-| `trait_interaction` | `backend/vm/ops/trait_interaction.py:op_trait_interaction()` | 特性交互（`action: "suppress"`） |
+| `trait_interaction` | `backend/vm/ops/trait_interaction.py:op_trait_interaction()` | 特性交互（`action: "suppress"`；实验性，当前数据 0 用量） |
 | `devotion` | `backend/vm/ops/mod.py:op_devotion()` | 队伍奉献注册（`name`/`then`/`ttl`；原 `mod stat=devotion` 已专用化） |
 | `replay_branch` | `backend/vm/ops/replay_branch.py:op_replay_branch()` | 重放当前「选择」技能的另一支/相同一支（`which: "other"/"same"`；有求必应/一意孤行） |
 | `burst_grant` | `backend/vm/ops/burst_grant.py:op_burst_grant()` | 迸发注入 |
@@ -1344,12 +1344,12 @@ Observer 是 IR 第一公民，显式声明触发条件、可选计数器和生�
 |------|------|----------|------|
 | `charged` | — | `ctx.charged_self` | 蓄力已完成 |
 | `is_charging` | — | `ctx.is_charging_self` | 正在蓄力中 |
-| `burst` | — | `ctx.first_action_self` | 迸发（首次行动） |
-| `first_action` | — | `ctx.first_action_self` | 本场战斗首次行动 |
-| `first_action_battle` | — | `ctx.first_action_battle_self` | 本回合首次行动 |
+| `burst` | — | `ctx.first_action_self` | 迸发（本次入场首次行动） |
+| `first_action` | — | `ctx.first_action_self` | 本次入场首次行动（换入/返场重置） |
+| `first_action_battle` | — | `ctx.first_action_battle_self` | 本场战斗首次行动（整场仅一次） |
 
 - **`charged` vs `is_charging`**: `charged`=蓄力完成可释放，`is_charging`=正在蓄力过程中（互斥状态）
-- **`first_action` vs `first_action_battle`**: 前者是本场战斗首次（永久一次），后者是本回合首次（每回合重置）
+- **`first_action` vs `first_action_battle`**: 前者是本次入场首次（换人/返场重置，即迸发），后者是整场战斗首次（永久一次）
 
 #### KO / 伤害
 
@@ -1523,8 +1523,6 @@ Observer 是 IR 第一公民，显式声明触发条件、可选计数器和生�
 | `devotion_triggered` | — | `ctx.event.devotion_triggered` |
 | `team_has_element` | `element` | `ctx.team_elements_own` |
 | `have` | `what`, `of`, `name` | `HAVE_EVAL` 子表（见下） |
-
-**`HAVE_EVAL`**（`backend/vm/cond.py:266`）
 | `trait_path` | `path`, `op`, `value` | `_eval_trait_path()` |
 
 **`have` 的 `what` 合法值**（定义于 `backend/vm/cond.py:HAVE_EVAL`，266 行起）：
@@ -1681,7 +1679,7 @@ feeds:cost → Gate(付能耗) → feeds:power → 威力确定 → feeds:mult
 | `cooldown` | `int` | 冷却（次） | `0` | 技能 |
 | `on_next` | `bool` | 延迟到"下一次"生效（**「延后生效」的唯一表示**；旧的 `delay` 字段已删除，回合末生效用 `defer{turns,at,then}`） | `false` | power_mod |
 | `if_type` | `str` | 配合 `on_next`，限定技能类型 | — | power_mod |
-| `mode` | `str` | `"set"` (默认) / `"add"` / `"multiply"` | `"set"` | mult_mod/power_mod |
+| `mode` | `str` | `"add"` / `"set"` / `"multiply"`（`power_mod` 另支持 `"set_base"`） | `power_mod` 为 `"add"`；`mult_mod` 为 `"set"` | mult_mod/power_mod |
 
 ### 「选择」分支（choices）
 

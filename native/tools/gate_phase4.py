@@ -1,4 +1,4 @@
-"""gate_phase4 — 阶段4门：真实模型下 py 路径 vs rust 路径。
+﻿"""gate_phase4 — 阶段4门：真实模型下 py 路径 vs rust 路径。
 
 1. 同种子一致性：py mcts_search（python 引擎+python 编码）vs
    roco_engine.py_mcts_search（rust 全链路 + py torch 回调），
@@ -37,7 +37,7 @@ import torch  # noqa: E402
 from backend.engine.ai.core.evaluator import TorchEvaluator  # noqa: E402
 from backend.engine.ai.core.mcts import NetworkPolicyAgent, mcts_search  # noqa: E402
 from backend.engine.ai.core.model import ModularBattleNet  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 from backend.sim.factory import SimFactory  # noqa: E402
 

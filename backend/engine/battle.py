@@ -379,7 +379,7 @@ class BattleVMEngine:
             if obs.owner_sprite_id is not None and sprite_id != 0 and obs.owner_sprite_id != sprite_id:
                 continue
             try:
-                if obs.eval_cond(ctx):
+                if obs.eval_cond(ctx) and obs.hit():
                     # source 已在 ObserverRegistry._index() 注册时预注入，
                     # obs.then 已在注册时编译为 typed IR tuple
                     result = process_effects(ctx, obs.then)
@@ -455,12 +455,11 @@ class BattleVMEngine:
                     elif ctx.event.damage_taken_of == "sprite_self":
                         ctx.event.damage_taken_of = "sprite_opp"
             try:
-                if obs.eval_cond(ctx):
+                if obs.eval_cond(ctx) and obs.hit():
                     # source 已在注册时预注入；scope 已在注册时预注入并编译为 typed IR
                     journal = process_effects(ctx, obs.then)
                     replayer._trait_sourcing = True
                     ev = replayer.replay(journal)
-                    replayer._trait_sourcing = False
                     events.extend(ev)
                     # Escape triggered — stop processing more observers
                     # for this sprite (battle state changed)
@@ -469,6 +468,7 @@ class BattleVMEngine:
             except Exception:
                 continue
             finally:
+                replayer._trait_sourcing = False
                 if saved_perspective is not None:
                     replayer.self, replayer.opp = saved_perspective[0], saved_perspective[1]
                     ctx = saved_perspective[2]
@@ -643,15 +643,16 @@ class BattleVMEngine:
                 if self_skill is None or obs.owner_skill_id != id(self_skill):
                     continue
             try:
-                if obs.eval_cond(ctx):
+                if obs.eval_cond(ctx) and obs.hit():
                     # scope 已在注册时预注入并编译为 typed IR
                     journal = process_effects(ctx, obs.then)
                     replayer._trait_sourcing = True
                     ev = replayer.replay(journal)
-                    replayer._trait_sourcing = False
                     events.extend(ev)
             except Exception:
                 continue
+            finally:
+                replayer._trait_sourcing = False
         return events
 
     def reapply_position_modifiers(
@@ -699,8 +700,10 @@ class BattleVMEngine:
             self_sprite, opp_sprite, globals_, self.registry, team=team, battle=battle
         )
         replayer._trait_sourcing = True
-        events = replayer.replay(journal)
-        replayer._trait_sourcing = False
+        try:
+            events = replayer.replay(journal)
+        finally:
+            replayer._trait_sourcing = False
         return events
 
     # ── Helpers ──
@@ -782,6 +785,7 @@ class BattleVMEngine:
         """
         from backend.vm.damage import calc_damage
         from backend.vm.journal import Borrow, Damage
+        from backend.vm.ops.hit import _stab_mult, _type_mult, _weather_mult
 
         borrow_muts = [m for m in journal if isinstance(m, Borrow)]
         if not borrow_muts:
@@ -801,23 +805,39 @@ class BattleVMEngine:
 
             # Only deal damage if the borrowed skill is an attack type
             if borrowed_type in ("物攻", "魔攻", "动态攻击") and borrowed_power > 0:
-                # Determine atk/def based on damage type
-                if borrowed_type == "物攻":
+                # Determine atk/def based on damage type (including 动态攻击)
+                atk_stage_p = ctx.stat_stages_self.get("atk", 0) * 0.1
+                atk_stage_m = ctx.stat_stages_self.get("sp_atk", 0) * 0.1
+                use_phys = (
+                    borrowed_type == "物攻"
+                    or (
+                        borrowed_type == "动态攻击"
+                        and ctx.atk_self * max(0.25, 1.0 + atk_stage_p)
+                        >= ctx.sp_atk_self * max(0.25, 1.0 + atk_stage_m)
+                    )
+                )
+                if use_phys:
                     atk_base = ctx.atk_self
                     def_base = ctx.def_opp
-                    atk_stage = ctx.stat_stages_self.get("atk", 0) * 0.1
+                    atk_stage = atk_stage_p
                     def_stage = ctx.stat_stages_opp.get("def", 0) * 0.1
                 else:
                     atk_base = ctx.sp_atk_self
                     def_base = ctx.sp_def_opp
-                    atk_stage = ctx.stat_stages_self.get("sp_atk", 0) * 0.1
+                    atk_stage = atk_stage_m
                     def_stage = ctx.stat_stages_opp.get("sp_def", 0) * 0.1
 
                 amount = calc_damage(
                     borrowed_power, atk_base, def_base,
                     atk_stage=atk_stage,
                     def_stage=def_stage,
+                    stab_mult=_stab_mult(borrowed_element, ctx.elements_self),
+                    type_mult=_type_mult(borrowed_element, ctx.elements_opp),
+                    weather_mult=_weather_mult(ctx.weather, borrowed_element),
                     damage_reduction=ctx.damage_reduction_opp,
+                    power_mult=ctx.power_mult_self,
+                    damage_mult=ctx.damage_mult_self,
+                    mark_bonus=ctx.mark_bonus_own,
                     # 借用的攻击同样按单段算，段数交给 Damage.hits（连击 = N 次独立命中）
                     combo_count=1,
                 )
@@ -862,51 +882,6 @@ class BattleVMEngine:
                 result.append(m)
         return result
 
-    def _handle_replay_choice(self, journal: Journal, team: str, ctx: Ctx,
-                              battle=None) -> Journal:
-        """Handle ReplayChoice mutations — 重放本次「选择」技能的目标分支。
-
-        battle._last_choice_execution 由 _execute_skill_vm 在调用 execute_skill
-        前写入：{"choices", "branch", "skill_name"}。重放产生的新 mutation
-        递归经过 replay/borrow/redirect/modifier 处理。
-        """
-        if not any(type(m).__name__ == "ReplayChoice" for m in journal):
-            return journal
-        info = getattr(battle, "_last_choice_execution", None) if battle else None
-        if not info:
-            return journal
-
-        out: list = []
-        for m in journal:
-            if type(m).__name__ == "ReplayChoice":
-                choices = info.get("choices") or ()
-                if not choices:
-                    continue
-                cur = info.get("branch", 0)
-                if m.which == "same":
-                    idx = cur
-                else:  # "other": 另一支（两支以上时取相邻下一支）
-                    idx = (cur + 1) % len(choices)
-                chosen = choices[idx]
-                cond = chosen.get("cond")
-                if cond is not None:
-                    from backend.vm.cond import eval_one as _eval
-                    try:
-                        if not _eval(ctx, cond):
-                            continue  # 条件不满足 → 不重放
-                    except Exception:
-                        continue
-                branch_effects = list(chosen.get("effects") or ())
-                if branch_effects:
-                    sub_journal = vm_execute(ctx, branch_effects)
-                    sub_journal = self._handle_replay(sub_journal, team, ctx, None)
-                    sub_journal = self._handle_borrow(sub_journal, ctx)
-                    sub_journal = self._handle_replay_choice(sub_journal, team, ctx, battle)
-                    out.extend(sub_journal)
-            else:
-                out.append(m)
-        return out
-
     def _handle_replay(self, journal: Journal, team: str, ctx: Ctx, sprite_id: int | None = None) -> Journal:
         """Handle Replay mutations by executing burst/self skill effects.
 
@@ -941,9 +916,10 @@ class BattleVMEngine:
             return journal
 
         extra: Journal = []
+        sid = sprite_id if isinstance(sprite_id, int) else None
         for r in replay_muts:
             if r.from_ == "sprite_self":
-                extra.extend(self._collect_sprite_self_replay(ctx, r.skill_filter))
+                extra.extend(self._collect_sprite_self_replay(ctx, r.skill_filter, sid))
 
         if extra:
             journal = [m for m in journal if not isinstance(m, Replay)]

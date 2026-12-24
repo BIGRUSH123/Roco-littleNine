@@ -1,4 +1,4 @@
-"""mcts_gate — 阶段4 MCTS 树/PUCT/步进/RNG 对拍。
+﻿"""mcts_gate — 阶段4 MCTS 树/PUCT/步进/RNG 对拍。
 
 对拍对象：py `mcts_search` vs rust `mcts_search`，双方使用**同一个确定性桩
 评估器**（value=0，policy = mask / max(sum,1)），从而把 encoder/网络排除在外，
@@ -28,7 +28,7 @@ import roco_engine  # noqa: E402
 
 from backend.engine.ai.core import mcts as mcts_mod  # noqa: E402
 from backend.engine.ai.core.mcts import NetworkPolicyAgent, mcts_search  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 from backend.sim.battle import Battle  # noqa: E402
 from backend.sim.factory import SimFactory  # noqa: E402
@@ -68,7 +68,7 @@ def _install_hooks() -> None:
     global _HOOK_INSTALLED
     if _HOOK_INSTALLED:
         return
-    from backend.engine.test_rust_gate import gate_digest
+    from backend.engine.tests.test_rust_gate import gate_digest
 
     orig_save = Battle.save_mutable_state
 

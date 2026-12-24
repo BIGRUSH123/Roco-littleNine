@@ -1,4 +1,4 @@
-"""mask_gate — 阶段4 合法动作掩码对拍（py get_valid_actions vs rust mcts_actions）。
+﻿"""mask_gate — 阶段4 合法动作掩码对拍（py get_valid_actions vs rust mcts_actions）。
 
 用法：env\\python.exe native/tools/mask_gate.py [spec_dir] [--from N] [--to N]
 """
@@ -18,7 +18,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 import roco_engine  # noqa: E402
 
 from backend.engine.ai.core.mcts import get_valid_actions  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 

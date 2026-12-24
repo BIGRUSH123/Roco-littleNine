@@ -1,4 +1,4 @@
-"""临时调试3：打印 abnormal 变更的完整链路。"""
+﻿"""临时调试3：打印 abnormal 变更的完整链路。"""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def patched_apply(self, m):
 rp.JournalReplayer._apply_abnormal_change = patched_apply
 rp.JournalReplayer._DISPATCH[rp.AbnormalChange] = patched_apply
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads(Path("native/gate_specs/spec_0001.json").read_text(encoding="utf-8"))

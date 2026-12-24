@@ -1,4 +1,4 @@
-"""dbg_act3 — 解码打印某回合双方动作、事件与队伍状态（直连项目根）。
+﻿"""dbg_act3 — 解码打印某回合双方动作、事件与队伍状态（直连项目根）。
 
 用法（在项目根运行）：env\\python.exe native/tools/dbg_act3.py <spec> <turn>
 """
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads((ROOT / sys.argv[1]).resolve().read_text(encoding="utf-8"))

@@ -1,4 +1,4 @@
-"""dbg_lives — 每回合 lives/active/hp 轨迹对比（spec_0001 t20+ 分歧定位）。
+﻿"""dbg_lives — 每回合 lives/active/hp 轨迹对比（spec_0001 t20+ 分歧定位）。
 
 用法：env\\python.exe native/tools/dbg_lives.py <spec_path> [from_turn]
 """
@@ -14,7 +14,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 
 def main() -> None:

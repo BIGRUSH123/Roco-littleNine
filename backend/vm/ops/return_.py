@@ -1,16 +1,7 @@
-"""return opcode — leave and re-enter the field.
-
-V2: Supports typed ReturnOp alongside backward-compat dict.
-"""
+"""return opcode — leave and re-enter the field."""
 
 from ..ctx import Ctx
 from ..journal import Mutation, Return
-
-
-def _get(effect, key, default=None):
-    if isinstance(effect, dict):
-        return effect.get(key, default)
-    return getattr(effect, key, default)
 
 
 def op_return(ctx: Ctx, effect) -> list[Mutation]:
@@ -18,5 +9,4 @@ def op_return(ctx: Ctx, effect) -> list[Mutation]:
 
     Distinct from escape: same sprite leaves and comes back (not a different one).
     """
-    target = _get(effect, "target", "sprite_self")
-    return [Return(target=target)]
+    return [Return(target=effect.target)]

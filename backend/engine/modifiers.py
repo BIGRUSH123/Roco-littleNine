@@ -29,6 +29,7 @@ _DAMAGE_MOD_STATS = frozenset({
     "damage_mult",
     "damage_reduction",
     "combo",
+    "combo_set",
     "combo_mult",
 })
 
@@ -107,13 +108,17 @@ def matches_skill_filter(skill_filter, bs, *, sprite=None, ref_bs=None, battle=N
     """
     if not skill_filter or skill_filter == "all":
         return True
-    skill_type = getattr(bs, "skill_type", "") if bs is not None else ""
+    skill_type = (
+        getattr(bs, "skill_type", "") or getattr(getattr(bs, "base", None), "skill_type", "")
+    ) if bs is not None else ""
     if skill_filter == "attack":
         return skill_type in _ATTACK_SKILL_TYPES
     if skill_filter == "defense":
         return skill_type == "防御"
     if skill_filter == "status":
         return skill_type == "状态"
+    if skill_filter in ("物攻", "魔攻", "动态攻击", "防御", "状态"):
+        return skill_type == skill_filter
 
     if skill_filter == "others":
         return bs is not None and ref_bs is not None and bs is not ref_bs
@@ -147,6 +152,55 @@ def matches_skill_filter(skill_filter, bs, *, sprite=None, ref_bs=None, battle=N
     return True  # unknown filters pass through（保持既有行为）
 
 
+def match_skill_slot(
+    bs,
+    *,
+    skill_where: dict | None = None,
+    skill_filter: str | None = None,
+    element: str | None = None,
+    mark_energy_mod: int = 0,
+    sprite=None,
+    ref_bs=None,
+    battle=None,
+) -> bool:
+    """Unified skill-slot matcher (single source of truth for skill_where / skill_filter / element).
+
+    Shared across `replayer.py` (`_apply_to_matching_skills`, `apply_burst_grant_to_sprite`,
+    `_apply_skill_cooldown`) and `mechanisms.py` (`_matches`).
+    """
+    if not skill_where and (not skill_filter or skill_filter == "all") and not element:
+        return True
+
+    elem = getattr(bs, "element", "") or getattr(getattr(bs, "base", None), "element", "")
+    stype = getattr(bs, "skill_type", "") or getattr(getattr(bs, "base", None), "skill_type", "")
+
+    if skill_where:
+        skill_info = {
+            "name": getattr(bs, "name", ""),
+            "energy_cost": max(0, getattr(bs, "energy_cost", 0) - mark_energy_mod),
+            "element": elem,
+            "skill_type": stype,
+        }
+        if not eval_skill_where(skill_where, skill_info):
+            return False
+
+    if skill_filter and skill_filter != "all":
+        if not matches_skill_filter(
+            skill_filter, bs, sprite=sprite, ref_bs=ref_bs, battle=battle
+        ):
+            return False
+
+    if element:
+        expected = element[1:] if element.startswith("!") else element
+        if element.startswith("!"):
+            if elem == expected:
+                return False
+        elif elem != expected:
+            return False
+
+    return True
+
+
 def _collect_modifiers_from_entries(entries: list[ModifierInjection], ctx: Ctx) -> dict:
     """Collect ModifierInjections from journal and compute effective values.
 
@@ -177,6 +231,7 @@ def _collect_modifiers_from_entries(entries: list[ModifierInjection], ctx: Ctx) 
         "combo_base": max(1, ctx.combo_self),
         "combo_mult": ctx.combo_mult_self,
         "power_add": 0,
+        "power_set": 0,
     }
 
     # ── Pass 1: collect set baselines (last set in journal wins) ──
@@ -200,7 +255,7 @@ def _collect_modifiers_from_entries(entries: list[ModifierInjection], ctx: Ctx) 
             # combo_mult 没人读 → 翻倍整条静默失效
             mods["combo_mult"] = float(m.value)
         elif m.stat == "power" and m.value != 0:
-            mods["power_base"] = m.value
+            mods["power_set"] = m.value
 
     mods["power_mult"] = power_mult_base
     mods["damage_reduction"] = dr_base
@@ -239,16 +294,20 @@ def _collect_modifiers_from_entries(entries: list[ModifierInjection], ctx: Ctx) 
             elif mode == "multiply":
                 mods["power_mult"] *= value
 
-    # Convert power_add to equivalent power_mult multiplier
-    if mods.get("power_add", 0) > 0 and ctx.power_self > 0:
-        effective_power = ctx.power_self + mods["power_add"]
+    # Convert power_set / power_add delta to equivalent power_mult multiplier
+    total_power_delta = mods.get("power_set", 0) + mods.get("power_add", 0)
+    if total_power_delta != 0 and ctx.power_self > 0:
+        effective_power = max(0, ctx.power_self + total_power_delta)
         mods["power_mult"] *= effective_power / ctx.power_self
 
-    # Compute same-skill damage_reduction delta (ctx already has cross-skill value)
+    # Compute same-skill damage_reduction adjustment (op_hit already applied 1 - base_dr)
     base_dr = ctx.damage_reduction_opp
     total_dr = mods.get("damage_reduction", base_dr)
     if total_dr > base_dr:
         mods["damage_reduction_delta"] = total_dr - base_dr
+        mods["damage_reduction_factor"] = (
+            max(0.0, (1.0 - total_dr) / (1.0 - base_dr)) if base_dr < 1.0 else 0.0
+        )
 
     return mods
 
@@ -311,10 +370,11 @@ def adjust_damage(dmg: Damage, mods: dict) -> Damage:
         hits = effective_combo_count(mods)
 
     # Only apply extra damage_reduction beyond what op_hit already applied
-    # (op_hit uses ctx snapshot damage_reduction; same-skill mods add extra)
+    # (op_hit already multiplied by 1 - base_dr; scale by (1 - total_dr) / (1 - base_dr))
     extra_dr = mods.get("damage_reduction_delta", 0.0)
     if extra_dr > 0:
-        amount = round(amount * (1.0 - extra_dr))
+        dr_factor = mods.get("damage_reduction_factor", max(0.0, 1.0 - extra_dr))
+        amount = round(amount * dr_factor)
 
     # If damage was already fully negated by op_hit (via calc_damage's
     # damage_reduction >= 1.0 early return), or same-skill damage_reduction

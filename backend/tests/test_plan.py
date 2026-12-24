@@ -17,7 +17,7 @@ from backend.sim import plan
 def battle():
     import random as _random
 
-    from backend.engine.ai.data.meta_teams import load_meta_teams, spec_from_team
+    from backend.ai.datasets.meta_teams import load_meta_teams, spec_from_team
     from backend.sim.factory import SimFactory
 
     factory = SimFactory()

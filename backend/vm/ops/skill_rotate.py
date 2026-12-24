@@ -10,17 +10,10 @@ from ..ctx import Ctx
 from ..journal import Mutation, SkillRotate
 
 
-def _get(effect, key, default=None):
-    if isinstance(effect, dict):
-        return effect.get(key, default)
-    return getattr(effect, key, default)
-
-
 def op_skill_rotate(ctx: Ctx, effect) -> list[Mutation]:
     """轮转 target 队伍携带的技能。"""
-    target = _get(effect, "target", "team_own")
     try:
-        offset = int(_get(effect, "offset", 1))
+        offset = int(effect.offset)
     except (TypeError, ValueError):
         offset = 1
-    return [SkillRotate(target=target, offset=offset)]
+    return [SkillRotate(target=effect.target, offset=offset)]

@@ -24,44 +24,35 @@ from backend.vm.journal import Mutation
 # Pre-bake helpers — 注册时一次性注入 source/scope，消除运行时 copy.copy
 # ═══════════════════════════════════════════════════════════════════
 
-def _bake_inject_source(effects: list[dict], source: str) -> None:
-    """在 effects 树中注入 source（原地修改，无拷贝）。
+def _bake_observer_defaults(
+    effects: list[dict],
+    *,
+    source: str = "",
+    scope: str = "",
+) -> None:
+    """在 effects 树中一次性注入缺失的 source / scope（原地修改，幂等）。
 
-    递归处理 when/then/else 嵌套。仅对缺失 "source" 的效果赋值，
-    已有 source 的效果保持原值不变。
-
-    跳过非 dict 类型的元素（编译后的 IR 对象如 PowerModOp，
-    其 source 已在编译时设置且不可原地修改）。
+    递归处理 when 的 then / else / elif[*].then 嵌套；跳过已编译的非 dict IR 对象。
     """
+    if not source and not scope:
+        return
     for eff in effects:
         if not isinstance(eff, dict):
             continue
-        if "op" in eff and "source" not in eff:
-            eff["source"] = source
+        if "op" in eff:
+            if source and "source" not in eff:
+                eff["source"] = source
+            if scope and "scope" not in eff:
+                eff["scope"] = scope
         if isinstance(eff.get("then"), list):
-            _bake_inject_source(eff["then"], source)
+            _bake_observer_defaults(eff["then"], source=source, scope=scope)
         if isinstance(eff.get("else"), list):
-            _bake_inject_source(eff["else"], source)
+            _bake_observer_defaults(eff["else"], source=source, scope=scope)
+        if isinstance(eff.get("elif"), list):
+            for branch in eff["elif"]:
+                if isinstance(branch, dict) and isinstance(branch.get("then"), list):
+                    _bake_observer_defaults(branch["then"], source=source, scope=scope)
 
-
-def _bake_inject_scope(effects: list[dict], scope: str) -> None:
-    """在 effects 树中注入 scope（原地修改，无拷贝，幂等）。
-
-    仅对缺失 "scope" 的效果赋值。首次调用后所有效果已带 scope，
-    后续调用均为 no-op。供 _fire_post_event 使用（_fire_pre_event 不注入 scope）。
-
-    跳过非 dict 类型的元素（编译后的 IR 对象如 PowerModOp），
-    其 scope 已在编译时设置且不可原地修改。
-    """
-    for eff in effects:
-        if not isinstance(eff, dict):
-            continue
-        if "op" in eff and "scope" not in eff:
-            eff["scope"] = scope
-        if isinstance(eff.get("then"), list):
-            _bake_inject_scope(eff["then"], scope)
-        if isinstance(eff.get("else"), list):
-            _bake_inject_scope(eff["else"], scope)
 
 # Trigger points — events that cause observers to be evaluated
 TRIGGER_POINTS = frozenset({
@@ -215,15 +206,10 @@ class ObserverRegistry:
         # —— 首元素判据遇到混合列表会整列跳过，静默漏掉 bake/编译（2026-09-23 审计记录）。
         # 已经是纯 IR 时整段跳过：不重建 tuple（身份稳定，外部按 id 做的缓存不失效），也免了重复 bake。
         if obs.then and any(type(e) is dict for e in obs.then):
-            # 注入 source（原地修改，无拷贝）：消除 _fire_pre_event / _fire_post_event
-            # 运行时的 copy.copy 开销。
-            if obs.source:
-                _bake_inject_source(obs.then, obs.source)
-            # Post-event observers 需要先 bake scope（Observer 默认 scope="persistent"，而
-            # parser 默认大多数 op 为 "battlefield"）；pre-event observers 保持 parser 默认。
-            if obs.listen and obs.listen & POST_EVENT_TRIGGERS:
-                _bake_inject_scope(obs.then, obs.scope)
-            # 一次性编译成 typed IR，消除触发时的 JIT 开销。
+            # 一次性注入缺失的 source / scope（post-event observers 烘焙 scope，pre-event 保持 parser 默认），
+            # 随后编译成 typed IR，消除触发时的 copy.copy 与 JIT 开销。
+            bake_scope = obs.scope if (obs.listen and obs.listen & POST_EVENT_TRIGGERS) else ""
+            _bake_observer_defaults(obs.then, source=obs.source, scope=bake_scope)
             obs.then = compile_effects_batch(obs.then)
         assert_ir_effects(obs.then, where="observer 注册")
 
@@ -289,7 +275,7 @@ class ObserverRegistry:
             "observers": list(self._observers),
             "seq_counter": self._seq_counter,
             "observer_runtime": [
-                (obs, obs._hit_count, obs._reg_seq)
+                (obs, obs._hit_count, obs._reg_seq, obs._fired_once)
                 for obs in self._observers
             ],
         }
@@ -304,7 +290,12 @@ class ObserverRegistry:
         else:
             self._owner_candidate_cache.clear()
             self._seq_counter = state["seq_counter"]
-        for obs, hit_count, reg_seq in state["observer_runtime"]:
+        for entry in state["observer_runtime"]:
+            if len(entry) == 4:
+                obs, hit_count, reg_seq, fired_once = entry
+                obs._fired_once = fired_once
+            else:
+                obs, hit_count, reg_seq = entry
             obs._hit_count = hit_count
             obs._reg_seq = reg_seq
 

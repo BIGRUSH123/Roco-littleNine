@@ -1,4 +1,4 @@
-"""dbg_py_calc — 打印指定回合的 calc_damage 调用参数。
+﻿"""dbg_py_calc — 打印指定回合的 calc_damage 调用参数。
 
 用法：env\\python.exe native/tools/dbg_py_calc.py <spec_id> <turn> [power过滤]
 """
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 sid, turn_s = sys.argv[1], sys.argv[2]

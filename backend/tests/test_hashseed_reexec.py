@@ -17,7 +17,7 @@ sys.path.insert(0, ".")
 _SCRIPT = """
 import os, sys
 sys.path.insert(0, {root!r})
-from backend.engine.ai.determinism import ensure_hash_seed
+from backend.ai.shared.determinism import ensure_hash_seed
 print("BEFORE", os.environ.get("PYTHONHASHSEED"))
 sys.stdout.flush()
 ensure_hash_seed()

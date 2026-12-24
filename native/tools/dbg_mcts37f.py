@@ -1,4 +1,4 @@
-"""dbg_mcts37f - print py charge-gate decision for spec 0037 A skill 1 (吓退)."""
+﻿"""dbg_mcts37f - print py charge-gate decision for spec 0037 A skill 1 (吓退)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from backend.engine.ai.core.mcts import (  # noqa: E402
     get_valid_actions,
     policy_select_idx,
 )
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 from backend.sim.battle import Battle  # noqa: E402
 

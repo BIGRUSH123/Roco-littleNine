@@ -17,19 +17,13 @@ if TYPE_CHECKING:
     pass
 
 
-def _get(effect, key, default=None):
-    if isinstance(effect, dict):
-        return effect.get(key, default)
-    return getattr(effect, key, default)
-
-
 # ── Freeze: resolve all IRValues → Literals at schedule time ──
 
 def _freeze_value(value, ctx: Ctx):
     """Resolve a single IRValue/query/formula to a frozen raw value.
 
     Returns raw primitives (int/float/str), NOT Literal wrappers,
-    so the frozen dict can be re-parsed without creating nested Literals.
+    so the frozen op can be executed directly without nested Literals.
     """
     if value is None:
         return None
@@ -49,41 +43,10 @@ def _freeze_value(value, ctx: Ctx):
 
 
 def _freeze_effects(effects, ctx: Ctx):
-    """Recursively freeze all IRValues in effects to Literals."""
+    """Recursively freeze all IRValues in compiled IR effects to raw values."""
     if not effects:
         return effects
-    return tuple(_freeze_one(e, ctx) for e in effects)
-
-
-def _freeze_one(effect, ctx: Ctx):
-    """Freeze a single effect (dict or SkillIROp dataclass)."""
-    if isinstance(effect, dict):
-        return _freeze_dict(effect, ctx)
-    return _freeze_op(effect, ctx)
-
-
-def _freeze_dict(d: dict, ctx: Ctx) -> dict:
-    """Freeze IRValues in a dict effect recursively."""
-    result = {}
-    for k, v in d.items():
-        if k in ("then", "effects", "else_"):
-            if isinstance(v, (list, tuple)):
-                result[k] = list(_freeze_effects(v, ctx))
-            else:
-                result[k] = v
-        elif k == "elif_":
-            if isinstance(v, (list, tuple)):
-                result[k] = [
-                    _freeze_dict(b, ctx) if isinstance(b, dict) else b
-                    for b in v
-                ]
-            else:
-                result[k] = v
-        elif k in ("delta", "value", "ratio", "power", "hp_ratio", "stacks"):
-            result[k] = _freeze_value(v, ctx)
-        else:
-            result[k] = v
-    return result
+    return tuple(_freeze_op(e, ctx) for e in effects)
 
 
 def _freeze_op(op, ctx: Ctx):
@@ -191,17 +154,17 @@ def _freeze_nested(op, ctx: Ctx):
 # ── Main opcode ──
 
 def op_schedule(ctx: Ctx, effect) -> list[Mutation]:
-    turns = _get(effect, "turns", None)
-    turns = int(_get(effect, "delay_turns", 1)) if turns is None else int(turns)
-
-    at = _get(effect, "at", None) or _get(effect, "phase", None) or "start"
+    turns = int(effect.turns)
+    at = effect.at or "start"
     if at == "turn_end":
         at = "end"
     elif at == "turn_start":
         at = "start"
 
-    then = _get(effect, "then", None) or _get(effect, "effects", ())
-    # Freeze: resolve all Query/RefExpr/formula → Literal at schedule time
+    # 边界归一：保证 ScheduleEntry.then 始终是已编译 IR
+    from ..executor import normalize_effects
+    then = normalize_effects(effect.then)
+    # Freeze: resolve all Query/RefExpr/formula → raw values at schedule time
     then = _freeze_effects(then, ctx)
     return [ScheduleEntry(
         turns=turns,

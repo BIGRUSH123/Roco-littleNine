@@ -1,4 +1,4 @@
-"""dbg_energy_cmp — 对比 py/rust 每回合 B 精灵 0 号位能量与 hp。
+﻿"""dbg_energy_cmp — 对比 py/rust 每回合 B 精灵 0 号位能量与 hp。
 
 用法：env\\python.exe native/tools/dbg_energy_cmp.py <spec>
 """
@@ -15,7 +15,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 spec = json.loads((ROOT / sys.argv[1]).resolve().read_text(encoding="utf-8"))
 py_d, _ = run_python(spec)

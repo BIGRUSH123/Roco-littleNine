@@ -4,12 +4,6 @@ from ..ctx import Ctx
 from ..journal import GainSkillsMutation, Mutation
 
 
-def _get(effect, key, default=None):
-    if isinstance(effect, dict):
-        return effect.get(key, default)
-    return getattr(effect, key, default)
-
-
 def op_gain_skills(ctx: Ctx, effect) -> list[Mutation]:
     """Grant temporary skills from learnset or global pool.
 
@@ -20,8 +14,8 @@ def op_gain_skills(ctx: Ctx, effect) -> list[Mutation]:
         target: str (default "sprite_self")
     """
     return [GainSkillsMutation(
-        count=_get(effect, "count", 1),
-        exclude_carried=_get(effect, "exclude_carried", True),
-        source=_get(effect, "source", "learnset"),
-        target=_get(effect, "target", "sprite_self"),
+        count=effect.count,
+        exclude_carried=effect.exclude_carried,
+        source=effect.source,
+        target=effect.target,
     )]

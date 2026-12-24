@@ -1,4 +1,4 @@
-"""dbg_entry_dump — 对比 t 末双方全队 entry_turn。
+﻿"""dbg_entry_dump — 对比 t 末双方全队 entry_turn。
 
 用法：env\\python.exe native/tools/dbg_entry_dump.py <spec_id> <turn>
 """
@@ -15,7 +15,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 sid, t = sys.argv[1], int(sys.argv[2])
 spec = json.loads((ROOT / f"native/gate_specs/spec_{sid}.json").read_text(encoding="utf-8"))

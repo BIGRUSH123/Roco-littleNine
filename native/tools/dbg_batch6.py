@@ -1,4 +1,4 @@
-"""dbg_batch6 — 批量打印多个 spec 的首回合差异明细。
+﻿"""dbg_batch6 — 批量打印多个 spec 的首回合差异明细。
 
 用法：env\\python.exe native/tools/dbg_batch6.py spec_id:turn ...
 例如：dbg_batch6.py 0137:13 0144:2
@@ -17,7 +17,7 @@ import json  # noqa: E402
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 
 def diff_one(sid: str, t: int) -> None:

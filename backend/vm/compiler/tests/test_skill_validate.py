@@ -181,3 +181,95 @@ class TestScopeTurnIsValid:
             # 不抛 CompilationError 即为通过
             compiler.compile(raw)
 
+
+class TestTraitCompileValidation:
+    """TraitToObserver 复用 SkillParsePass + SkillValidatePass(trait_mode=True)。"""
+
+    def test_valid_trait_observer_and_direct_effect_pass(self):
+        from backend.vm.compiler.trait_to_observer import TraitToObserver
+        effects = [
+            {
+                "op": "power_mod",
+                "target": "sprite_self",
+                "attr": "max_energy",
+                "delta": 2,
+                "scope": "permanent",
+            },
+            {
+                "op": "observer",
+                "scope": "battlefield",
+                "cond": {"cond": "sprite_entered", "of": "sprite_self"},
+                "then": [
+                    {
+                        "op": "power_mod",
+                        "target": "skill_at_1",
+                        "attr": "power",
+                        "delta": 30,
+                        "scope": "battlefield",
+                    },
+                    {
+                        "op": "mult_mod",
+                        "target": "sprite_bench",
+                        "attr": "immune_abnormal",
+                        "name": "灼烧",
+                        "value": 1,
+                    },
+                ],
+            },
+        ]
+        compiler = TraitToObserver()
+        assert compiler.validate_effects(effects) == []
+        specs = compiler.compile(effects, validate=True)
+        assert len(specs) == 1
+
+    def test_invalid_trait_observer_then_is_rejected(self):
+        import pytest
+
+        from backend.vm.compiler.context import CompilationError
+        from backend.vm.compiler.trait_to_observer import TraitToObserver
+
+        effects = [
+            {
+                "op": "observer",
+                "scope": "battlefield",
+                "cond": {"cond": "sprite_entered", "of": "sprite_self"},
+                "then": [
+                    {
+                        "op": "power_mod",
+                        "target": "bogus_target",
+                        "attr": "power",
+                        "delta": 10,
+                    },
+                ],
+            },
+        ]
+        compiler = TraitToObserver()
+        errs = compiler.validate_effects(effects)
+        assert len(errs) == 1
+        assert "target" in errs[0].message
+        with pytest.raises(CompilationError):
+            compiler.compile(effects, validate=True)
+
+    def test_invalid_trait_observer_scope_and_direct_attr_rejected(self):
+        from backend.vm.compiler.trait_to_observer import TraitToObserver
+
+        effects = [
+            {
+                "op": "power_mod",
+                "target": "sprite_self",
+                "attr": "nonexistent_attr",
+                "delta": 1,
+            },
+            {
+                "op": "observer",
+                "scope": "bogus_scope",
+                "cond": {"cond": "always"},
+                "then": [],
+            },
+        ]
+        errs = TraitToObserver().validate_effects(effects)
+        assert len(errs) == 2
+        assert any("attr" in e.message for e in errs)
+        assert any("scope" in e.message for e in errs)
+
+

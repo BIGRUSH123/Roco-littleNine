@@ -1,4 +1,4 @@
-"""debug_gate — 对拍分歧定位工具。
+﻿"""debug_gate — 对拍分歧定位工具。
 
 用法：env\\python.exe native/tools/debug_gate.py <spec_path>
 """
@@ -14,7 +14,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 
 def main() -> None:

@@ -9,16 +9,7 @@ from ..ctx import Ctx
 from ..journal import Mutation, ReplaceSkill
 
 
-def _get(effect, key, default=None):
-    if isinstance(effect, dict):
-        return effect.get(key, default)
-    return getattr(effect, key, default)
-
-
 def op_replace_skill(ctx: Ctx, effect) -> list[Mutation]:
-    target = _get(effect, "target", "skill_opp_current")
-    skill = _get(effect, "skill", "")
-    scope = _get(effect, "scope", "turn")
-    if not skill:
+    if not effect.skill:
         return []
-    return [ReplaceSkill(target=target, skill=skill, scope=scope)]
+    return [ReplaceSkill(target=effect.target, skill=effect.skill, scope=effect.scope)]

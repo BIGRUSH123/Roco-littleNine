@@ -14,7 +14,7 @@ import sys
 
 sys.path.insert(0, ".")
 
-from backend.engine.ai import train as train_module  # noqa: E402
+from backend.ai.training.az import cli as train_module  # noqa: E402
 
 
 def test_iter_checkpoint_saved_before_gate():

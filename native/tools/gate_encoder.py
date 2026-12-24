@@ -1,4 +1,4 @@
-"""gate_encoder — 阶段4-5 编码器对拍门。
+﻿"""gate_encoder — 阶段4-5 编码器对拍门。
 
 py encode_battle_state vs rust py_run_battle_encoded：RuleAgent 同轨迹
 （种子协议与引擎门一致），逐回合比较 8 个实体数组（ast_tokens/ast_values
@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 import roco_engine  # noqa: E402
 
 from backend.engine.ai.core.encoder import encode_battle_state  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 ENCODING_KEYS = [

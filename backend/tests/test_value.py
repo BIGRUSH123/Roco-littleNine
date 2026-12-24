@@ -20,7 +20,7 @@ def battle():
     factory = SimFactory()
     import random
 
-    from backend.engine.ai.data.meta_teams import load_meta_teams, spec_from_team
+    from backend.ai.datasets.meta_teams import load_meta_teams, spec_from_team
 
     rng = random.Random(2026)
     specs_a, _ = spec_from_team(load_meta_teams()[31], rng)
@@ -42,7 +42,7 @@ def test_state_value_is_antisymmetric(battle):
 
 def test_team_value_matches_official_base_terms(battle):
     """基础项必须与官方局面分同量纲（效果层为 0 时两者只差在场血量权重）。"""
-    from backend.engine.ai.core.outcome import team_battle_score
+    from backend.ai.shared.outcome import team_battle_score
 
     official = team_battle_score(battle.player_a)
     mine = team_value(battle, battle.player_a, "A", ValueParams(active_hp=0.0))

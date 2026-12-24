@@ -244,7 +244,7 @@ class GrantEffect(EffectObject):
 
 _STAT_LABELS: dict[str, str] = {
     'atk': '物攻', 'sp_atk': '魔攻', 'def': '物防', 'sp_def': '魔防',
-    'speed': '速度', 'power': '威力', 'priority': '先手',
+    'speed': '速度', 'speed_flat': '速度', 'power': '威力', 'priority': '先手',
     'energy_cost': '能耗', 'combo': '连击', 'life_drain': '吸血',
     'power_mod': '威力', 'power_mult': '威力倍率', 'damage_mult': '伤害倍率',
     'damage_reduction': '减伤', 'energy_cost_mult': '能耗倍率',
@@ -254,6 +254,6 @@ _STAT_LABELS: dict[str, str] = {
 }
 
 _STEP_UNITS: dict[str, int] = {
-    'power': 10, 'speed': 10, 'life_drain': 10,
+    'power': 10, 'speed': 10, 'speed_flat': 1, 'life_drain': 10,
     'priority': 1, 'energy_cost': 1, 'combo': 1,
 }

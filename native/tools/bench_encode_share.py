@@ -1,4 +1,4 @@
-"""bench_encode_share — 测 encode_battle_state 在 MCTS 搜索中的真实占比。
+﻿"""bench_encode_share — 测 encode_battle_state 在 MCTS 搜索中的真实占比。
 
 三块输出（UTF-8 写文件，避免 PowerShell 管道乱码）：
 1. cProfile：mcts_search(100 sims, batch=16) 内 encode / torch evaluate /
@@ -44,7 +44,7 @@ from backend.engine.ai.core.encoder import encode_battle_state  # noqa: E402
 from backend.engine.ai.core.evaluator import TorchEvaluator  # noqa: E402
 from backend.engine.ai.core.mcts import NetworkPolicyAgent, mcts_search  # noqa: E402
 from backend.engine.ai.core.model import ModularBattleNet  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 from backend.sim.factory import SimFactory  # noqa: E402
 
@@ -152,7 +152,7 @@ for _ in range(300):
 dt = time.perf_counter() - t0
 log(f"  save_mutable_state 快照: {dt/300*1e6:7.1f} µs/次（rust 侧仍需再做一次跨语言物化）")
 # 近似 2：状态摘要 digest（递归遍历全部精灵/效果/技能的纯读取）
-from backend.engine.test_rust_gate import gate_digest  # noqa: E402
+from backend.engine.tests.test_rust_gate import gate_digest  # noqa: E402
 
 t0 = time.perf_counter()
 for _ in range(300):

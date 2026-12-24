@@ -1,4 +1,4 @@
-"""dbg_events — 打印 py 对局某回合之后的事件串（定位 lives 双扣）。
+﻿"""dbg_events — 打印 py 对局某回合之后的事件串（定位 lives 双扣）。
 
 用法：env\\python.exe native/tools/dbg_events.py <spec_path> <turn>
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 

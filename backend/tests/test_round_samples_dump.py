@@ -36,9 +36,9 @@ def _fake_states(n: int) -> list[dict[str, np.ndarray]]:
 
 
 def test_dump_round_samples_is_bc_pretrain_compatible(tmp_path):
-    from backend.engine.ai.bc_pretrain import load_dataset
-    from backend.engine.ai.core.replay_buffer import _OBS_KEYS
-    from backend.engine.ai.train import _dump_round_samples, _round_samples_path
+    from backend.ai.training.az.cli import _dump_round_samples, _round_samples_path
+    from backend.ai.training.bc.bc_pretrain import load_dataset
+    from backend.ai.training.replay_buffer import _OBS_KEYS
 
     n = 16
     states = _fake_states(n)
@@ -77,7 +77,7 @@ def test_offline_retrain_from_dumped_round(tmp_path):
     import subprocess
     from pathlib import Path
 
-    from backend.engine.ai.train import _dump_round_samples
+    from backend.ai.training.az.cli import _dump_round_samples
 
     n = 32
     states = _fake_states(n)
@@ -92,12 +92,13 @@ def test_offline_retrain_from_dumped_round(tmp_path):
     out = tmp_path / "offline.pt"
     root = Path(__file__).resolve().parents[2]
     res = subprocess.run(
-        [sys.executable, "-X", "utf8", "-m", "backend.engine.ai.bc_pretrain",
+        [sys.executable, "-X", "utf8", "-m", "backend.ai.training.bc.bc_pretrain",
          "--data", str(data), "--out", str(out),
          "--epochs", "1", "--batch-size", "8", "--device", "cpu"],
-        cwd=str(root), capture_output=True, text=True, timeout=600,
+        cwd=str(root), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=600,
     )
-    text = res.stdout + res.stderr
+    text = (res.stdout or "") + (res.stderr or "")
     assert res.returncode == 0, f"离线复训失败：{text[-600:]}"
     assert "MCTS 访问分布" in text, f"没认出访问分布目标：{text[-600:]}"
     assert out.exists(), "没产出权重"

@@ -60,7 +60,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "wiki/**" = ["E501"]  # scraper has long strings（wiki/ 未入库，仅本地知识库）
-"backend/engine/test_*.py" = ["E501", "N814", "N805", "B011", "F841", "B017", "N802", "N806"]  # test files
+"backend/engine/tests/test_*.py" = ["E501", "N814", "N805", "B011", "F841", "B017", "N802", "N806"]  # test files
 # 开发工具：trait_editor 里塞了 JS 代码字符串，F821 会误报
 "backend/tools/**" = ["E501", "F841", "F821"]  # dev tools
 "backend/api/main.py" = ["E501"]  # API routes have long strings
@@ -72,7 +72,10 @@ ignore = [
 # 测试全部在 backend/ 下（backend/tests 集中放跨模块/端到端，其它与包代码同目录）。
 # 此前写成 ["tests", "roco/tests", "backend"]：前两个随 v1.0 裁掉的目录一起消失了。
 testpaths = ["backend"]
-addopts = "-x --tb=short"
+addopts = "-x --tb=short -m 'not perf'"
+markers = [
+    "perf: performance microbenchmarks (run explicitly with pytest -m perf)",
+]
 filterwarnings = [
     "ignore:The PyTorch API of nested tensors is in prototype stage.*:UserWarning",
 ]

@@ -1,4 +1,4 @@
-"""dbg_norm — 定位 triage 聚合逻辑的挂起点。"""
+﻿"""dbg_norm — 定位 triage 聚合逻辑的挂起点。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 from native.tools.gate_triage import first_diff_path, norm  # noqa: E402
 
 spec = json.loads(Path("native/gate_specs/spec_0002.json").read_text(encoding="utf-8"))

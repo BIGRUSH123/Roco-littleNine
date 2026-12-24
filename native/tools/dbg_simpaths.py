@@ -1,4 +1,4 @@
-"""dbg_simpaths — MCTS 模拟路径对比（定位树 walk 分叉的精确步）。
+﻿"""dbg_simpaths — MCTS 模拟路径对比（定位树 walk 分叉的精确步）。
 
 phase all:  py/rust 每次搜索的仿真动作序列对比 → 找第一个分叉的搜索 k 与位置
 phase digest <k>: 对第 k 次搜索倾存每步的 gate_digest 状态摘要
@@ -37,7 +37,7 @@ def run_py() -> None:
 
     import backend.engine.ai.core.mcts as mcts_mod
     import backend.engine.ai.train as train_mod
-    from backend.engine.test_rust_gate import gate_digest
+    from backend.engine.tests.test_rust_gate import gate_digest
 
     st = {"k": -1, "acts": [], "digest": False}
 
@@ -194,7 +194,7 @@ def run_py_shared(st: dict) -> None:
 
     import backend.engine.ai.core.mcts as mcts_mod
     import backend.engine.ai.train as train_mod
-    from backend.engine.test_rust_gate import gate_digest
+    from backend.engine.tests.test_rust_gate import gate_digest
 
     orig_search = mcts_mod.mcts_search
     orig_step = mcts_mod._step_battle
@@ -236,7 +236,7 @@ if __name__ == "__main__":
 
         import backend.engine.ai.core.mcts as mcts_mod
         import backend.engine.ai.train as train_mod
-        from backend.engine.test_rust_gate import gate_digest
+        from backend.engine.tests.test_rust_gate import gate_digest
 
         target = int(sys.argv[2])
         st = {"k": -1, "acts": [], "digest": False, "dig": [], "target": target}

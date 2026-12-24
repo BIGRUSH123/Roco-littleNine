@@ -1,4 +1,4 @@
-"""dbg_act2 — 解码打印某回合双方动作、事件与队伍状态。
+﻿"""dbg_act2 — 解码打印某回合双方动作、事件与队伍状态。
 
 用法：env\\python.exe native/tools/dbg_act2.py <spec> <turn>
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))

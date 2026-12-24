@@ -13,7 +13,7 @@ import torch
 
 
 def test_bc_init_load_preserves_optional_parts(tmp_path):
-    from backend.engine.ai.core.model import ModularBattleNet
+    from backend.ai.models.az.model import ModularBattleNet
 
     src = ModularBattleNet(trunk_dim=64, num_blocks=1, dropout=0.0,
                            slot_pool=True, aux_heads=True, aux_dim=18, history=2)

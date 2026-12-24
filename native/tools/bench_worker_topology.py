@@ -1,4 +1,4 @@
-"""bench_worker_topology — 拓扑忠实基准：真实训练架构下的单 worker 出招节奏。
+﻿"""bench_worker_topology — 拓扑忠实基准：真实训练架构下的单 worker 出招节奏。
 
 复刻 train.py 的 selfplay 推理拓扑：本进程 BatchedInferenceServer 线程
 （batch 128 / 5ms 攒批 / torch 默认线程）+ worker 侧 QueuePolicyEvaluator
@@ -42,7 +42,7 @@ from backend.engine.ai.core.evaluator import (  # noqa: E402
 )
 from backend.engine.ai.core.mcts import NetworkPolicyAgent, mcts_search  # noqa: E402
 from backend.engine.ai.core.model import ModularBattleNet  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 OUT = Path(__file__).parent / "_bench_topology_last.txt"

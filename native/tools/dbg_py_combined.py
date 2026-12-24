@@ -1,4 +1,4 @@
-"""dbg_py_combined — 一次运行内同时挂钩 replay/_apply_stat_change/sync。
+﻿"""dbg_py_combined — 一次运行内同时挂钩 replay/_apply_stat_change/sync。
 
 用法：env\\python.exe native/tools/dbg_py_combined.py <spec_id> <turn> [输出文件]
 """
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 sid, turn_s = sys.argv[1], sys.argv[2]

@@ -17,8 +17,8 @@ from backend.sim.battle import Battle
 from backend.sim.battleskill import SkillUse, effective_combo
 from backend.sim.factory import SimFactory
 from backend.vm.ctx import Ctx
+from backend.vm.executor import process_one
 from backend.vm.journal import Damage
-from backend.vm.ops.hit import op_hit
 
 _PROJ = Path(__file__).resolve().parent.parent.parent
 
@@ -56,12 +56,12 @@ def _estimate(b, idx=0):
 def test_op_hit_emits_single_segment_plus_hits():
     """`op_hit` 只产一条 Damage：金额是**单段**，段数在 `hits` 上。"""
     ctx = Ctx(combo_self=3, atk_self=100, def_opp=100, element_self="火")
-    muts = op_hit(ctx, {"op": "hit", "power": 30, "type": "物攻", "element": "火"})
+    muts = process_one(ctx, {"op": "hit", "power": 30, "type": "物攻", "element": "火"})
     assert len(muts) == 1, "段数不由事件条数承载，而是写进 hits"
     assert muts[0].hits == 3
     # 单段：与 combo_self=1 的同一手完全同值
     ctx1 = Ctx(combo_self=1, atk_self=100, def_opp=100, element_self="火")
-    single = op_hit(ctx1, {"op": "hit", "power": 30, "type": "物攻", "element": "火"})[0]
+    single = process_one(ctx1, {"op": "hit", "power": 30, "type": "物攻", "element": "火"})[0]
     assert muts[0].amount == single.amount
 
 

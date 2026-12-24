@@ -16,8 +16,7 @@ from backend.sim.battle import Battle
 from backend.sim.battleskill import SkillUse, effective_combo
 from backend.sim.factory import SimFactory
 from backend.vm.ctx import Ctx
-from backend.vm.ops.abnormal import op_abnormal
-from backend.vm.ops.mod import op_power_mod, op_stat_stage
+from backend.vm.executor import process_one
 
 _PROJ = Path(__file__).resolve().parent.parent.parent
 
@@ -128,31 +127,31 @@ def test_heal_repeats_per_release():
 def test_self_skill_param_modifier_applies_once():
     """引雷「2连击，迸发：本次技能威力+20」= 2 段各 55 威力（不是 55+75）。"""
     ctx = Ctx(combo_self=2)
-    muts = op_power_mod(ctx, {"op": "power_mod", "target": "skill_off_0",
-                              "attr": "power", "delta": 20})
+    muts = process_one(ctx, {"op": "power_mod", "target": "skill_off_0",
+                             "attr": "power", "delta": 20})
     assert len(muts) == 1, "自技能威力修正应只结算一次"
 
 
 def test_self_skill_combo_modifier_applies_once():
     """传感器「本技能位于1号或3号位时连击+1」= +1（不是 +2）。"""
     ctx = Ctx(combo_self=2)
-    muts = op_power_mod(ctx, {"op": "power_mod", "target": "skill_off_0",
-                              "attr": "combo", "delta": 1})
+    muts = process_one(ctx, {"op": "power_mod", "target": "skill_off_0",
+                             "attr": "combo", "delta": 1})
     assert len(muts) == 1
 
 
 def test_opponent_debuff_repeats_per_release():
     """冰捆缚「2连击，每次连击敌方获得全技能能耗+1」→ +2（对方技能是被作用对象）。"""
     ctx = Ctx(combo_self=2)
-    muts = op_power_mod(ctx, {"op": "power_mod", "target": "sprite_opp",
-                              "attr": "energy_cost", "delta": 1})
+    muts = process_one(ctx, {"op": "power_mod", "target": "sprite_opp",
+                             "attr": "energy_cost", "delta": 1})
     assert len(muts) == 2
 
 
 def test_stat_stage_repeats_by_default_at_op_level():
     ctx = Ctx(combo_self=3)
-    muts = op_stat_stage(ctx, {"op": "stat_stage", "target": "sprite_self",
-                               "stat": "atk", "steps": 1})
+    muts = process_one(ctx, {"op": "stat_stage", "target": "sprite_self",
+                             "stat": "atk", "steps": 1})
     assert len(muts) == 3
 
 

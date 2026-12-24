@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.engine.ai.core.eval_statistics import PairedEvaluation, evaluation_return
+from backend.ai.shared.eval_stats import PairedEvaluation, evaluation_return
 
 
 def test_pair_counts_out_of_order_timeout_and_odd_tail():
@@ -73,10 +73,11 @@ def test_early_gate_has_no_fixed_sample_confidence_claim():
 
 
 def test_serial_evaluation_preserves_settings_and_excludes_timeout(monkeypatch):
-    from backend.engine.ai import train
+    from backend.ai.training.az import cli as train
+    from backend.ai.training.az import gating
 
-    monkeypatch.setattr(train, "TorchEvaluator", lambda model, device: model)
-    monkeypatch.setattr(train, "_paired_eval_tasks", lambda *args, **kw: [(i, (i // 2,)) for i in range(4)])
+    monkeypatch.setattr(gating, "TorchEvaluator", lambda model, device: model)
+    monkeypatch.setattr(gating, "_paired_eval_tasks", lambda *args, **kw: [(i, (i // 2,)) for i in range(4)])
     seen = []
 
     def fake_game(*args, **kwargs):
@@ -84,7 +85,7 @@ def test_serial_evaluation_preserves_settings_and_excludes_timeout(monkeypatch):
         kwargs["stats_out"].update(end="wall" if args[4] == 2 else "finished")
         return None if args[4] == 2 else 1.0
 
-    monkeypatch.setattr(train, "_play_one_eval_game", fake_game)
+    monkeypatch.setattr(gating, "_play_one_eval_game", fake_game)
     model = SimpleNamespace(eval=lambda: None)
     detail = train.evaluate(model, model, None, {}, 4, 7, "cpu", verbose=False,
                             roster_seed=11, game_seed=22, candidate_leaf_weight=0.0,
@@ -100,7 +101,7 @@ def test_serial_evaluation_preserves_settings_and_excludes_timeout(monkeypatch):
 
 
 def test_checkpoint_evaluation_reuses_rosters_and_reports_actual_pairs(monkeypatch):
-    from backend.engine.ai import evaluate_checkpoints as module
+    from backend.ai.training import evaluate as module
 
     monkeypatch.setattr(module, "SimFactory", lambda: None)
     monkeypatch.setattr(module, "_load_sprite_skills", dict)
@@ -132,7 +133,7 @@ def test_explicit_game_seed_reproducible_for_python_numpy_torch():
     import numpy as np
     import torch
 
-    from backend.engine.ai.train import _seed_eval_game
+    from backend.ai.training.az.cli import _seed_eval_game
 
     def values():
         return random.random(), float(np.random.random()), float(torch.rand(()))
@@ -148,8 +149,9 @@ def test_explicit_game_seed_reproducible_for_python_numpy_torch():
 def test_ab_cli_defaults_and_explicit_seeds(monkeypatch, tmp_path):
     import sys
 
-    from backend.engine.ai import determinism, train
-    from backend.engine.ai.core.model import ModularBattleNet
+    from backend.ai.models.az.model import ModularBattleNet
+    from backend.ai.shared import determinism
+    from backend.ai.training.az import cli as train
     from native.tools import ab_net_vs_net as cli
 
     checkpoint = tmp_path / "m0.pt"
@@ -178,16 +180,17 @@ def test_ab_cli_defaults_and_explicit_seeds(monkeypatch, tmp_path):
 
 
 def test_single_game_wall_timeout_returns_none(monkeypatch):
-    from backend.engine.ai import train
+    from backend.ai.training.az import cli as train
+    from backend.ai.training.az import gating
 
     battle = SimpleNamespace(is_finished=False, player_a=object(), player_b=object())
     battle.execute_turn = lambda *args: None
-    monkeypatch.setattr(train, "_build_eval_battle", lambda *args: battle)
-    monkeypatch.setattr(train, "NetworkPolicyAgent", lambda **kwargs: object())
-    monkeypatch.setattr(train, "MCTSAgent", lambda *args, **kwargs: object())
+    monkeypatch.setattr(gating, "_build_eval_battle", lambda *args: battle)
+    monkeypatch.setattr(gating, "NetworkPolicyAgent", lambda **kwargs: object())
+    monkeypatch.setattr(gating, "MCTSAgent", lambda *args, **kwargs: object())
     clock = iter([0.0, 2.0, 2.0])
-    monkeypatch.setattr(train.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(train, "battle_outcome_a", lambda *args, **kwargs: pytest.fail("timeout cannot be scored"))
+    monkeypatch.setattr(gating.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(gating, "battle_outcome_a", lambda *args, **kwargs: pytest.fail("timeout cannot be scored"))
     stats = {}
     score = train._play_one_eval_game(None, {}, None, None, 0, 1, 10,
                                      matchup=(), game_timeout_s=1.0, stats_out=stats)

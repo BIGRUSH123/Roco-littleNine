@@ -1,4 +1,4 @@
-"""dbg_6v6_parity.py — 6v6 阵容下 py/rust 整局一致性抽查（复用门工具 runner）。"""
+﻿"""dbg_6v6_parity.py — 6v6 阵容下 py/rust 整局一致性抽查（复用门工具 runner）。"""
 import os
 import sys
 from pathlib import Path
@@ -26,7 +26,7 @@ def main() -> None:
 
     from backend.engine.ai.rust_selfplay_hook import _build_spec_from_teams
     from backend.engine.ai.train import _load_sprite_skills, _random_teams
-    from backend.engine.test_rust_gate import _first_diff, run_python, run_rust
+    from backend.engine.tests.test_rust_gate import _first_diff, run_python, run_rust
     from backend.sim.factory import SimFactory
 
     factory = SimFactory()

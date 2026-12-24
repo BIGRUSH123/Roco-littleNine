@@ -25,7 +25,9 @@ from backend.vm.compiler.passes.skill_validate import (
     VALID_POWER_ATTRS,
     VALID_STAGE_STATS,
     VALID_TARGETS,
+    VALID_TRAIT_TARGETS,
 )
+from backend.vm.compiler.trait_to_observer import TraitToObserver
 
 _PROJ = Path(__file__).resolve().parent.parent.parent
 _DATA = _PROJ / "data"
@@ -72,12 +74,8 @@ _EXECUTOR_SRC = (_PROJ / "backend" / "vm" / "executor.py").read_text(encoding="u
 _ATTR_OPS = ("power_mod", "mult_mod", "flag_set")
 
 
-#: 特性侧 target 拼写（`replayer._target_sprite` 与 observer 路径解析；技能白名单不含它们）。
-#: 由数据实际使用面收集，`test_all_targets_are_valid` 只在这里 + `VALID_TARGETS` 里放行，
-#: 其余一律判为拼写错误。
-_TRAIT_TARGETS = frozenset({
-    "self", "own", "target", "entering", "ally_new", "enemy_new", "sprite_bench",
-})
+# 特性侧 target 白名单已收敛到 skill_validate.VALID_TRAIT_TARGETS（单一真源）。
+_TRAIT_TARGETS = VALID_TRAIT_TARGETS
 
 
 def _iter_ops(node, path="effects"):
@@ -171,3 +169,16 @@ def test_no_zero_power_hit_descriptor():
                 bad.append(f"{path.stem}: {eff}")
     assert not bad, ("命中描述写了 power<=0（会打出 0 伤，应删掉并改用顶层 power/combo）:"
                      + "\n  " + "\n  ".join(bad))
+
+
+def test_all_traits_pass_skill_validate():
+    """全量特性 JSON（顶层 effects + observer.then）必须通过 SkillValidatePass 校验。"""
+    failed = TraitToObserver().validate_all(_DATA / "traits")
+    if failed:
+        lines = [
+            f"{fname}: " + "; ".join(str(e) for e in errs)
+            for fname, errs in failed.items()
+        ]
+        raise AssertionError(
+            f"{len(failed)} 个特性未通过编译期校验:\n  " + "\n  ".join(lines)
+        )

@@ -1,6 +1,8 @@
 """Pass 3: SkillValidatePass — whitelist validation for all IR ops."""
 from __future__ import annotations
 
+import re
+
 from backend.vm.compiler.context import CompileError, CompilerContext
 from backend.vm.ir_skill import (
     AbnormalOp,
@@ -20,6 +22,7 @@ from backend.vm.ir_skill import (
     ReplaceSkillOp,
     ResetOp,
     ReviveOp,
+    Schedule,
     SkillIROp,
     SkillRotateOp,
     StarfallTriggerOp,
@@ -46,6 +49,13 @@ VALID_MULT_ATTRS = frozenset({
     "combo_set",  # 连击数固定（无差别过滤）
 })
 
+# Trait-mode modifier attrs: traits share power_mod/mult_mod attrs plus sprite-level attrs
+VALID_TRAIT_MOD_ATTRS = (
+    VALID_POWER_ATTRS
+    | VALID_MULT_ATTRS
+    | frozenset({"starfall_consume_ratio", "immune_abnormal", "immune_stat_down", "swift"})
+)
+
 # ── Whitelists ──
 
 VALID_TARGETS = frozenset({
@@ -61,6 +71,12 @@ VALID_TARGETS = frozenset({
     "skill_off_0", "skill_opp_current",
     "battle",
 })
+
+#: 特性侧额外允许的 target 拼写（replayer._target_sprite / observer 路径解析）。
+VALID_TRAIT_TARGETS = frozenset({
+    "self", "own", "target", "entering", "ally_new", "enemy_new", "sprite_bench",
+})
+_SKILL_AT_TARGET_RE = re.compile(r"^skill_at_\d+$")
 
 #: `exchange` 的 `target` 是**对家的选择**（与 replayer.self 配对），不是普通 target
 #: （见 data/IR_GUIDE.md §3C exchange）。"leaving" = 刚离场者，"entering" = 本次换入者。
@@ -138,7 +154,21 @@ class SkillValidatePass:
     - stat is a valid stat (for ResetOp)
     - scope is a valid scope
     - skill_type / element are valid (for informational warnings)
+
+    When ``trait_mode=True``, also accepts trait-specific targets
+    (``VALID_TRAIT_TARGETS`` / ``skill_at_N``) and trait-level modifier attrs
+    (``VALID_TRAIT_MOD_ATTRS``).
     """
+
+    def __init__(self, *, trait_mode: bool = False) -> None:
+        self.trait_mode = trait_mode
+
+    def _is_valid_target(self, target: str) -> bool:
+        if target in VALID_TARGETS:
+            return True
+        if self.trait_mode:
+            return target in VALID_TRAIT_TARGETS or bool(_SKILL_AT_TARGET_RE.fullmatch(target))
+        return False
 
     def process(self, ctx: CompilerContext) -> None:
         for i, op in enumerate(ctx.ir):
@@ -154,6 +184,11 @@ class SkillValidatePass:
         if isinstance(op, WhenBlock):
             self._validate_when_block(op, idx)
             return
+        if isinstance(op, Schedule):
+            for child in op.then:
+                if not isinstance(child, dict):
+                    self._validate_op(child, idx)
+            return
 
         # Validate target field where applicable
         if isinstance(op, ExchangeOp):
@@ -161,10 +196,10 @@ class SkillValidatePass:
             self._check(op.target in VALID_EXCHANGE_TARGETS,
                         f"Invalid exchange target '{op.target}'", idx, "target")
         elif hasattr(op, "target"):
-            self._check(op.target in VALID_TARGETS,
+            self._check(self._is_valid_target(op.target),
                         f"Invalid target '{op.target}'", idx, "target")
         elif hasattr(op, "from_") and op.from_:
-            self._check(op.from_ in VALID_TARGETS,
+            self._check(self._is_valid_target(op.from_),
                         f"Invalid from_ '{op.from_}'", idx, "from_")
 
         # Validate stat field for ResetOp
@@ -189,7 +224,7 @@ class SkillValidatePass:
                         "AbnormalOp name cannot be empty", idx, "name")
 
         # RISC op validation
-        if isinstance(op, StatStageOp) and op.stat:
+        if isinstance(op, StatStageOp) and op.stat and not op.stat.startswith("="):
             self._check(op.stat in VALID_STAGE_STATS,
                         f"Invalid stat_stage stat '{op.stat}'", idx, "stat")
         if isinstance(op, StatRandomOp):
@@ -208,12 +243,14 @@ class SkillValidatePass:
             self._check(op.target == "skill_opp_current",
                         f"replace_skill target '{op.target}' not supported", idx, "target")
         if isinstance(op, PowerModOp) and op.attr:
-            self._check(op.attr in VALID_POWER_ATTRS,
+            allowed = VALID_TRAIT_MOD_ATTRS if self.trait_mode else VALID_POWER_ATTRS
+            self._check(op.attr in allowed,
                         f"Invalid power_mod attr '{op.attr}'", idx, "attr")
         if isinstance(op, MultModOp) and op.attr:
-            self._check(op.attr in VALID_MULT_ATTRS,
+            allowed = VALID_TRAIT_MOD_ATTRS if self.trait_mode else VALID_MULT_ATTRS
+            self._check(op.attr in allowed,
                         f"Invalid mult_mod attr '{op.attr}'", idx, "attr")
-        if isinstance(op, HealOp) and op.ratio is not None:
+        if isinstance(op, HealOp) and isinstance(op.ratio, (int, float)):
             self._check(0.0 <= op.ratio <= 1.0,
                         f"heal ratio must be 0-1, got {op.ratio}", idx, "ratio")
         if isinstance(op, EnergizeOp):

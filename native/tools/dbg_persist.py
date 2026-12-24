@@ -1,4 +1,4 @@
-"""dbg_persist — 追踪 py 的 skill.{name}.{stat} 持久键写入来源。
+﻿"""dbg_persist — 追踪 py 的 skill.{name}.{stat} 持久键写入来源。
 
 用法：env\\python.exe native/tools/dbg_persist.py <spec> <turn>
 """
@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.stdout.reconfigure(encoding="utf-8")
 
 from backend.engine import replayer as r_module  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 # 包装 _apply_to_all_skills / _apply_to_matching_skills，打印 sprite 与技能名

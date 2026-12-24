@@ -1,4 +1,4 @@
-"""dbg_calc — 打印 py 对局中 calc_damage 实际入参（定位伤害分歧）。
+﻿"""dbg_calc — 打印 py 对局中 calc_damage 实际入参（定位伤害分歧）。
 
 用法：env\\python.exe native/tools/dbg_calc.py <spec> <turn> [skill_name]
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 from backend.sim.resolver import SkillResolver  # noqa: E402
 from backend.vm import damage as vm_damage  # noqa: E402

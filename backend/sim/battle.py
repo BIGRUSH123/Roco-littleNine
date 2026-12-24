@@ -1277,7 +1277,7 @@ class Battle(BattleMechanicsMixin):
     def _first_legal_action(self, team: str) -> Action:
         """掩码兜底：按动作索引顺序取第一个合法动作（都没有则聚能）。"""
         with suppress(Exception):
-            from backend.engine.ai.core.mcts import action_index_to_action, get_valid_actions
+            from backend.ai.search.mcts import action_index_to_action, get_valid_actions
             player = self.get_player(team)
             valid, _mask = get_valid_actions(player, self)
             for idx in valid:

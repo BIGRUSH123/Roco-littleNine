@@ -1,4 +1,4 @@
-"""dbg_energy_trace — 追踪双方每回合 energy（及 skills energy_cost mods）。
+﻿"""dbg_energy_trace — 追踪双方每回合 energy（及 skills energy_cost mods）。
 
 用法：env\\python.exe native/tools/dbg_energy_trace.py <spec_id> <player> <idx> <t0> <t1>
 """
@@ -15,7 +15,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 sid = sys.argv[1]
 pi = 0 if sys.argv[2].upper() == "A" else 1

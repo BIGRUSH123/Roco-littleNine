@@ -1,4 +1,4 @@
-"""dbg_mcts37c — 打印 py 固定动作步进中 resolve 的决策（counter/执行）。"""
+﻿"""dbg_mcts37c — 打印 py 固定动作步进中 resolve 的决策（counter/执行）。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from backend.engine.ai.core.mcts import (  # noqa: E402
     get_valid_actions,
     policy_select_idx,
 )
-from backend.engine.test_rust_gate import battle_from_spec, gate_digest  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec, gate_digest  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 from backend.sim.battle import Battle  # noqa: E402
 from backend.sim.resolver import SkillResolver  # noqa: E402

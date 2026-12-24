@@ -1,4 +1,4 @@
-"""dbg_stat — 追踪指定 stat 的 ModifierInjection 回放（含 source/target/值）。
+﻿"""dbg_stat — 追踪指定 stat 的 ModifierInjection 回放（含 source/target/值）。
 
 用法：env\\python.exe native/tools/dbg_stat.py <spec> <turn> <stat>
 """
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.stdout.reconfigure(encoding="utf-8")
 
 from backend.engine import replayer as r_module  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))

@@ -26,7 +26,7 @@ def _ds_two_blocks():
 
 
 def test_opp_action_aligns_same_turn_and_marks_unknown():
-    from backend.engine.ai.aux_targets import OPP_ACTION_UNK, derive_opp_action_targets
+    from backend.ai.shared.aux_targets import OPP_ACTION_UNK, derive_opp_action_targets
 
     out = derive_opp_action_targets(_ds_two_blocks())
     # A 侧回合 1/2/3 → 对手(B)同回合的动作 10/11/12
@@ -37,7 +37,7 @@ def test_opp_action_aligns_same_turn_and_marks_unknown():
 
 
 def test_opp_action_unknown_when_turn_missing():
-    from backend.engine.ai.aux_targets import OPP_ACTION_UNK, derive_opp_action_targets
+    from backend.ai.shared.aux_targets import OPP_ACTION_UNK, derive_opp_action_targets
 
     ds = _ds_two_blocks()
     # 把 B 侧最后一条删掉（模拟对手那回合没有样本）→ A 侧第 2 回合应为未知
@@ -51,9 +51,9 @@ def test_opp_action_unknown_when_turn_missing():
 
 def test_train_rl_ce_aux_path():
     """CE 辅助头 + 含未知位（ignore_index）能训出非零损失。"""
-    from backend.engine.ai.core.model import ModularBattleNet
-    from backend.engine.ai.core.replay_buffer import RecentIterationsReplayBuffer
-    from backend.engine.ai.train import train_rl
+    from backend.ai.models.az.model import ModularBattleNet
+    from backend.ai.training.az.learner import train_rl
+    from backend.ai.training.replay_buffer import RecentIterationsReplayBuffer
 
     n = 48
     keys = ("sprite_stats", "sprite_elements", "sprite_states", "skill_stats",

@@ -1,4 +1,4 @@
-"""dbg_py_trace — 打印 py 侧指定回合指定队伍技能执行的 journal 与关键 ctx。
+﻿"""dbg_py_trace — 打印 py 侧指定回合指定队伍技能执行的 journal 与关键 ctx。
 
 用法：env\\python.exe native/tools/dbg_py_trace.py <spec_id> <turn> <A|B>
 """
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 sid, turn_s, team_s = sys.argv[1], sys.argv[2], sys.argv[3]

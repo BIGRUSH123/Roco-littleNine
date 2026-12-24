@@ -1,4 +1,4 @@
-"""dbg_eff_trace — 追踪某精灵每回合 effects/modifiers 演变。
+﻿"""dbg_eff_trace — 追踪某精灵每回合 effects/modifiers 演变。
 
 用法：env\\python.exe native/tools/dbg_eff_trace.py <spec_id> <A|B> <idx> <t0> <t1>
 """
@@ -15,7 +15,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import roco_engine  # noqa: E402
 
-from backend.engine.test_rust_gate import run_python  # noqa: E402
+from backend.engine.tests.test_rust_gate import run_python  # noqa: E402
 
 sid = sys.argv[1]
 pi = 0 if sys.argv[2].upper() == "A" else 1

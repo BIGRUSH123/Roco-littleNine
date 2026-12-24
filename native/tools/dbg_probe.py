@@ -1,4 +1,4 @@
-"""dbg_probe — 跑到指定回合后打印双方 active 的攻防/阶数/修饰符（py 侧）。
+﻿"""dbg_probe — 跑到指定回合后打印双方 active 的攻防/阶数/修饰符（py 侧）。
 
 用法：env\\python.exe native/tools/dbg_probe.py <spec> <turn>
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))

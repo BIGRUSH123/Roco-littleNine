@@ -250,7 +250,7 @@ def apply_henshin(battle: Battle, team: str, sprite: Sprite) -> str:
             continue
         if spec.get("mode", "random") != "random":
             continue
-        target = pick(battle, sprite, bs, "team_own", 0)
+        target = pick(battle, sprite, bs, "team_own", 0, params=spec)
         if not target:
             continue
         new_skill = load_skill(target)
@@ -281,7 +281,7 @@ def _resolve_category(category) -> str:
     return ""
 
 
-def pick(battle: Battle, sprite: Sprite, bs, category, slot: int) -> str:
+def pick(battle: Battle, sprite: Sprite, bs, category, slot: int, *, params: dict | None = None) -> str:
     """按类别选池：返回目标技能名（无候选返回 ""）。
 
     游戏内为随机：池按 id 升序后 `random.choice`。对局由 `random.seed(seed)`
@@ -291,7 +291,8 @@ def pick(battle: Battle, sprite: Sprite, bs, category, slot: int) -> str:
     builder = POOL_BUILDERS.get(pool_name)
     if builder is None:
         return ""
-    params = category if isinstance(category, dict) else None
+    if params is None and isinstance(category, dict):
+        params = category
     try:
         pool = builder(battle, sprite, bs, params)
     except Exception:  # noqa: BLE001 — 自定义池构造失败不应打断结算

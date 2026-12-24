@@ -1,0 +1,608 @@
+"""backend/ai/training/ppo/cli.py — SpireNet/AlphaDefect 风格无搜索 PPO 训练入口
+
+核心实现已拆分为：
+    - backend.ai.training.ppo.agents  : 策略代理、重启记录、GAE/PBRS 与阵容构建
+    - backend.ai.training.ppo.workers : 采样 Worker 与常驻 VecEnv 进程池
+    - backend.ai.training.ppo.core    : PPO 损失、更新、EMA、PFSP 与配对评估
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import multiprocessing as mp
+import os
+import random
+import time
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from backend.ai.models.spire.spire_model import SpireBattleNet
+from backend.ai.training.ppo.agents import (
+    FrozenRuleAgent,
+    RestartSpec,
+    SpirePolicyAgent,
+    _ActionRecorder,
+    _build_battle_with_lives,
+    _ReplayAgent,
+    build_roster_pool,
+    compute_episode_gae,
+    pick_failure_restart_turn,
+    terminal_result,
+)
+from backend.ai.training.ppo.core import (
+    PFSPPool,
+    _lineup_hash,
+    _pair_values,
+    evaluate_suite,
+    paired_summary,
+    ppo_update,
+    spire_ppo_loss,
+    update_ema,
+)
+from backend.ai.training.ppo.workers import (
+    _WORKER,
+    SpireVecWorkerPool,
+    _collect_batch,
+    _get_evaluator,
+    _make_opponent,
+    _run_one_game,
+    _run_one_game_core,
+    _vec_worker_loop,
+    _worker_init,
+)
+
+__all__ = [
+    "terminal_result",
+    "FrozenRuleAgent",
+    "_pair_values",
+    "paired_summary",
+    "RestartSpec",
+    "compute_episode_gae",
+    "pick_failure_restart_turn",
+    "SpirePolicyAgent",
+    "_ActionRecorder",
+    "_ReplayAgent",
+    "build_roster_pool",
+    "_build_battle_with_lives",
+    "_WORKER",
+    "_worker_init",
+    "_get_evaluator",
+    "_make_opponent",
+    "_run_one_game_core",
+    "_run_one_game",
+    "_vec_worker_loop",
+    "SpireVecWorkerPool",
+    "spire_ppo_loss",
+    "ppo_update",
+    "update_ema",
+    "PFSPPool",
+    "_lineup_hash",
+    "_collect_batch",
+    "evaluate_suite",
+    "run",
+    "main",
+]
+
+
+def run(args) -> dict:
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    torch.set_num_threads(2)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    rng = random.Random(args.seed)
+
+    if args.resume:
+        model = SpireBattleNet.load(args.resume, device=args.device)
+    else:
+        model = SpireBattleNet(
+            d_model=args.d_model,
+            num_layers=args.num_layers,
+            nhead=args.nhead,
+            dropout=0.0,
+        ).to(args.device)
+    ema_model = copy.deepcopy(model).eval()
+    for p in ema_model.parameters():
+        p.requires_grad_(False)
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+
+    train_rosters, transfer_rosters = build_roster_pool(
+        args.roster_mode, args.num_rosters, args.seed, team_size=args.team_size
+    )
+    train_hashes = [_lineup_hash(m) for m in train_rosters]
+    transfer_hashes = [_lineup_hash(m) for m in transfer_rosters]
+
+    eval_seeds = [
+        (r_idx, rng.randrange(1, 2**30), rng.randrange(1, 2**30))
+        for r_idx in range(len(train_rosters))
+        for _ in range(args.eval_pairs_per_roster)
+    ]
+    max_eval_pairs = int(getattr(args, "max_eval_pairs", 0))
+    if max_eval_pairs > 0 and len(eval_seeds) > max_eval_pairs:
+        eval_seeds = rng.sample(eval_seeds, max_eval_pairs)
+    transfer_seeds = [
+        (r_idx, rng.randrange(1, 2**30), rng.randrange(1, 2**30))
+        for r_idx in range(len(transfer_rosters))
+        for _ in range(max(1, args.eval_pairs_per_roster // 2))
+    ]
+    if max_eval_pairs > 0 and len(transfer_seeds) > max_eval_pairs:
+        transfer_seeds = rng.sample(transfer_seeds, max_eval_pairs)
+
+    base_path = str(out / "baseline.pt")
+    model.save(base_path)
+
+    eval_opp_kind = "rule" if args.eval_opponent == "rule" else "rule_fast"
+    eval_opp_spec = (eval_opp_kind, "default")
+    pfsp = PFSPPool("rule" if args.opponent == "rule" else "rule_fast")
+    failure_pool: deque[RestartSpec] = deque(maxlen=256)
+
+    manifest = {
+        "config": vars(args),
+        "num_params": model.num_params,
+        "train_rosters": len(train_rosters),
+        "transfer_rosters": len(transfer_rosters),
+        "eval_pairs": len(eval_seeds),
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    started = time.monotonic()
+    history: list[dict] = []
+    best_path = base_path
+    best_score = -1.0
+    total_decisions = 0
+
+    batched_gpu_opt = getattr(args, "batched_gpu", None)
+    use_vec_gpu = args.device.startswith("cuda") if batched_gpu_opt is None else bool(batched_gpu_opt)
+    envs_per_worker = max(1, int(getattr(args, "envs_per_worker", 24)))
+    wait_ms = float(getattr(args, "gpu_wait_ms", 1.0))
+
+    print(
+        f"[SpirePPO] params={model.num_params:,} device={args.device} workers={args.workers} "
+        f"vec_gpu={use_vec_gpu} envs/w={envs_per_worker if use_vec_gpu else 1} "
+        f"rosters={len(train_rosters)} opp={args.opponent} eval_opp={eval_opp_kind} "
+        f"restart_frac={args.restart_frac}",
+        flush=True,
+    )
+
+    pool_cm = (
+        SpireVecWorkerPool(
+            args.workers,
+            envs_per_worker,
+            args.device,
+            max_batch_size=max(64, args.workers * envs_per_worker),
+            wait_ms=wait_ms,
+        )
+        if use_vec_gpu
+        else mp.get_context("spawn").Pool(processes=args.workers, initializer=_worker_init)
+    )
+
+    with pool_cm as pool:
+        if use_vec_gpu:
+            pool.register_model("baseline", model)
+            pool.register_model("live", model)
+            pool.register_model("ema", ema_model)
+            pool.register_model("best", model)
+
+        base_ref = "baseline" if use_vec_gpu else base_path
+        live_ref = "live" if use_vec_gpu else base_path
+        ema_ref = "ema" if use_vec_gpu else str(out / "model_ema.pt")
+        best_ref = "best" if use_vec_gpu else base_path
+
+        base_greedy_rows, base_greedy = evaluate_suite(
+            pool,
+            base_ref,
+            train_rosters,
+            train_hashes,
+            eval_seeds,
+            opp_spec=eval_opp_spec,
+            stochastic=False,
+            max_turns=args.max_turns,
+            gamma=args.gamma,
+            gae_lambda=args.gae_lambda,
+            pbrs_scale=args.pbrs_scale,
+            lives_weight=args.pbrs_lives,
+            hp_weight=args.pbrs_hp,
+        )
+        base_sampled_rows, base_sampled = evaluate_suite(
+            pool,
+            base_ref,
+            train_rosters,
+            train_hashes,
+            eval_seeds,
+            opp_spec=eval_opp_spec,
+            stochastic=True,
+            max_turns=args.max_turns,
+            gamma=args.gamma,
+            gae_lambda=args.gae_lambda,
+            pbrs_scale=args.pbrs_scale,
+            lives_weight=args.pbrs_lives,
+            hp_weight=args.pbrs_hp,
+        )
+        best_score = base_greedy["score"]
+        print(
+            f"[Baseline] greedy={base_greedy['score']:.3f} {base_greedy['ci95']} "
+            f"(W/D/L={base_greedy['wins']}/{base_greedy['draws']}/{base_greedy['losses']}) | "
+            f"sampled={base_sampled['score']:.3f} | turns={base_greedy['mean_turns']:.1f}",
+            flush=True,
+        )
+
+        current_path = base_path
+        for step in range(1, args.updates + 1):
+            frac = (step - 1) / max(1, args.updates - 1) if args.updates > 1 else 0.0
+            cur_lr = args.lr * (1.0 - 0.8 * frac)
+            for pg in optimizer.param_groups:
+                pg["lr"] = cur_lr
+            cur_ent = args.entropy_coef + (args.entropy_min - args.entropy_coef) * frac
+
+            n_pairs = max(1, args.games_per_update // 2)
+            if args.opponent == "pfsp":
+                opp_schedule = [
+                    opp
+                    for opp, cnt in pfsp.sample_update_plan(n_pairs, rng)
+                    for _ in range(cnt)
+                ]
+            elif args.opponent == "rule":
+                opp_schedule = [("rule", "default")] * n_pairs
+            else:
+                opp_schedule = [("rule_fast", "default")] * n_pairs
+
+            tasks: list[dict] = []
+            for p_idx in range(n_pairs):
+                r_idx = (step * n_pairs + p_idx) % len(train_rosters)
+                b_seed = rng.randrange(1, 2**30)
+                p_seed = rng.randrange(1, 2**30)
+                opp_spec = opp_schedule[p_idx]
+
+                for side in ("A", "B"):
+                    use_rst = (
+                        args.restart_frac > 0
+                        and len(failure_pool) > 0
+                        and rng.random() < args.restart_frac
+                        and opp_spec[0] != "model"
+                    )
+                    rst_obj = rng.choice(failure_pool) if use_rst else None
+                    if rst_obj is not None:
+                        use_r_idx = rst_obj.roster_idx
+                        use_b_seed = rst_obj.battle_seed
+                        use_side = rst_obj.side
+                    else:
+                        use_r_idx = r_idx
+                        use_b_seed = b_seed
+                        use_side = side
+
+                    tasks.append(
+                        {
+                            "model_path": live_ref,
+                            "pair": p_idx,
+                            "side": use_side,
+                            "roster_idx": use_r_idx,
+                            "matchup": train_rosters[use_r_idx],
+                            "lineup_hash": train_hashes[use_r_idx],
+                            "battle_seed": use_b_seed,
+                            "policy_seed": p_seed ^ (0 if side == "A" else 0x13579),
+                            "max_turns": args.max_turns,
+                            "stochastic": True,
+                            "record": True,
+                            "opp_spec": opp_spec,
+                            "gamma": args.gamma,
+                            "gae_lambda": args.gae_lambda,
+                            "pbrs_scale": args.pbrs_scale,
+                            "lives_weight": args.pbrs_lives,
+                            "hp_weight": args.pbrs_hp,
+                            "restart": rst_obj,
+                            "collect_restart": (rst_obj is None and args.restart_frac > 0 and opp_spec[0] != "model"),
+                        }
+                    )
+
+            t0 = time.monotonic()
+            rows, records, new_restarts = _collect_batch(pool, tasks)
+            rollout_s = time.monotonic() - t0
+            total_decisions += len(records)
+            sps = len(records) / max(rollout_s, 1e-6)
+
+            for rst in new_restarts:
+                failure_pool.append(rst)
+            if args.opponent == "pfsp":
+                pfsp.update_results(rows)
+
+            t1 = time.monotonic()
+            upd = ppo_update(
+                model,
+                optimizer,
+                records,
+                device=args.device,
+                epochs=args.epochs,
+                batch_size=args.batch_size,
+                clip=args.clip,
+                value_coef=args.value_coef,
+                entropy_coef=cur_ent,
+                win_aux_coef=args.win_aux_coef,
+                target_kl=args.target_kl,
+            )
+            update_s = time.monotonic() - t1
+
+            if step == 1:
+                ema_model.load_state_dict(model.state_dict())
+            else:
+                update_ema(ema_model, model, args.ema_decay)
+
+            current_path = str(out / f"update_{step:02d}.pt")
+            model.save(current_path)
+            ema_path = str(out / "model_ema.pt")
+            ema_model.save(ema_path)
+
+            if use_vec_gpu:
+                pool.register_model("live", model)
+                pool.register_model("ema", ema_model)
+            else:
+                live_ref = current_path
+                ema_ref = ema_path
+
+            if args.opponent == "pfsp" and step % max(2, args.eval_every) == 0:
+                snap_ref = f"snap_{step:03d}" if use_vec_gpu else current_path
+                if use_vec_gpu:
+                    pool.register_model(snap_ref, model)
+                evicted = pfsp.add_checkpoint(snap_ref)
+                if use_vec_gpu and evicted is not None:
+                    pool.unregister_model(evicted)
+
+            train_wr = float(np.mean([r["score"] for r in rows])) if rows else 0.0
+            rst_count = sum(1 for r in rows if r["used_restart"])
+            entry = {
+                "step": step,
+                "train_score": train_wr,
+                "decisions": len(records),
+                "total_decisions": total_decisions,
+                "sps": sps,
+                "rollout_s": rollout_s,
+                "update_s": update_s,
+                "restarts_used": rst_count,
+                "failure_pool": len(failure_pool),
+                "lr": cur_lr,
+                "entropy_coef": cur_ent,
+                "update": upd,
+            }
+
+            if step % args.eval_every == 0 or step == args.updates:
+                _, ev_live = evaluate_suite(
+                    pool,
+                    live_ref,
+                    train_rosters,
+                    train_hashes,
+                    eval_seeds,
+                    opp_spec=eval_opp_spec,
+                    stochastic=False,
+                    max_turns=args.max_turns,
+                    gamma=args.gamma,
+                    gae_lambda=args.gae_lambda,
+                    pbrs_scale=args.pbrs_scale,
+                    lives_weight=args.pbrs_lives,
+                    hp_weight=args.pbrs_hp,
+                    baseline_rows=base_greedy_rows,
+                )
+                _, ev_ema = evaluate_suite(
+                    pool,
+                    ema_ref,
+                    train_rosters,
+                    train_hashes,
+                    eval_seeds,
+                    opp_spec=eval_opp_spec,
+                    stochastic=False,
+                    max_turns=args.max_turns,
+                    gamma=args.gamma,
+                    gae_lambda=args.gae_lambda,
+                    pbrs_scale=args.pbrs_scale,
+                    lives_weight=args.pbrs_lives,
+                    hp_weight=args.pbrs_hp,
+                    baseline_rows=base_greedy_rows,
+                )
+                entry["eval_live_greedy"] = ev_live
+                entry["eval_ema_greedy"] = ev_ema
+
+                if ev_live["score"] > best_score:
+                    best_score = ev_live["score"]
+                    best_path = str(out / "model_best.pt")
+                    model.save(best_path)
+                    if use_vec_gpu:
+                        pool.register_model("best", model)
+                    else:
+                        best_ref = best_path
+                if ev_ema["score"] > best_score:
+                    best_score = ev_ema["score"]
+                    best_path = str(out / "model_best.pt")
+                    ema_model.save(best_path)
+                    if use_vec_gpu:
+                        pool.register_model("best", ema_model)
+                    else:
+                        best_ref = best_path
+
+                print(
+                    f"[Step {step:02d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
+                    f"rst={rst_count}/{len(rows)} pool={len(failure_pool)} | "
+                    f"H={upd.get('entropy', 0):.2f} vL={upd.get('value_loss', 0):.3f} "
+                    f"wAcc={upd.get('win_acc', 0):.2f} | "
+                    f"EVAL live={ev_live['score']:.3f} (Δ={ev_live['delta']:+.3f}) "
+                    f"ema={ev_ema['score']:.3f} (Δ={ev_ema['delta']:+.3f})",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[Step {step:02d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
+                    f"rst={rst_count}/{len(rows)} pool={len(failure_pool)} | "
+                    f"H={upd.get('entropy', 0):.2f} vL={upd.get('value_loss', 0):.3f} "
+                    f"wAcc={upd.get('win_acc', 0):.2f} steps={int(upd.get('optimizer_steps', 0))}",
+                    flush=True,
+                )
+            history.append(entry)
+
+        _, final_greedy = evaluate_suite(
+            pool,
+            best_ref,
+            train_rosters,
+            train_hashes,
+            eval_seeds,
+            opp_spec=eval_opp_spec,
+            stochastic=False,
+            max_turns=args.max_turns,
+            gamma=args.gamma,
+            gae_lambda=args.gae_lambda,
+            pbrs_scale=args.pbrs_scale,
+            lives_weight=args.pbrs_lives,
+            hp_weight=args.pbrs_hp,
+            baseline_rows=base_greedy_rows,
+        )
+        _, final_sampled = evaluate_suite(
+            pool,
+            best_ref,
+            train_rosters,
+            train_hashes,
+            eval_seeds,
+            opp_spec=eval_opp_spec,
+            stochastic=True,
+            max_turns=args.max_turns,
+            gamma=args.gamma,
+            gae_lambda=args.gae_lambda,
+            pbrs_scale=args.pbrs_scale,
+            lives_weight=args.pbrs_lives,
+            hp_weight=args.pbrs_hp,
+            baseline_rows=base_sampled_rows,
+        )
+
+        transfer_report = None
+        if transfer_rosters and transfer_seeds:
+            t_base_rows, t_base = evaluate_suite(
+                pool,
+                base_ref,
+                transfer_rosters,
+                transfer_hashes,
+                transfer_seeds,
+                opp_spec=eval_opp_spec,
+                stochastic=False,
+                max_turns=args.max_turns,
+                gamma=args.gamma,
+                gae_lambda=args.gae_lambda,
+                pbrs_scale=args.pbrs_scale,
+                lives_weight=args.pbrs_lives,
+                hp_weight=args.pbrs_hp,
+            )
+            _, t_best = evaluate_suite(
+                pool,
+                best_ref,
+                transfer_rosters,
+                transfer_hashes,
+                transfer_seeds,
+                opp_spec=eval_opp_spec,
+                stochastic=False,
+                max_turns=args.max_turns,
+                gamma=args.gamma,
+                gae_lambda=args.gae_lambda,
+                pbrs_scale=args.pbrs_scale,
+                lives_weight=args.pbrs_lives,
+                hp_weight=args.pbrs_hp,
+                baseline_rows=t_base_rows,
+            )
+            transfer_report = {"baseline": t_base, "best": t_best}
+
+        gpu_stats = None
+        if use_vec_gpu:
+            batches = pool.server.total_batches
+            items = pool.server.total_items
+            gpu_stats = {
+                "batches": batches,
+                "items": items,
+                "avg_batch": (items / batches) if batches > 0 else 0.0,
+                "gpu_infer_s": pool.server.total_gpu_s,
+            }
+
+    report = {
+        "best_checkpoint": best_path,
+        "elapsed_s": time.monotonic() - started,
+        "total_decisions": total_decisions,
+        "vec_gpu": use_vec_gpu,
+        "gpu_infer_stats": gpu_stats,
+        "baseline_greedy": base_greedy,
+        "baseline_sampled": base_sampled,
+        "final_greedy": final_greedy,
+        "final_sampled": final_sampled,
+        "transfer_greedy": transfer_report,
+        "history": history,
+    }
+    (out / "result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    gpu_note = (
+        f" | gpu_bs={gpu_stats['avg_batch']:.1f} ({gpu_stats['gpu_infer_s']:.1f}s)"
+        if gpu_stats
+        else ""
+    )
+    print(
+        f"[Done] {report['elapsed_s']:.1f}s | decisions={total_decisions}{gpu_note} | "
+        f"best greedy={final_greedy['score']:.3f} (Δ={final_greedy['delta']:+.3f}, CI={final_greedy['delta_ci95']}) | "
+        f"sampled={final_sampled['score']:.3f} (Δ={final_sampled['delta']:+.3f})"
+        + (
+            f" | transfer={transfer_report['best']['score']:.3f} (Δ={transfer_report['best']['delta']:+.3f})"
+            if transfer_report
+            else ""
+        ),
+        flush=True,
+    )
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description="SpireNet/AlphaDefect 风格无搜索 PPO 训练")
+    parser.add_argument("--out", required=True, help="输出实验目录")
+    parser.add_argument("--resume", default="", help="可选：从已有 SpireBattleNet 检查点续训")
+    parser.add_argument("--roster-mode", choices=["meta_mirror", "meta_cross", "random_mirror", "random_6v6"], default="meta_mirror")
+    parser.add_argument("--num-rosters", type=int, default=4)
+    parser.add_argument("--team-size", type=int, default=6)
+    parser.add_argument("--opponent", choices=["rule_fast", "rule", "pfsp"], default="rule_fast")
+    parser.add_argument("--eval-opponent", choices=["rule_fast", "rule"], default="rule_fast")
+    parser.add_argument("--updates", type=int, default=20)
+    parser.add_argument("--games-per-update", type=int, default=48)
+    parser.add_argument("--eval-pairs-per-roster", type=int, default=6)
+    parser.add_argument("--max-eval-pairs", type=int, default=0, help="评估配对总数上限（0=不限，meta_cross 大阵容推荐设 48-64）")
+    parser.add_argument("--eval-every", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--envs-per-worker", type=int, default=24, help="每个 worker 内协作并发对局数（方案 C VecEnv）")
+    parser.add_argument("--gpu-wait-ms", type=float, default=1.0, help="GPU 推理服务器合并多 worker 请求的等待窗口（毫秒）")
+    parser.add_argument("--batched-gpu", dest="batched_gpu", action="store_true", default=None, help="强制开启 SharedMemory 批量推理服务")
+    parser.add_argument("--no-batched-gpu", dest="batched_gpu", action="store_false", help="关闭批量推理，退回逐 worker CPU 推理")
+    parser.add_argument("--d-model", type=int, default=128)
+    parser.add_argument("--num-layers", type=int, default=3)
+    parser.add_argument("--nhead", type=int, default=4)
+    parser.add_argument("--epochs", type=int, default=4)
+    parser.add_argument("--batch-size", type=int, default=256)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--clip", type=float, default=0.2)
+    parser.add_argument("--value-coef", type=float, default=0.5)
+    parser.add_argument("--entropy-coef", type=float, default=0.02)
+    parser.add_argument("--entropy-min", type=float, default=0.005)
+    parser.add_argument("--win-aux-coef", type=float, default=0.25)
+    parser.add_argument("--target-kl", type=float, default=0.05)
+    parser.add_argument("--gamma", type=float, default=0.99)
+    parser.add_argument("--gae-lambda", type=float, default=0.95)
+    parser.add_argument("--pbrs-scale", type=float, default=1.0)
+    parser.add_argument("--pbrs-lives", type=float, default=0.4)
+    parser.add_argument("--pbrs-hp", type=float, default=0.2)
+    parser.add_argument("--ema-decay", type=float, default=0.92)
+    parser.add_argument("--restart-frac", type=float, default=0.35)
+    parser.add_argument("--max-turns", type=int, default=80)
+    parser.add_argument("--seed", type=int, default=20261224)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    args = parser.parse_args()
+
+    os.environ["PYTHONHASHSEED"] = str(args.seed)
+    os.environ["OMP_NUM_THREADS"] = "1"
+    os.environ["MKL_NUM_THREADS"] = "1"
+    os.environ["ROCO_SELFPLAY_GAME"] = "python"
+    run(args)
+
+
+if __name__ == "__main__":
+    main()

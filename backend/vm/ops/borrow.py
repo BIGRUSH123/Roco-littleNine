@@ -1,7 +1,4 @@
-"""borrow opcode — copy opponent's current skill properties.
-
-V2: Supports typed BorrowOp alongside backward-compat dict.
-"""
+"""borrow opcode — copy opponent's current skill properties."""
 
 from ..ctx import Ctx
 from ..journal import Borrow, Mutation
@@ -12,8 +9,4 @@ def op_borrow(ctx: Ctx, effect) -> list[Mutation]:
 
     from_skill: "skill_opp_current"
     """
-    if isinstance(effect, dict):
-        from_skill = effect.get("from", "skill_opp_current")
-    else:
-        from_skill = getattr(effect, "from_", "skill_opp_current")
-    return [Borrow(from_skill=from_skill)]
+    return [Borrow(from_skill=effect.from_)]

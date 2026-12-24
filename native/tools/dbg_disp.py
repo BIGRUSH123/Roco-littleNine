@@ -1,4 +1,4 @@
-"""dbg_disp — 追踪 py 的显示效果创建（_sync_mult_display_effect / _sync_stat_buff_effect）。
+﻿"""dbg_disp — 追踪 py 的显示效果创建（_sync_mult_display_effect / _sync_stat_buff_effect）。
 
 用法：env\\python.exe native/tools/dbg_disp.py <spec> <turn> [stat片段]
 """
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.stdout.reconfigure(encoding="utf-8")
 
 from backend.engine import replayer as r_module  # noqa: E402
-from backend.engine.test_rust_gate import battle_from_spec  # noqa: E402
+from backend.engine.tests.test_rust_gate import battle_from_spec  # noqa: E402
 from backend.sim.agent import RuleAgent  # noqa: E402
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))

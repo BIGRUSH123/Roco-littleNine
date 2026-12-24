@@ -1,82 +1,72 @@
-"""backend/engine/ai — AlphaZero 风格 RL 自我博弈训练管线
+"""backend/engine/ai — 向后兼容门面（所有实现已迁入 backend/ai/）。
 
-目录:
-  core/     核心逻辑层（模型 / 编码 / MCTS / 评估）
-  service/  接口适配层（前端 AI Agent / Advisor）
-  data/     工具数据层（随机池等）
-  tests/    测试
-
-向后兼容：旧模块路径已自动转发到新位置。使用懒加载避免 Windows spawn 循环导入。
+保留懒加载以防止 Windows multiprocessing.spawn 子进程循环重入。
 """
 
 import sys as _sys
 
-# 重型模块的懒加载表：{属性名: (模块路径, 导出名列表)}
-# 延迟到首次访问时加载，避免 Windows multiprocessing.spawn 子进程
-# 在 import 阶段触发 torch → runpy.run_module 循环重入。
 _LAZY_IMPORTS: dict[str, tuple[str, tuple[str, ...]]] = {
-    # core.model
-    "EntityBottleneckNet":   ("backend.engine.ai.core.model", ("EntityBottleneckNet",)),
-    "ModularBattleNet":      ("backend.engine.ai.core.model", ("ModularBattleNet",)),
-    "ResidualBlock":         ("backend.engine.ai.core.model", ("ResidualBlock",)),
-    "MutualCrossAttention":  ("backend.engine.ai.core.model", ("MutualCrossAttention",)),
-    # core.encoder
-    "encode_battle_state":       ("backend.engine.ai.core.encoder", ("encode_battle_state",)),
-    "tokenize_effects":          ("backend.engine.ai.core.encoder", ("tokenize_effects",)),
-    "tokenize_effects_to_ids":   ("backend.engine.ai.core.encoder", ("tokenize_effects_to_ids",)),
-    "tokenize_effect_dfs":       ("backend.engine.ai.core.encoder", ("tokenize_effect_dfs",)),
-    "MAX_SEQ_LEN":               ("backend.engine.ai.core.encoder", ("MAX_SEQ_LEN",)),
-    # core.evaluator
-    "PolicyValueEvaluator":          ("backend.engine.ai.core.evaluator", ("PolicyValueEvaluator",)),
-    "TorchEvaluator":                ("backend.engine.ai.core.evaluator", ("TorchEvaluator",)),
-    "QueuePolicyEvaluator":          ("backend.engine.ai.core.evaluator", ("QueuePolicyEvaluator",)),
-    "QueueModelEvaluator":           ("backend.engine.ai.core.evaluator", ("QueueModelEvaluator",)),
-    "BatchedInferenceServer":        ("backend.engine.ai.core.evaluator", ("BatchedInferenceServer",)),
-    "BatchedModelInferenceServer":   ("backend.engine.ai.core.evaluator", ("BatchedModelInferenceServer",)),
-    # core.outcome
-    "DEFAULT_DRAW_MARGIN":       ("backend.engine.ai.core.outcome", ("DEFAULT_DRAW_MARGIN",)),
-    "DEFAULT_EVAL_MAX_TURNS":    ("backend.engine.ai.core.outcome", ("DEFAULT_EVAL_MAX_TURNS",)),
-    "DEFAULT_SELFPLAY_MAX_TURNS": ("backend.engine.ai.core.outcome", ("DEFAULT_SELFPLAY_MAX_TURNS",)),
-    "battle_outcome_a":          ("backend.engine.ai.core.outcome", ("battle_outcome_a",)),
-    "eval_score_for_candidate":  ("backend.engine.ai.core.outcome", ("eval_score_for_candidate",)),
-    "format_reason_counts":      ("backend.engine.ai.core.outcome", ("format_reason_counts",)),
-    # core.mcts
-    "NUM_ACTIONS":           ("backend.engine.ai.core.mcts", ("NUM_ACTIONS",)),
-    "MCTSNode":              ("backend.engine.ai.core.mcts", ("MCTSNode",)),
-    "NetworkPolicyAgent":    ("backend.engine.ai.core.mcts", ("NetworkPolicyAgent",)),
-    "action_index_to_action": ("backend.engine.ai.core.mcts", ("action_index_to_action",)),
-    "get_valid_actions":     ("backend.engine.ai.core.mcts", ("get_valid_actions",)),
-    "mcts_search":           ("backend.engine.ai.core.mcts", ("mcts_search",)),
-    "policy_select_idx":     ("backend.engine.ai.core.mcts", ("policy_select_idx",)),
-    # core.vocab
-    "ALL_TOKENS":    ("backend.engine.ai.core.vocab", ("ALL_TOKENS",)),
-    "VOCAB_SIZE":    ("backend.engine.ai.core.vocab", ("VOCAB_SIZE",)),
-    "VOCAB_TO_ID":   ("backend.engine.ai.core.vocab", ("VOCAB_TO_ID",)),
-    "ID_TO_VOCAB":   ("backend.engine.ai.core.vocab", ("ID_TO_VOCAB",)),
-    "VAL_NUMERIC":   ("backend.engine.ai.core.vocab", ("VAL_NUMERIC",)),
-    "get_token_id":  ("backend.engine.ai.core.vocab", ("get_token_id",)),
-    "get_token":     ("backend.engine.ai.core.vocab", ("get_token",)),
-    "is_special":    ("backend.engine.ai.core.vocab", ("is_special",)),
-    "is_opcode":     ("backend.engine.ai.core.vocab", ("is_opcode",)),
-    "is_condition":  ("backend.engine.ai.core.vocab", ("is_condition",)),
+    # models.az.model
+    "EntityBottleneckNet":   ("backend.ai.models.az.model", ("EntityBottleneckNet",)),
+    "ModularBattleNet":      ("backend.ai.models.az.model", ("ModularBattleNet",)),
+    "ResidualBlock":         ("backend.ai.models.az.model", ("ResidualBlock",)),
+    "MutualCrossAttention":  ("backend.ai.models.az.model", ("MutualCrossAttention",)),
+    # models.az.encoder
+    "encode_battle_state":       ("backend.ai.models.az.encoder", ("encode_battle_state",)),
+    "tokenize_effects":          ("backend.ai.models.az.encoder", ("tokenize_effects",)),
+    "tokenize_effects_to_ids":   ("backend.ai.models.az.encoder", ("tokenize_effects_to_ids",)),
+    "tokenize_effect_dfs":       ("backend.ai.models.az.encoder", ("tokenize_effect_dfs",)),
+    "MAX_SEQ_LEN":               ("backend.ai.models.az.encoder", ("MAX_SEQ_LEN",)),
+    # search.evaluator
+    "PolicyValueEvaluator":          ("backend.ai.search.evaluator", ("PolicyValueEvaluator",)),
+    "TorchEvaluator":                ("backend.ai.search.evaluator", ("TorchEvaluator",)),
+    "QueuePolicyEvaluator":          ("backend.ai.search.evaluator", ("QueuePolicyEvaluator",)),
+    "QueueModelEvaluator":           ("backend.ai.search.evaluator", ("QueueModelEvaluator",)),
+    "BatchedInferenceServer":        ("backend.ai.search.evaluator", ("BatchedInferenceServer",)),
+    "BatchedModelInferenceServer":   ("backend.ai.search.evaluator", ("BatchedModelInferenceServer",)),
+    # shared.outcome
+    "DEFAULT_DRAW_MARGIN":        ("backend.ai.shared.outcome", ("DEFAULT_DRAW_MARGIN",)),
+    "DEFAULT_EVAL_MAX_TURNS":     ("backend.ai.shared.outcome", ("DEFAULT_EVAL_MAX_TURNS",)),
+    "DEFAULT_SELFPLAY_MAX_TURNS": ("backend.ai.shared.outcome", ("DEFAULT_SELFPLAY_MAX_TURNS",)),
+    "battle_outcome_a":           ("backend.ai.shared.outcome", ("battle_outcome_a",)),
+    "eval_score_for_candidate":   ("backend.ai.shared.outcome", ("eval_score_for_candidate",)),
+    "format_reason_counts":       ("backend.ai.shared.outcome", ("format_reason_counts",)),
+    # search.mcts
+    "NUM_ACTIONS":            ("backend.ai.search.mcts", ("NUM_ACTIONS",)),
+    "MCTSNode":               ("backend.ai.search.mcts", ("MCTSNode",)),
+    "NetworkPolicyAgent":     ("backend.ai.search.mcts", ("NetworkPolicyAgent",)),
+    "action_index_to_action": ("backend.ai.search.mcts", ("action_index_to_action",)),
+    "get_valid_actions":      ("backend.ai.search.mcts", ("get_valid_actions",)),
+    "mcts_search":            ("backend.ai.search.mcts", ("mcts_search",)),
+    "policy_select_idx":      ("backend.ai.search.mcts", ("policy_select_idx",)),
+    # models.az.vocab
+    "ALL_TOKENS":    ("backend.ai.models.az.vocab", ("ALL_TOKENS",)),
+    "VOCAB_SIZE":    ("backend.ai.models.az.vocab", ("VOCAB_SIZE",)),
+    "VOCAB_TO_ID":   ("backend.ai.models.az.vocab", ("VOCAB_TO_ID",)),
+    "ID_TO_VOCAB":   ("backend.ai.models.az.vocab", ("ID_TO_VOCAB",)),
+    "VAL_NUMERIC":   ("backend.ai.models.az.vocab", ("VAL_NUMERIC",)),
+    "get_token_id":  ("backend.ai.models.az.vocab", ("get_token_id",)),
+    "get_token":     ("backend.ai.models.az.vocab", ("get_token",)),
+    "is_special":    ("backend.ai.models.az.vocab", ("is_special",)),
+    "is_opcode":     ("backend.ai.models.az.vocab", ("is_opcode",)),
+    "is_condition":  ("backend.ai.models.az.vocab", ("is_condition",)),
     # service.agent
-    "set_checkpoint":  ("backend.engine.ai.service.agent", ("set_checkpoint",)),
-    "PolicyAgent":     ("backend.engine.ai.service.agent", ("PolicyAgent",)),
-    "NeuralMCTSAgent": ("backend.engine.ai.service.agent", ("NeuralMCTSAgent",)),
+    "set_checkpoint":  ("backend.ai.service.agent", ("set_checkpoint",)),
+    "PolicyAgent":     ("backend.ai.service.agent", ("PolicyAgent",)),
+    "NeuralMCTSAgent": ("backend.ai.service.agent", ("NeuralMCTSAgent",)),
     # service.advisor
-    "Advice":               ("backend.engine.ai.service.advisor", ("Advice",)),
-    "advise_single":        ("backend.engine.ai.service.advisor", ("advise_single",)),
-    "advise":               ("backend.engine.ai.service.advisor", ("advise",)),
-    "make_determinizations": ("backend.engine.ai.service.advisor", ("make_determinizations",)),
-    "describe_action":      ("backend.engine.ai.service.advisor", ("describe_action",)),
-    # core.replay_buffer
-    "DictReplayBuffer":   ("backend.engine.ai.core.replay_buffer", ("DictReplayBuffer",)),
-    "RecentIterationsReplayBuffer": ("backend.engine.ai.core.replay_buffer", ("RecentIterationsReplayBuffer",)),
-    "DictReplayDataset":  ("backend.engine.ai.core.replay_buffer", ("DictReplayDataset",)),
-    "dict_replay_collate": ("backend.engine.ai.core.replay_buffer", ("dict_replay_collate",)),
+    "Advice":                ("backend.ai.service.advisor", ("Advice",)),
+    "advise_single":         ("backend.ai.service.advisor", ("advise_single",)),
+    "advise":                ("backend.ai.service.advisor", ("advise",)),
+    "make_determinizations": ("backend.ai.service.advisor", ("make_determinizations",)),
+    "describe_action":       ("backend.ai.service.advisor", ("describe_action",)),
+    # training.replay_buffer
+    "DictReplayBuffer":             ("backend.ai.training.replay_buffer", ("DictReplayBuffer",)),
+    "RecentIterationsReplayBuffer": ("backend.ai.training.replay_buffer", ("RecentIterationsReplayBuffer",)),
+    "DictReplayDataset":            ("backend.ai.training.replay_buffer", ("DictReplayDataset",)),
+    "dict_replay_collate":          ("backend.ai.training.replay_buffer", ("dict_replay_collate",)),
 }
 
-# 缓存已懒加载的模块
 _lazy_cache: dict[str, object] = {}
 
 
@@ -92,7 +82,6 @@ def __getattr__(name: str) -> object:
     for attr in attrs:
         obj = getattr(module, attr)
         _lazy_cache[attr] = obj
-        # 绑定到当前模块全局命名空间，后续直接访问（绕过 __getattr__）
         globals()[attr] = obj
     return _lazy_cache[name]
 
