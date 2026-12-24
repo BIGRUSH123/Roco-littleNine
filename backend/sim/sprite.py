@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from backend.common import STAT_KEYS
 from backend.common.models import SpeciesStats, StatsResult
 from backend.common.skill_trait_ids import TRAIT_无忧无虑
+from backend.vm.effect import AbnormalEffect, GrantEffect, StatBuffEffect, StateEffect
 
 if TYPE_CHECKING:
     from .battleskill import BattleSkill
@@ -151,7 +152,6 @@ class Sprite:
 
     def _find_abnormal(self, name: str):
         """Find an AbnormalEffect by name in active_effects."""
-        from backend.vm.effect import AbnormalEffect
         for e in self.active_effects:
             if isinstance(e, AbnormalEffect) and e.name == name:
                 return e
@@ -445,8 +445,6 @@ class Sprite:
 
     def _rebuild_effects_cache(self) -> None:
         """O(N) 全量重建效果统计缓存（仅在 dirty 且被读取时触发）。"""
-        from backend.vm.effect import AbnormalEffect, GrantEffect, StatBuffEffect, StateEffect
-
         self._cached_stages.clear()
         self._cached_abnormals.clear()
         self._cached_charging = False

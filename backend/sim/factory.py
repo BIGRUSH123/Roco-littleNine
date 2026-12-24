@@ -22,10 +22,13 @@ class SimFactory:
     """从 wiki 数据创建战斗对象。运行时技能从 JSON 加载。"""
 
     def __init__(self):
+        from backend.common.formulas import StatsCalc
+
         self.sprite_db = SpriteDB(BASE)
         self._skills_dir = BASE / 'data' / 'skills'
         self._skills_by_id: dict[int, Skill] = {}
         self._skills_by_name: dict[str, Skill] = {}
+        self._stats_calc = StatsCalc()
 
     def get_skill_by_id(self, skill_id: int) -> Skill | None:
         """按 ID 查找技能（惰性加载）。"""
@@ -80,9 +83,7 @@ class SimFactory:
         if not species:
             raise ValueError(f'精灵未找到: {name!r}')
 
-        from backend.common.formulas import StatsCalc
-        calc = StatsCalc()
-        result = calc.compute(
+        result = self._stats_calc.compute(
             species, nature=nature,
             iv=iv or {k: 0 for k in ['hp', 'atk', 'sp_atk', 'def', 'sp_def', 'speed']},
         )
@@ -104,31 +105,8 @@ class SimFactory:
             if len(skills) >= MAX_SKILL_SLOTS:
                 print(f'[SimFactory] 技能槽位已达上限({MAX_SKILL_SLOTS}), 跳过: {name!r}', file=sys.stderr)
                 break
-            path = self._skills_dir / f'{name}.json'
-            if path.exists():
-                data = json.loads(path.read_text(encoding='utf-8'))
-                # Build minimal Skill (metadata only) — effects are IR,
-                # served by CompiledSkill (see sim/skill_ir.py)
-                skill = Skill(
-                    id=data.get('id', 0),
-                    name=data['name'],
-                    element=data.get('element', ''),
-                    skill_type=data.get('skill_type', ''),
-                    power=data.get('power', 0),
-                    energy_cost=data.get('energy_cost', 0),
-                    counter=data.get('counter', '无'),
-                    priority=data.get('priority', 0),
-                    combo=data.get('combo', 1),
-                    # 连击词条 = JSON 写了 combo 键（"combo": 1 也算，即原文「1连击」）
-                    combo_keyword=('combo' in data),
-                    exclusive_to=data.get('exclusive_to', ''),
-                    transmission=data.get('transmission', 0),
-                    tag=data.get('tag', ''),
-                    description=data.get('description', ''),
-                    usable_while_charging=data.get('usable_while_charging', False),
-                    qiaobian=data.get('qiaobian'),
-                    morph=data.get('morph'),
-                )
+            skill = self.get_skill_by_name(name)
+            if skill is not None:
                 skills.append(BattleSkill(base=skill))
             else:
                 print(f'[SimFactory] 技能JSON未找到: {name!r}', file=sys.stderr)

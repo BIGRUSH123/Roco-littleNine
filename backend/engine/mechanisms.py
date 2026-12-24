@@ -19,6 +19,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from backend.vm.effect import GrantEffect
+from backend.vm.journal import StatChange
+
 if TYPE_CHECKING:
     from backend.sim.battle import Battle
     from backend.sim.sprite import Sprite
@@ -262,46 +265,52 @@ def _replay(battle: Battle, team: str, sprite: Sprite, mutations) -> list[str]:
 
 def refresh(battle: Battle) -> None:
     """重算全部 aura（幂等；回合开始、每次行动后、每次换人后调用）。"""
-    from backend.vm.effect import GrantEffect
-    from backend.vm.journal import StatChange
-
-    teams = ('A', 'B')
-    sprites: list[tuple[str, Sprite]] = []
-    for team in teams:
+    for team in ('A', 'B'):
         player = battle.get_player(team)
         if player is None:
             continue
         for sprite in player.team:
-            sprites.append((team, sprite))
-    if not sprites:
-        return
-    # 快路径：没有任何 aura 声明/追踪时直接返回
-    if not any(getattr(s, '_has_grant', False) or s.counters for _, s in sprites):
-        return
+            has_grant = sprite.has_grants if hasattr(sprite, 'has_grants') else getattr(sprite, '_has_grant', False)
+            if not has_grant:
+                counters = sprite.counters
+                if counters:
+                    for key, val in counters.items():
+                        if val and key and key[0] == 'a' and key.startswith("aura:"):
+                            counters[key] = 0
+                continue
 
-    for team, sprite in sprites:
-        declarations = [e for e in getattr(sprite, 'active_effects', ())
-                        if isinstance(e, GrantEffect) and e.mechanism == "aura"]
-        live_keys: set[str] = set()
-        for e in declarations:
-            payload = e.payload
-            stat = payload.get("stat", "")
-            src_fn = COUNT_SOURCES.get(payload.get("count", ""))
-            if not stat or src_fn is None:
+            declarations = [e for e in getattr(sprite, 'active_effects', ())
+                            if isinstance(e, GrantEffect) and e.mechanism == "aura"]
+            if not declarations:
+                counters = sprite.counters
+                if counters:
+                    for key, val in counters.items():
+                        if val and key and key[0] == 'a' and key.startswith("aura:"):
+                            counters[key] = 0
                 continue
-            key = f"aura:{e.source}:{stat}"
-            live_keys.add(key)
-            want = int(payload.get("per_unit", 1)) * int(
-                src_fn(battle, sprite, payload.get("count_params")))
-            applied = sprite.counters.get(key, 0)
-            if want == applied:
-                continue
-            _replay(battle, team, sprite, [StatChange(
-                target="sprite_self", stat=stat, steps=want - applied,
-                scope=e.scope or "battlefield", source=e.source or "aura",
-            )])
-            sprite.counters[key] = want
-        # 声明已消失（离场/驱散）但追踪仍在 → 归零（效果已随 scope 清除）
-        stale = [k for k in sprite.counters if k.startswith("aura:") and k not in live_keys]
-        for key in stale:
-            sprite.counters[key] = 0
+
+            live_keys: set[str] = set()
+            for e in declarations:
+                payload = e.payload
+                stat = payload.get("stat", "")
+                src_fn = COUNT_SOURCES.get(payload.get("count", ""))
+                if not stat or src_fn is None:
+                    continue
+                key = f"aura:{e.source}:{stat}"
+                live_keys.add(key)
+                want = int(payload.get("per_unit", 1)) * int(
+                    src_fn(battle, sprite, payload.get("count_params")))
+                applied = sprite.counters.get(key, 0)
+                if want == applied:
+                    continue
+                _replay(battle, team, sprite, [StatChange(
+                    target="sprite_self", stat=stat, steps=want - applied,
+                    scope=e.scope or "battlefield", source=e.source or "aura",
+                )])
+                sprite.counters[key] = want
+            # 声明已消失（离场/驱散）但追踪仍在 → 归零（效果已随 scope 清除）
+            counters = sprite.counters
+            if counters:
+                for key, val in counters.items():
+                    if val and key and key[0] == 'a' and key.startswith("aura:") and key not in live_keys:
+                        counters[key] = 0

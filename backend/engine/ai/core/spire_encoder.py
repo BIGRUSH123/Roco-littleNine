@@ -32,15 +32,14 @@ from backend.common.constants import ITEM_VARIANT_SLOTS
 from backend.common.sprite_db import _display_key, _normalize_form_appearance
 from backend.engine.ai.core.encoder import (
     _ABNORMAL_MAX,
+    _ELEMENT_TO_ID,
     _SKILL_TYPE_MAP,
     _SKILL_TYPE_NUM,
+    _WEATHER_TO_ID,
     ABNORMAL_ORDER,
     DEVOTION_ORDER,
-    ELEMENT_ORDER,
-    WEATHER_ORDER,
     _active_at_index,
     _classify_marks_global,
-    _get_cat_id,
     _sum_mark_stacks,
 )
 from backend.sim.action import Action
@@ -50,9 +49,6 @@ from backend.sim.resolver import _would_charge
 from backend.sim.tactics import (
     attack_priority,
     best_attack_priority,
-    effective_speed,
-    moves_first,
-    opponent_likely_switch,
     predict_turn_end_damage,
     starfall_bonus,
     switch_in_damage,
@@ -96,6 +92,13 @@ SPIRE_OBS_KEYS: frozenset[str] = frozenset({
 
 _STAT_CLIP = 50000.0
 _DATA_DIR = Path(__file__).resolve().parents[4] / "data"
+_DEFAULT_NORMAL_ELEM_ID = _ELEMENT_TO_ID.get("普通", 0)
+_ABNORMAL_SLOTS: tuple[tuple[str, int, float], ...] = tuple(
+    (an, 11 + i, float(_ABNORMAL_MAX.get(an, 1)))
+    for i, an in enumerate(ABNORMAL_ORDER)
+)
+# (name, form, appearance, ability, elements_tuple) -> (species_id, trait_id, elem0, elem1)
+_SPECIES_META_CACHE: dict[tuple[str, str, str, str, tuple[str, ...]], tuple[int, int, int, int]] = {}
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -246,6 +249,10 @@ def _estimate_skill_damage(
     skill_index: int,
     attacker_team: str,
     defender_team: str,
+    *,
+    skip_pay_check: bool = False,
+    skip_charge_check: bool = False,
+    has_starfall: bool | None = None,
 ) -> tuple[int, int]:
     """返回 (基础估伤, 含星陨追加伤)。非攻击技或异常返回 (0, 0)。"""
     if not getattr(skill, "is_attack", False):
@@ -257,12 +264,16 @@ def _estimate_skill_damage(
             SkillUse(battle_skill=skill, skill_index=skill_index),
             battle.globals,
             attacker_team=attacker_team,
+            skip_pay_check=skip_pay_check,
+            skip_charge_check=skip_charge_check,
         )
     except Exception:
         dmg = 0
     dmg = max(0, int(dmg))
     if dmg <= 0:
         return 0, 0
+    if has_starfall is False:
+        return dmg, dmg
     try:
         bonus = int(starfall_bonus(battle, attacker, defender, skill, defender_team))
     except Exception:
@@ -328,57 +339,131 @@ def _fill_sprite_base(
     if sprite is None:
         return
 
-    sprite_ids[idx] = lookup_species_id(sprite)
-    trait_ids[idx] = lookup_trait_id(sprite)
+    sp = sprite.species
+    if sp is not None:
+        ability = getattr(sp, "ability", "") or ""
+        elems = getattr(sp, "elements", ()) or ()
+        elems_key = elems if type(elems) is tuple else tuple(elems)
+        sp_key = (
+            getattr(sp, "name", "") or "",
+            getattr(sp, "form", "") or "",
+            getattr(sp, "appearance", "") or "",
+            ability,
+            elems_key,
+        )
+        cached = _SPECIES_META_CACHE.get(sp_key)
+        if cached is not None:
+            species_id, trait_id, elem0, elem1 = cached
+        else:
+            vocabs = _build_entity_vocabs()
+            dname = sp.display_name() if hasattr(sp, "display_name") else getattr(sp, "name", "")
+            species_id = vocabs["species"].get(dname, 0)
+            if not species_id:
+                species_id = vocabs["species"].get(getattr(sp, "name", ""), 0)
+            trait_id = vocabs["trait"].get(ability, 0) if ability else 0
+            elem0 = _ELEMENT_TO_ID.get(elems_key[0], 0) if elems_key else _DEFAULT_NORMAL_ELEM_ID
+            elem1 = _ELEMENT_TO_ID.get(elems_key[1], 0) if len(elems_key) > 1 else 0
+            _SPECIES_META_CACHE[sp_key] = (species_id, trait_id, elem0, elem1)
+        sprite_ids[idx] = species_id
+        trait_ids[idx] = 0 if sprite._trait_suppressed else trait_id
+        sprite_elements[idx, 0] = elem0
+        sprite_elements[idx, 1] = elem1
+    else:
+        sprite_elements[idx, 0] = _DEFAULT_NORMAL_ELEM_ID
 
     # ── 面板 7 维（限幅，防止 double_positive 等机制产生 inf 污染训练）──
-    sprite_stats[idx, 0] = _safe_clip(float(sprite.current_hp), 0.0, _STAT_CLIP)
-    sprite_stats[idx, 1] = _safe_clip(float(max(sprite.max_hp, 1)), 1.0, _STAT_CLIP)
+    cur_hp = float(sprite.current_hp)
+    max_hp = float(sprite.max_hp if sprite.max_hp > 1 else 1)
+    sprite_stats[idx, 0] = cur_hp if 0.0 <= cur_hp <= _STAT_CLIP else (_STAT_CLIP if cur_hp > _STAT_CLIP else 0.0)
+    sprite_stats[idx, 1] = max_hp if 1.0 <= max_hp <= _STAT_CLIP else (_STAT_CLIP if max_hp > _STAT_CLIP else 1.0)
 
-    snap = sprite.get_effects_snapshot()
-    stages = snap["stages"]
+    has_cache = hasattr(sprite, "_cached_stages")
+    if has_cache:
+        if sprite._effects_dirty:
+            sprite._rebuild_effects_cache()
+        stages = sprite._cached_stages
+        abnormals = sprite._cached_abnormals
+        charging = sprite._cached_charging
+    else:
+        snap = sprite.get_effects_snapshot()
+        stages = snap["stages"]
+        abnormals = snap["abnormals"]
+        charging = snap["charging"]
+
     init = sprite.initial_stats
-    atk_s = int(stages.get("atk", 0))
-    def_s = int(stages.get("def", 0))
-    spa_s = int(stages.get("sp_atk", 0))
-    spd_s = int(stages.get("sp_def", 0))
-    spe_s = int(stages.get("speed", 0))
+    mods = sprite._modifiers
+    if stages:
+        atk_s = int(stages.get("atk", 0))
+        def_s = int(stages.get("def", 0))
+        spa_s = int(stages.get("sp_atk", 0))
+        spd_s = int(stages.get("sp_def", 0))
+        spe_s = int(stages.get("speed", 0))
+    else:
+        atk_s = def_s = spa_s = spd_s = spe_s = 0
 
-    sprite_stats[idx, 2] = _safe_clip(float(max(0, round(init.get("atk", 0) * (1.0 + atk_s / 10.0)))), 0.0, _STAT_CLIP)
-    sprite_stats[idx, 3] = _safe_clip(float(max(0, round(init.get("def", 0) * (1.0 + def_s / 10.0)))), 0.0, _STAT_CLIP)
-    sprite_stats[idx, 4] = _safe_clip(float(max(0, round(init.get("sp_atk", 0) * (1.0 + spa_s / 10.0)))), 0.0, _STAT_CLIP)
-    sprite_stats[idx, 5] = _safe_clip(float(max(0, round(init.get("sp_def", 0) * (1.0 + spd_s / 10.0)))), 0.0, _STAT_CLIP)
-    sprite_stats[idx, 6] = _safe_clip(float(max(0, sprite.effective_stat("speed"))), 0.0, _STAT_CLIP)
-
-    elems = getattr(sprite.species, "elements", ()) or ()
-    sprite_elements[idx, 0] = _get_cat_id(elems[0], ELEMENT_ORDER) if elems else _get_cat_id("普通", ELEMENT_ORDER)
-    sprite_elements[idx, 1] = _get_cat_id(elems[1], ELEMENT_ORDER) if len(elems) > 1 else 0
+    v = float(max(0, round(init.get("atk", 0) * (1.0 + atk_s / 10.0))))
+    sprite_stats[idx, 2] = v if 0.0 <= v <= _STAT_CLIP else (_STAT_CLIP if v > _STAT_CLIP else 0.0)
+    v = float(max(0, round(init.get("def", 0) * (1.0 + def_s / 10.0))))
+    sprite_stats[idx, 3] = v if 0.0 <= v <= _STAT_CLIP else (_STAT_CLIP if v > _STAT_CLIP else 0.0)
+    v = float(max(0, round(init.get("sp_atk", 0) * (1.0 + spa_s / 10.0))))
+    sprite_stats[idx, 4] = v if 0.0 <= v <= _STAT_CLIP else (_STAT_CLIP if v > _STAT_CLIP else 0.0)
+    v = float(max(0, round(init.get("sp_def", 0) * (1.0 + spd_s / 10.0))))
+    sprite_stats[idx, 5] = v if 0.0 <= v <= _STAT_CLIP else (_STAT_CLIP if v > _STAT_CLIP else 0.0)
+    if has_cache:
+        total_spe = init.get("speed", 0) + spe_s * 10 + (stages.get("speed_flat", 0) if stages else 0)
+        spe_ratio = mods.get("speed", 0.0) if mods else 0.0
+        if spe_ratio:
+            total_spe = total_spe * (1.0 + spe_ratio)
+        v = float(max(0, round(total_spe)))
+    else:
+        v = float(max(0, sprite.effective_stat("speed")))
+    sprite_stats[idx, 6] = v if 0.0 <= v <= _STAT_CLIP else (_STAT_CLIP if v > _STAT_CLIP else 0.0)
 
     s = sprite_states[idx]
-    s[0] = _safe_clip(float(sprite.energy) / max(float(sprite.max_energy), 1.0), 0.0, 2.0)
+    max_en = float(sprite.max_energy)
+    en_ratio = float(sprite.energy) / (max_en if max_en > 1.0 else 1.0)
+    s[0] = en_ratio if 0.0 <= en_ratio <= 2.0 else (2.0 if en_ratio > 2.0 else 0.0)
     s[1] = 1.0 if sprite.is_fainted else 0.0
-    s[2] = _safe_clip(float(sprite.current_hp) / max(float(sprite.max_hp), 1.0), 0.0, 1.0)
-    s[3] = min(float(sprite.locked_turns) / 3.0, 1.0)
-    s[4] = 1.0 if snap["charging"] else 0.0
+    hp_ratio = cur_hp / (max_hp if max_hp > 1.0 else 1.0)
+    s[2] = hp_ratio if 0.0 <= hp_ratio <= 1.0 else (1.0 if hp_ratio > 1.0 else 0.0)
+    lt = float(sprite.locked_turns) / 3.0
+    s[3] = lt if lt < 1.0 else 1.0
+    s[4] = 1.0 if charging else 0.0
     s[5] = 1.0 if sprite.pending_return else 0.0
     s[6] = 1.0 if sprite.first_action else 0.0
     s[7] = 1.0 if sprite.extra_skill_use else 0.0
     s[8] = 1.0 if sprite.interrupted else 0.0
-    s[9] = _safe_clip(float(battle.turn - sprite.entry_turn) / 20.0, 0.0, 1.0)
+    et = float(battle.turn - sprite.entry_turn) / 20.0
+    s[9] = et if 0.0 <= et <= 1.0 else (1.0 if et > 1.0 else 0.0)
     s[10] = 1.0 if sprite._trait_suppressed else 0.0
 
-    abnormals = snap["abnormals"]
-    for i, an in enumerate(ABNORMAL_ORDER):
-        stacks = abnormals.get(an, 0)
-        s[11 + i] = _safe_clip(float(stacks) / float(_ABNORMAL_MAX.get(an, 1)), 0.0, 1.0)
+    if abnormals:
+        for an, col, denom in _ABNORMAL_SLOTS:
+            stacks = abnormals.get(an, 0)
+            if stacks:
+                av = float(stacks) / denom
+                s[col] = av if 0.0 <= av <= 1.0 else (1.0 if av > 1.0 else 0.0)
 
-    s[18] = _safe_clip(float(atk_s) / 10.0, -1.0, 1.0)
-    s[19] = _safe_clip(float(def_s) / 10.0, -1.0, 1.0)
-    s[20] = _safe_clip(float(spa_s) / 10.0, -1.0, 1.0)
-    s[21] = _safe_clip(float(spd_s) / 10.0, -1.0, 1.0)
-    s[22] = _safe_clip(float(spe_s) / 10.0, -1.0, 1.0)
-    s[23] = _safe_clip(float(int(sprite._modifiers.get("power", 0))) / 10.0, -1.0, 1.0)
-    s[24] = _safe_clip(float(int(sprite._modifiers.get("energy_cost", 0))) / 10.0, -1.0, 1.0)
+    if stages:
+        v = float(atk_s) / 10.0
+        s[18] = v if -1.0 <= v <= 1.0 else (1.0 if v > 1.0 else -1.0)
+        v = float(def_s) / 10.0
+        s[19] = v if -1.0 <= v <= 1.0 else (1.0 if v > 1.0 else -1.0)
+        v = float(spa_s) / 10.0
+        s[20] = v if -1.0 <= v <= 1.0 else (1.0 if v > 1.0 else -1.0)
+        v = float(spd_s) / 10.0
+        s[21] = v if -1.0 <= v <= 1.0 else (1.0 if v > 1.0 else -1.0)
+        v = float(spe_s) / 10.0
+        s[22] = v if -1.0 <= v <= 1.0 else (1.0 if v > 1.0 else -1.0)
+    if mods:
+        pm = int(mods.get("power", 0))
+        if pm:
+            v = float(pm) / 10.0
+            s[23] = v if -1.0 <= v <= 1.0 else (1.0 if v > 1.0 else -1.0)
+        em = int(mods.get("energy_cost", 0))
+        if em:
+            v = float(em) / 10.0
+            s[24] = v if -1.0 <= v <= 1.0 else (1.0 if v > 1.0 else -1.0)
 
 
 def state_potential(
@@ -452,11 +537,33 @@ def encode_spire_state(
             _fill_sprite_base(battle, 7 + slot, sp, sprite_ids, trait_ids, sprite_elements, sprite_stats, sprite_states)
             slot += 1
 
-    # ── 2. 速度与先手基准 ──
-    own_eff_spe = effective_speed(battle, own_active, own_team) if own_active else 0
-    opp_eff_spe = effective_speed(battle, opp_active, opp_team) if opp_active else 0
+    # ── 2. 速度、先手与星陨印记基准（整决策只算一次）──
+    skill_vocab = _build_entity_vocabs()["skill"]
+    g = battle.globals
+    try:
+        own_spe_pen = g.mark_speed_penalty(own_team)
+        opp_spe_pen = g.mark_speed_penalty(opp_team)
+    except AttributeError:
+        own_spe_pen = 0
+        opp_spe_pen = 0
+    own_eff_spe = (own_active.effective_stat("speed") - own_spe_pen) if own_active else 0
+    opp_eff_spe = (opp_active.effective_stat("speed") - opp_spe_pen) if opp_active else 0
     own_best_prio = best_attack_priority(own_active) if own_active else 0
     opp_best_prio = best_attack_priority(opp_active) if opp_active else 0
+
+    mark_effects = getattr(g, "mark_effects", None)
+    if mark_effects:
+        has_starfall_own = any(
+            getattr(m, "name", "") == "星陨印记" and (getattr(m, "stacks", 0) or 0) > 0
+            for m in (mark_effects.get(own_team) or ())
+        )
+        has_starfall_opp = any(
+            getattr(m, "name", "") == "星陨印记" and (getattr(m, "stacks", 0) or 0) > 0
+            for m in (mark_effects.get(opp_team) or ())
+        )
+    else:
+        has_starfall_own = False
+        has_starfall_opp = False
 
     # ── 3. 己方 10 技能槽 + 引擎预计算后果 ──
     skill_ids = np.zeros((10,), dtype=np.int32)
@@ -468,38 +575,67 @@ def encode_spire_state(
         own_elems = set(getattr(own_active.species, "elements", ()) or ())
         opp_cur_hp = max(1, int(opp_active.current_hp)) if opp_active else 1
         opp_max_hp = max(1, int(opp_active.max_hp)) if opp_active else 1
+        opp_alive_active = opp_active is not None and not opp_active.is_fainted
+        own_not_fainted = not own_active.is_fainted
+        own_can_act = own_not_fainted and own_active.get_stacks("眩晕") <= 0
+        own_is_charging = bool(getattr(own_active, "_charging", False))
+        if own_is_charging:
+            _, own_charged_bs = battle._charged_skill(own_active)
+            own_charge_any = int(own_active._modifiers.get("charge_any_skill", 0) or 0) > 0
+        else:
+            own_charged_bs = None
+            own_charge_any = False
 
         for i, sk in enumerate((own_active.skills or ())[:10]):
             if sk is None:
                 continue
-            skill_ids[i] = lookup_skill_id(sk.name)
-            skill_elements[i, 0] = _get_cat_id(sk.element, ELEMENT_ORDER)
+            sk_name = sk.name
+            sk_elem = sk.element
+            skill_ids[i] = skill_vocab.get(sk_name, 0) if sk_name else 0
+            skill_elements[i, 0] = _ELEMENT_TO_ID.get(sk_elem, 0)
 
             f = skill_features[i]
             # 基础 11 维
-            f[0] = _safe_clip(float(sk.power) / 200.0, 0.0, 5.0)
-            f[1] = _safe_clip(float(sk.energy_cost) / 10.0, 0.0, 3.0)
+            v = float(sk.power) / 200.0
+            f[0] = v if 0.0 <= v <= 5.0 else (5.0 if v > 5.0 else 0.0)
+            v = float(sk.energy_cost) / 10.0
+            f[1] = v if 0.0 <= v <= 3.0 else (3.0 if v > 3.0 else 0.0)
             f[2] = 1.0 if sk.sealed else 0.0
-            f[3] = _safe_clip(float(sk.cooldown) / 5.0, 0.0, 2.0)
+            v = float(sk.cooldown) / 5.0
+            f[3] = v if 0.0 <= v <= 2.0 else (2.0 if v > 2.0 else 0.0)
             type_idx = _SKILL_TYPE_MAP.get(sk.skill_type, 0)
             if 0 <= type_idx < _SKILL_TYPE_NUM:
                 f[4 + type_idx] = 1.0
-            f[9] = _safe_clip(float(getattr(sk, "combo", 1)) / 5.0, 0.0, 3.0)
-            f[10] = _safe_clip(float(getattr(sk, "_transmission", 0)) / 3.0, -1.0, 2.0)
+            v = float(getattr(sk, "combo", 1)) / 5.0
+            f[9] = v if 0.0 <= v <= 3.0 else (3.0 if v > 3.0 else 0.0)
+            v = float(getattr(sk, "_transmission", 0)) / 3.0
+            f[10] = v if -1.0 <= v <= 2.0 else (2.0 if v > 2.0 else -1.0)
 
             # 预计算后果 14 维 (indices 11..24)
-            try:
-                is_legal = bool(battle.action_legality(own_team, Action(kind="skill", skill_index=i)).ok)
-            except Exception:
+            eff_cost, can_pay = _effective_cost_and_payable(battle, own_team, own_active, sk, i)
+            if not own_can_act or sk.sealed or sk.cooldown > 0 or not can_pay:
                 is_legal = False
-            eff_cost, _can_pay = _effective_cost_and_payable(battle, own_team, own_active, sk, i)
-            f[11] = 1.0 if is_legal else 0.0
-            f[12] = _safe_clip(eff_cost / 10.0, 0.0, 3.0)
-            f[13] = _safe_clip((float(own_active.energy) - eff_cost) / 10.0, -1.0, 2.0)
+            elif own_is_charging:
+                releases = own_charged_bs is not None and own_charged_bs is sk
+                usable = (
+                    bool(getattr(getattr(sk, "base", None), "usable_while_charging", False))
+                    or own_charge_any
+                )
+                is_legal = releases or usable
+            else:
+                is_legal = True
 
-            if opp_active is not None and not opp_active.is_fainted and not own_active.is_fainted:
+            f[11] = 1.0 if is_legal else 0.0
+            v = eff_cost / 10.0
+            f[12] = v if 0.0 <= v <= 3.0 else (3.0 if v > 3.0 else 0.0)
+            v = (float(own_active.energy) - eff_cost) / 10.0
+            f[13] = v if -1.0 <= v <= 2.0 else (2.0 if v > 2.0 else -1.0)
+
+            will_charge = _would_charge(battle, sk, own_active)
+            if can_pay and not will_charge and opp_alive_active and own_not_fainted and getattr(sk, "is_attack", False):
                 raw_dmg, total_dmg = _estimate_skill_damage(
-                    battle, own_active, opp_active, sk, i, own_team, opp_team
+                    battle, own_active, opp_active, sk, i, own_team, opp_team,
+                    skip_pay_check=True, skip_charge_check=True, has_starfall=has_starfall_opp,
                 )
             else:
                 raw_dmg, total_dmg = 0, 0
@@ -507,101 +643,179 @@ def encode_spire_state(
             if is_legal and total_dmg > own_best_dmg:
                 own_best_dmg = total_dmg
 
-            f[14] = _safe_clip(raw_dmg / opp_cur_hp, 0.0, 2.0)
-            f[15] = _safe_clip(total_dmg / opp_max_hp, 0.0, 2.0)
-            f[16] = 1.0 if (is_legal and total_dmg >= opp_cur_hp and opp_active and not opp_active.is_fainted) else 0.0
-            f[17] = 1.0 if (is_legal and 2 * total_dmg >= opp_cur_hp and opp_active and not opp_active.is_fainted) else 0.0
-            f[18] = _element_mult_log2(battle, sk.element, opp_active)
-            f[19] = 1.0 if (sk.element and sk.element in own_elems) else 0.0
+            v = raw_dmg / opp_cur_hp
+            f[14] = v if 0.0 <= v <= 2.0 else (2.0 if v > 2.0 else 0.0)
+            v = total_dmg / opp_max_hp
+            f[15] = v if 0.0 <= v <= 2.0 else (2.0 if v > 2.0 else 0.0)
+            f[16] = 1.0 if (is_legal and total_dmg >= opp_cur_hp and opp_alive_active) else 0.0
+            f[17] = 1.0 if (is_legal and 2 * total_dmg >= opp_cur_hp and opp_alive_active) else 0.0
+            f[18] = _element_mult_log2(battle, sk_elem, opp_active)
+            f[19] = 1.0 if (sk_elem and sk_elem in own_elems) else 0.0
 
             sk_prio = attack_priority(own_active, sk)
             sk_faster = (sk_prio > opp_best_prio) or (sk_prio == opp_best_prio and own_eff_spe >= opp_eff_spe)
             f[20] = 1.0 if sk_faster else 0.0
-            f[21] = _safe_clip(float(sk_prio) / 4.0, -1.0, 1.0)
-            f[22] = 1.0 if sk.counter == "攻击" else 0.0
-            f[23] = 1.0 if sk.counter == "防御" else 0.0
-            f[24] = 1.0 if _would_charge(battle, sk, own_active) else 0.0
+            v = float(sk_prio) / 4.0
+            f[21] = v if -1.0 <= v <= 1.0 else (1.0 if v > 1.0 else -1.0)
+            cnt = sk.counter
+            f[22] = 1.0 if cnt == "攻击" else 0.0
+            f[23] = 1.0 if cnt == "防御" else 0.0
+            f[24] = 1.0 if will_charge else 0.0
 
-    # ── 4. 对方 10 技能槽 + 对我方威胁后果 ──
+    # ── 4. 对方 10 技能槽 + 对我方威胁后果（顺带收集 opp_legal_attacks 供板凳复用）──
     opp_skill_ids = np.zeros((10,), dtype=np.int32)
     opp_skill_elements = np.zeros((10, 2), dtype=np.int32)
     opp_skill_features = np.zeros((10, OPP_SKILL_FEAT_DIM), dtype=np.float32)
     opp_best_dmg = 0
+    opp_legal_attacks: list[tuple[int, object]] = []
 
     if opp_active is not None:
         own_cur_hp = max(1, int(own_active.current_hp)) if own_active else 1
-        for i, sk in enumerate((opp_active.skills or ())[:10]):
+        own_alive_active = own_active is not None and not own_active.is_fainted
+        opp_not_fainted = not opp_active.is_fainted
+        opp_can_act = opp_not_fainted and opp_active.get_stacks("眩晕") <= 0
+        opp_is_charging = bool(getattr(opp_active, "_charging", False))
+        if opp_is_charging:
+            _, opp_charged_bs = battle._charged_skill(opp_active)
+            opp_charge_any = int(opp_active._modifiers.get("charge_any_skill", 0) or 0) > 0
+        else:
+            opp_charged_bs = None
+            opp_charge_any = False
+
+        opp_all_skills = opp_active.skills or ()
+        for i, sk in enumerate(opp_all_skills):
             if sk is None:
                 continue
-            opp_skill_ids[i] = lookup_skill_id(sk.name)
-            opp_skill_elements[i, 0] = _get_cat_id(sk.element, ELEMENT_ORDER)
+            eff_cost, can_pay = _effective_cost_and_payable(battle, opp_team, opp_active, sk, i)
+            is_atk = bool(getattr(sk, "is_attack", False))
+            opp_will_charge = _would_charge(battle, sk, opp_active) if (is_atk and can_pay) else False
+
+            # 收集对方可合法打出的非蓄力攻击技（供 Section 5 5 个板凳槽复用，避免 5x 重复查合法性）
+            if is_atk and can_pay and not opp_will_charge and opp_can_act and not sk.sealed and sk.cooldown <= 0:
+                if not opp_is_charging:
+                    opp_legal_attacks.append((i, sk))
+                else:
+                    releases = opp_charged_bs is not None and opp_charged_bs is sk
+                    usable = (
+                        bool(getattr(getattr(sk, "base", None), "usable_while_charging", False))
+                        or opp_charge_any
+                    )
+                    if releases or usable:
+                        opp_legal_attacks.append((i, sk))
+
+            if i >= 10:
+                continue
+
+            sk_name = sk.name
+            sk_elem = sk.element
+            opp_skill_ids[i] = skill_vocab.get(sk_name, 0) if sk_name else 0
+            opp_skill_elements[i, 0] = _ELEMENT_TO_ID.get(sk_elem, 0)
 
             f = opp_skill_features[i]
-            eff_cost, can_pay = _effective_cost_and_payable(battle, opp_team, opp_active, sk, i)
-            f[0] = _safe_clip(float(sk.power) / 200.0, 0.0, 5.0)
-            f[1] = _safe_clip(eff_cost / 10.0, 0.0, 3.0)
-            f[2] = 1.0 if (can_pay and not sk.sealed and sk.cooldown <= 0) else 0.0
+            v = float(sk.power) / 200.0
+            f[0] = v if 0.0 <= v <= 5.0 else (5.0 if v > 5.0 else 0.0)
+            v = eff_cost / 10.0
+            f[1] = v if 0.0 <= v <= 3.0 else (3.0 if v > 3.0 else 0.0)
+            usable_now = can_pay and not sk.sealed and sk.cooldown <= 0
+            f[2] = 1.0 if usable_now else 0.0
             f[3] = 1.0 if (sk.sealed or sk.cooldown > 0) else 0.0
             type_idx = _SKILL_TYPE_MAP.get(sk.skill_type, 0)
             if 0 <= type_idx < _SKILL_TYPE_NUM:
                 f[4 + type_idx] = 1.0
 
-            if own_active is not None and not own_active.is_fainted and not opp_active.is_fainted:
+            if is_atk and can_pay and not opp_will_charge and own_alive_active and opp_not_fainted:
                 _, total_dmg = _estimate_skill_damage(
-                    battle, opp_active, own_active, sk, i, opp_team, own_team
+                    battle, opp_active, own_active, sk, i, opp_team, own_team,
+                    skip_pay_check=True, skip_charge_check=True, has_starfall=has_starfall_own,
                 )
             else:
                 total_dmg = 0
 
-            if f[2] > 0.5 and total_dmg > opp_best_dmg:
+            if usable_now and total_dmg > opp_best_dmg:
                 opp_best_dmg = total_dmg
 
-            f[9] = _safe_clip(total_dmg / own_cur_hp, 0.0, 2.0)
-            f[10] = 1.0 if (f[2] > 0.5 and total_dmg >= own_cur_hp and own_active and not own_active.is_fainted) else 0.0
+            v = total_dmg / own_cur_hp
+            f[9] = v if 0.0 <= v <= 2.0 else (2.0 if v > 2.0 else 0.0)
+            f[10] = 1.0 if (usable_now and total_dmg >= own_cur_hp and own_alive_active) else 0.0
             opp_prio = attack_priority(opp_active, sk)
-            f[11] = _safe_clip(float(opp_prio - own_best_prio) / 4.0, -1.0, 1.0)
-            if sk.counter == "攻击":
+            v = float(opp_prio - own_best_prio) / 4.0
+            f[11] = v if -1.0 <= v <= 1.0 else (1.0 if v > 1.0 else -1.0)
+            cnt = sk.counter
+            if cnt == "攻击":
                 f[12] = 1.0
-            elif sk.counter == "防御":
+            elif cnt == "防御":
                 f[12] = -1.0
-            elif sk.counter == "状态":
+            elif cnt == "状态":
                 f[12] = 0.5
-            f[13] = _element_mult_log2(battle, sk.element, own_active)
+            f[13] = _element_mult_log2(battle, sk_elem, own_active)
 
     # ── 5. 己方 5 个板凳槽位换宠预计算后果 ──
     bench_conseq = np.zeros((5, BENCH_CONSEQ_DIM), dtype=np.float32)
     opp_cur_hp = max(1, int(opp_active.current_hp)) if opp_active else 1
-    for b_slot, team_idx, sp in own_bench_sprites:
+    opp_alive_active = opp_active is not None and not opp_active.is_fainted
+    if own_active is not None and own_active.is_fainted:
+        can_switch_base = True
+    elif own_active is None:
+        can_switch_base = False
+    else:
+        can_switch_base = (
+            own_active.get_stacks("眩晕") <= 0
+            and getattr(own_active, "locked_turns", 0) <= 0
+        )
+
+    for b_slot, _team_idx, sp in own_bench_sprites:
         if sp.is_fainted:
             continue
         row = bench_conseq[b_slot]
-        if own_active is not None and own_active.is_fainted:
-            can_switch = True
-        else:
-            try:
-                can_switch = bool(battle.action_legality(own_team, Action(kind="switch", switch_index=team_idx)).ok)
-            except Exception:
-                can_switch = (own_active is None or own_active.locked_turns <= 0)
         sp_hp = max(1, int(sp.current_hp))
         in_dmg = switch_in_damage(battle, own_team, sp)
-        dmg_to_opp = _best_attack_damage(
-            battle, sp, opp_active, own_team, opp_team, check_legality=False
-        )
-        dmg_from_opp = _best_attack_damage(
-            battle, opp_active, sp, opp_team, own_team, check_legality=True
-        )
-        b_first = moves_first(battle, sp, own_team, opp_active, opp_team) if opp_active else True
 
-        row[0] = 1.0 if can_switch else 0.0
-        row[1] = _safe_clip(in_dmg / sp_hp, 0.0, 2.0)
+        dmg_to_opp = 0
+        if opp_alive_active:
+            for si, ssk in enumerate(sp.skills or ()):
+                if ssk is None or not getattr(ssk, "is_attack", False) or ssk.sealed or ssk.cooldown > 0:
+                    continue
+                _, total = _estimate_skill_damage(
+                    battle, sp, opp_active, ssk, si, own_team, opp_team,
+                    has_starfall=has_starfall_opp,
+                )
+                if total > dmg_to_opp:
+                    dmg_to_opp = total
+
+        dmg_from_opp = 0
+        if opp_alive_active and opp_legal_attacks:
+            for oi, osk in opp_legal_attacks:
+                _, total = _estimate_skill_damage(
+                    battle, opp_active, sp, osk, oi, opp_team, own_team,
+                    skip_pay_check=True, skip_charge_check=True, has_starfall=has_starfall_own,
+                )
+                if total > dmg_from_opp:
+                    dmg_from_opp = total
+
+        if opp_active is not None:
+            sp_p = best_attack_priority(sp)
+            if sp_p != opp_best_prio:
+                b_first = sp_p > opp_best_prio
+            else:
+                b_first = (sp.effective_stat("speed") - own_spe_pen) >= opp_eff_spe
+        else:
+            b_first = True
+
+        row[0] = 1.0 if can_switch_base else 0.0
+        v = in_dmg / sp_hp
+        row[1] = v if 0.0 <= v <= 2.0 else (2.0 if v > 2.0 else 0.0)
         row[2] = 1.0 if in_dmg >= sp_hp else 0.0
-        row[3] = _safe_clip(dmg_to_opp / opp_cur_hp, 0.0, 2.0)
-        row[4] = 1.0 if (opp_active and not opp_active.is_fainted and dmg_to_opp >= opp_cur_hp) else 0.0
-        row[5] = _safe_clip(dmg_from_opp / sp_hp, 0.0, 2.0)
+        v = dmg_to_opp / opp_cur_hp
+        row[3] = v if 0.0 <= v <= 2.0 else (2.0 if v > 2.0 else 0.0)
+        row[4] = 1.0 if (opp_alive_active and dmg_to_opp >= opp_cur_hp) else 0.0
+        v = dmg_from_opp / sp_hp
+        row[5] = v if 0.0 <= v <= 2.0 else (2.0 if v > 2.0 else 0.0)
         row[6] = 1.0 if dmg_from_opp >= max(1, sp_hp - in_dmg) else 0.0
         row[7] = 1.0 if b_first else 0.0
-        row[8] = _safe_clip(float(sp.current_hp) / max(float(sp.max_hp), 1.0), 0.0, 1.0)
-        row[9] = _safe_clip(float(sp.energy) / max(float(sp.max_energy), 1.0), 0.0, 2.0)
+        v = float(sp.current_hp) / max(float(sp.max_hp), 1.0)
+        row[8] = v if 0.0 <= v <= 1.0 else (1.0 if v > 1.0 else 0.0)
+        v = float(sp.energy) / max(float(sp.max_energy), 1.0)
+        row[9] = v if 0.0 <= v <= 2.0 else (2.0 if v > 2.0 else 0.0)
 
     # ── 6. 首领形态候选块 (动作 17-21) ──
     form_elements = np.zeros((ITEM_VARIANT_SLOTS, 2), dtype=np.int32)
@@ -614,14 +828,13 @@ def encode_spire_state(
         form_avail[k] = 1.0
         elems = tuple(species.elements or ())
         if elems:
-            form_elements[k, 0] = _get_cat_id(elems[0], ELEMENT_ORDER)
+            form_elements[k, 0] = _ELEMENT_TO_ID.get(elems[0], 0)
             if len(elems) > 1:
-                form_elements[k, 1] = _get_cat_id(elems[1], ELEMENT_ORDER)
+                form_elements[k, 1] = _ELEMENT_TO_ID.get(elems[1], 0)
 
     # ── 7. 全局特征 (基础 15 维 + 战术后果 16 维 = 31 维) ──
     global_features = np.zeros((GLOBAL_FEAT_DIM,), dtype=np.float32)
     global_elements = np.zeros((1,), dtype=np.int32)
-    g = battle.globals
 
     global_features[0] = _safe_clip(float(battle.turn) / 150.0, 0.0, 2.0)
     global_features[1] = _safe_clip(float(g.weather_turns) / 8.0, 0.0, 1.0)
@@ -653,14 +866,48 @@ def encode_spire_state(
     own_cur_hp = max(1, int(own_active.current_hp)) if own_active else 1
     own_tick = predict_turn_end_damage(battle, own_active, own_team) if (own_active and not own_active.is_fainted) else 0
     opp_tick = predict_turn_end_damage(battle, opp_active, opp_team) if (opp_active and not opp_active.is_fainted) else 0
-    own_first = moves_first(battle, own_active, own_team, opp_active, opp_team) if (own_active and opp_active) else False
+    if own_active and opp_active:
+        own_first = (own_best_prio > opp_best_prio) if (own_best_prio != opp_best_prio) else (own_eff_spe >= opp_eff_spe)
+    else:
+        own_first = False
 
-    own_alive = sum(1 for s in (own.team or ()) if not s.is_fainted)
-    opp_alive = sum(1 for s in (opp.team or ()) if not s.is_fainted)
-    own_hp_sum = sum(max(0, int(s.current_hp)) for s in (own.team or ()))
-    own_max_sum = max(1, sum(max(1, int(s.max_hp)) for s in (own.team or ())))
-    opp_hp_sum = sum(max(0, int(s.current_hp)) for s in (opp.team or ()))
-    opp_max_sum = max(1, sum(max(1, int(s.max_hp)) for s in (opp.team or ())))
+    own_alive = 0
+    own_hp_sum = 0
+    own_max_sum = 0
+    for s in (own.team or ()):
+        if not s.is_fainted:
+            own_alive += 1
+        hp_v = int(s.current_hp)
+        if hp_v > 0:
+            own_hp_sum += hp_v
+        mhp_v = int(s.max_hp)
+        own_max_sum += mhp_v if mhp_v > 1 else 1
+    if own_max_sum < 1:
+        own_max_sum = 1
+
+    opp_alive = 0
+    opp_hp_sum = 0
+    opp_max_sum = 0
+    opp_has_bench_alive = False
+    for ti, s in enumerate(opp.team or ()):
+        if not s.is_fainted:
+            opp_alive += 1
+            if ti != opp.active_index:
+                opp_has_bench_alive = True
+        hp_v = int(s.current_hp)
+        if hp_v > 0:
+            opp_hp_sum += hp_v
+        mhp_v = int(s.max_hp)
+        opp_max_sum += mhp_v if mhp_v > 1 else 1
+    if opp_max_sum < 1:
+        opp_max_sum = 1
+
+    opp_likely_sw = (
+        opp_has_bench_alive
+        and opp_active is not None
+        and opp_active.current_hp > 0
+        and (own_best_dmg >= opp_active.current_hp or opp_tick >= opp_active.current_hp)
+    )
 
     global_features[15] = 1.0 if own_first else 0.0
     global_features[16] = _safe_clip(float(own_eff_spe - opp_eff_spe) / 200.0, -2.0, 2.0)
@@ -670,7 +917,7 @@ def encode_spire_state(
     global_features[20] = _safe_clip(opp_tick / opp_cur_hp, 0.0, 2.0)
     global_features[21] = 1.0 if (own_active and not own_active.is_fainted and own_tick >= own_cur_hp) else 0.0
     global_features[22] = 1.0 if (opp_active and not opp_active.is_fainted and opp_tick >= opp_cur_hp) else 0.0
-    global_features[23] = 1.0 if opponent_likely_switch(battle, own_team, opp, own_best_dmg) else 0.0
+    global_features[23] = 1.0 if opp_likely_sw else 0.0
     global_features[24] = 1.0 if (own_active and gather_is_noop(own_active)) else 0.0
     global_features[25] = 1.0 if (own_active is None or own_active.is_fainted) else 0.0
     global_features[26] = float(own_alive) / 6.0
@@ -682,7 +929,7 @@ def encode_spire_state(
         if own_active else 0.0
     )
 
-    global_elements[0] = _get_cat_id(g.weather or "none", WEATHER_ORDER)
+    global_elements[0] = _WEATHER_TO_ID.get(g.weather or "none", 0)
 
     return {
         "sprite_ids": sprite_ids,

@@ -8,7 +8,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from backend.sim.traits import get_trait
+from backend.vm.cond import compile_cond
+from backend.vm.damage import calc_damage as _vm_damage
 from backend.vm.effect import AbnormalEffect
+from backend.vm.executor import execute as _vm_execute
+from backend.vm.ir_skill import MultModOp, PowerModOp, WhenBlock
+from backend.vm.ir_values import Literal
+from backend.vm.journal import Redirect
+from backend.vm.resolve import resolve as _vm_resolve
+
+from .battleskill import combo_base_count
 
 if TYPE_CHECKING:
     from .battleskill import SkillUse
@@ -61,17 +70,15 @@ def _cond_name(cond) -> str:
 
 def _collect_same_turn(node, reqs: tuple, out: list) -> None:
     """递归收集技能自身 IR 中影响本次伤害/段数的修正（含 when 条件要求）。"""
-    from backend.vm.ir_skill import MultModOp, PowerModOp, WhenBlock
-
     for item in node or ():
         if isinstance(item, WhenBlock):
             for cond, branch in [(item.cond, item.then)] + [
                     (b.cond, b.then) for b in item.elif_]:
                 if _cond_name(cond) == "counter_succeeded":
                     continue          # 估伤按「未应对」口径：应对分支不计
-                _collect_same_turn(branch, reqs + ((cond, True),), out)
+                _collect_same_turn(branch, reqs + ((compile_cond(cond), True),), out)
             if item.else_:
-                _collect_same_turn(item.else_, reqs + ((item.cond, False),), out)
+                _collect_same_turn(item.else_, reqs + ((compile_cond(item.cond), False),), out)
         elif isinstance(item, PowerModOp):
             if (item.target or "") not in _SELF_SKILL_TARGETS:
                 continue
@@ -170,8 +177,11 @@ def _skill_choices(battle, skill_name: str) -> tuple:
         for c in choices:
             found: list = []
             _collect_same_turn(tuple(c.get("effects") or ()), (), found)
-            items.append((c.get("cond"), c.get("name", ""), tuple(found)))
-        out = tuple(items)
+            raw_cond = c.get("cond")
+            compiled = compile_cond(raw_cond) if raw_cond is not None else None
+            items.append((compiled, c.get("name", ""), tuple(found)))
+        if any(item[2] for item in items):
+            out = tuple(items)
     _SKILL_CHOICES[skill_name] = out
     return out
 
@@ -185,7 +195,6 @@ def _skill_op_kinds(battle, skill_name: str) -> frozenset:
     cached = _SKILL_OP_KINDS.get(skill_name)
     if cached is not None:
         return cached
-    from backend.vm.ir_skill import WhenBlock
 
     kinds: set[str] = set()
 
@@ -224,9 +233,7 @@ def _would_redirect_to_self(battle, bs, attacker, defender, use, globals_, team:
     if ctx is None:
         return False
     try:
-        from backend.vm.executor import execute as vm_execute
-        from backend.vm.journal import Redirect
-        journal = vm_execute(ctx, battle._get_skill_record(name).effects)
+        journal = _vm_execute(ctx, battle._get_skill_record(name).effects)
     except Exception:
         return False
     return any(isinstance(m, Redirect) and m.target in ("sprite_self", "self") for m in journal)
@@ -251,11 +258,17 @@ def _would_charge(battle, bs, attacker) -> bool:
     name = getattr(bs, 'name', '')
     if not name:
         return False
-    try:
-        record = battle._get_skill_record(name)
-        has_charge = battle._skill_has_charge(record)
-    except (KeyError, FileNotFoundError, ValueError, AttributeError, TypeError):
-        return False
+    charge_cache = getattr(battle, '_charge_skill_cache', None)
+    if charge_cache is not None:
+        has_charge = charge_cache.get(name)
+    else:
+        has_charge = None
+    if has_charge is None:
+        try:
+            record = battle._get_skill_record(name)
+            has_charge = battle._skill_has_charge(record)
+        except (KeyError, FileNotFoundError, ValueError, AttributeError, TypeError):
+            return False
     if not has_charge:
         return False
     if getattr(attacker, '_charging', False):
@@ -263,9 +276,27 @@ def _would_charge(battle, bs, attacker) -> bool:
     return int(getattr(attacker, '_modifiers', {}).get('pre_charged', 0) or 0) <= 0
 
 
+def _is_const_num(val) -> bool:
+    """判定载荷是否为纯数字常量（排除 `Literal('=@...')` 等公式字符串）。"""
+    if isinstance(val, Literal):
+        return isinstance(val.value, (int, float)) and not isinstance(val.value, bool)
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _ops_need_ctx(ops: tuple) -> bool:
+    """判定 ops 是否需要构建 Ctx（有条件或非纯数字常量载荷时为 True）。"""
+    for reqs, kind, payload in ops:
+        if reqs:
+            return True
+        val = payload[0] if kind in ("power_mult", "combo_mult", "damage_mult") else payload
+        if not _is_const_num(val):
+            return True
+    return False
+
+
 def _same_turn_mods(battle, bs, attacker, defender, use, globals_,
-                    team: str) -> dict:
-    """技能自身的同回合修正 → {power_add, power_mult, damage_mult, combo_*}。
+                    team: str) -> dict | None:
+    """技能自身的同回合修正 → {power_add, power_mult, damage_mult, combo_*}，无修正返回 None。
 
     实战路径：技能 effect 里的 `power_mod`/`mult_mod` 变成 ModifierInjection，
     由 `engine/modifiers` 汇总：`power`(add) → power_add → 按 `(power+add)/power`
@@ -275,47 +306,48 @@ def _same_turn_mods(battle, bs, attacker, defender, use, globals_,
     （`vm/cond.compile_cond`）静态复算同一批修正——魔能爆「=@self.energy * 20」
     这类公式因此也能算；求值失败就不计（保守）。
     """
-    out = {"power_add": 0, "power_mult": 1.0, "damage_mult": 1.0,
-           "combo_add": 0, "combo_set": 0, "combo_mult": 0.0}
     if battle is None:
-        return out
+        return None
     name = getattr(bs, 'name', '')
     if not name:
-        return out
+        return None
     ops = _same_turn_ops(battle, name)
     choices = _skill_choices(battle, name)
     if not ops and not choices:
-        return out
-    # 同回合修正的 Ctx 按**支付后**状态建（引擎先付能耗再执行 effects）
-    ctx = _exec_ctx(battle, use, attacker, defender, globals_, team, pay_cost=True)
-    if ctx is None:
-        return out
+        return None
+
+    need_ctx = bool(choices) or _ops_need_ctx(ops)
+    ctx = None
+    if need_ctx:
+        # 同回合修正的 Ctx 按**支付后**状态建（引擎先付能耗再执行 effects）
+        ctx = _exec_ctx(battle, use, attacker, defender, globals_, team, pay_cost=True)
+        if ctx is None:
+            return None
 
     # `choices` 分支：镜像引擎的分支选择（branch 0；cond 不成立 → 第一个无条件分支）
     if choices:
         branch = getattr(use, 'branch', None)
         idx = 0 if branch is None else max(0, min(int(branch), len(choices) - 1))
-        cond, _bname, bops = choices[idx]
-        from backend.vm.cond import compile_cond as _cc
-        if cond is not None:
+        cond_fn, _bname, bops = choices[idx]
+        if cond_fn is not None:
             try:
-                if not bool(_cc(cond)(ctx)):
+                if not bool(cond_fn(ctx)):
                     fb = next((c for c in choices if c[0] is None), choices[0])
                     bops = fb[2]
             except Exception:
                 bops = choices[0][2]      # 条件求值失败 → 保守退回 0 号分支
         ops = tuple(ops) + tuple(bops)
     if not ops:
-        return out
+        return None
 
-    from backend.vm.cond import compile_cond
-    from backend.vm.resolve import resolve
+    out = {"power_add": 0, "power_mult": 1.0, "damage_mult": 1.0,
+           "combo_add": 0, "combo_set": 0, "combo_mult": 0.0}
 
     for reqs, kind, payload in ops:
         met = True
-        for cond, expected in reqs:
+        for cond_fn, expected in reqs:
             try:
-                if bool(compile_cond(cond)(ctx)) is not expected:
+                if bool(cond_fn(ctx)) is not expected:
                     met = False
                     break
             except Exception:
@@ -327,12 +359,14 @@ def _same_turn_mods(battle, bs, attacker, defender, use, globals_,
             try:
                 # **保留浮点**：引擎 `adjust_damage` 的 power_add 就是浮点
                 # （钢钻「两侧威力和/3」= 21.645），截断会差 1 点
-                out["power_add"] += float(resolve(ctx, payload))
+                val = payload.value if _is_const_num(payload) and isinstance(payload, Literal) else _vm_resolve(ctx, payload)
+                out["power_add"] += float(val)
             except Exception:
                 continue
         elif kind in ("combo_add", "combo_set"):
             try:
-                v = int(resolve(ctx, payload))
+                val = payload.value if _is_const_num(payload) and isinstance(payload, Literal) else _vm_resolve(ctx, payload)
+                v = int(val)
             except Exception:
                 continue
             if kind == "combo_set":
@@ -342,7 +376,8 @@ def _same_turn_mods(battle, bs, attacker, defender, use, globals_,
         else:
             value, mode = payload
             try:
-                v = float(resolve(ctx, value))
+                val = value.value if _is_const_num(value) and isinstance(value, Literal) else _vm_resolve(ctx, value)
+                v = float(val)
             except Exception:
                 continue
             if kind == "power_mult":
@@ -382,6 +417,9 @@ class SkillResolver:
         attacker: Sprite, defender: Sprite,
         use: SkillUse, globals_: GlobalEffects,
         attacker_team: str = 'A',
+        *,
+        skip_pay_check: bool = False,
+        skip_charge_check: bool = False,
     ) -> tuple[int, list[str]]:
         """伤害公式: 37/41 * atk/def * (威力*应对+固定) * 本系 * 克制 * 天气 * 减伤 * 修正 * 连击 * 倍率。
 
@@ -391,15 +429,13 @@ class SkillResolver:
         技能级与精灵级 `power_mult`/`damage_mult` 相加、防御方精灵级减伤、以及技能
         自身写在 `effects[]` 里的同回合 `power_mod`（如魔能爆「每消耗 1 点能量威力+20」）。
         """
-        from backend.vm.damage import calc_damage as _vm_damage
-
         events: list[str] = []
         bs = use.battle_skill
 
         # 蓄力类技能「未蓄力」时：本次使用只产出 `Charge`（开始蓄力），本回合 0 伤。
         # 引擎按 effects 的 when/else 决定，这里用同一套 VM 复算（实测：升龙咆哮
         # 未蓄力时估伤 175 / 实战 0，会让斩杀规则在「以为自己能一击带走」时选中它）。
-        if _would_charge(self._battle, bs, attacker):
+        if not skip_charge_check and _would_charge(self._battle, bs, attacker):
             return 0, ["蓄力（本回合不结算伤害）"]
 
         # `redirect`：本次伤害打到**自己**（灾厄「未应对时对自己造成物伤」）→
@@ -411,7 +447,7 @@ class SkillResolver:
         # 判据用引擎自己的 `can_pay_skill_energy_cost`（掩码/门控同源），
         # 否则「威力很大但永远放不出」的技能会在威胁评估里被当成真实威胁
         # （实测：抛石 30 费 > 可达上限 20，估伤 95 / 实战 0）。
-        if self._battle is not None:
+        if not skip_pay_check and self._battle is not None:
             try:
                 _idx = use.skill_index if (use.skill_index or -1) >= 0 else None
                 _can_pay, _cost, _hp = self._battle.can_pay_skill_energy_cost(
@@ -470,7 +506,6 @@ class SkillResolver:
         # （`combo_count=1`，与 `vm/ops/hit.op_hit` 同口径），段数最后乘。
         # 与引擎同序：ctx 侧段数（技能级 + 门控后的精灵级 add/set，不含 combo_mult）
         # → 同回合 `combo`/`combo_set` 改写 → 再乘 `combo_mult`。
-        from .battleskill import combo_base_count
         hits = combo_base_count(bs, attacker)
 
         damage = _vm_damage(
@@ -498,20 +533,23 @@ class SkillResolver:
         # 所以这里也必须后乘而不是并进公式。
         st = _same_turn_mods(
             self._battle, bs, attacker, defender, use, globals_, attacker_team)
-        st_power_mult = st["power_mult"]
-        if st["power_add"] > 0 and bs.power > 0:
-            st_power_mult *= (bs.power + st["power_add"]) / bs.power
-        if st_power_mult != 1.0 or st["damage_mult"] != 1.0:
-            # 单段：先取整、再按 adjust_damage 的 max(1, …) 语义兜底
-            damage = round(damage * st_power_mult * st["damage_mult"])
-            damage = max(1, damage) if damage > 0 else 0
+        combo_mult = 0.0
+        if st is not None:
+            st_power_mult = st["power_mult"]
+            if st["power_add"] > 0 and bs.power > 0:
+                st_power_mult *= (bs.power + st["power_add"]) / bs.power
+            if st_power_mult != 1.0 or st["damage_mult"] != 1.0:
+                # 单段：先取整、再按 adjust_damage 的 max(1, …) 语义兜底
+                damage = round(damage * st_power_mult * st["damage_mult"])
+                damage = max(1, damage) if damage > 0 else 0
 
-        # ── 段数（同回合连击修正）──
-        if st["combo_set"] > 0:
-            hits = max(1, st["combo_set"] + st["combo_add"])
-        elif st["combo_add"]:
-            hits = max(1, hits + st["combo_add"])
-        combo_mult = st["combo_mult"]
+            # ── 段数（同回合连击修正）──
+            if st["combo_set"] > 0:
+                hits = max(1, st["combo_set"] + st["combo_add"])
+            elif st["combo_add"]:
+                hits = max(1, hits + st["combo_add"])
+            combo_mult = st["combo_mult"]
+
         if self._battle is not None and bs.combo_keyword:
             combo_mult += float(getattr(attacker, "_modifiers", {}).get("combo_mult", 0.0) or 0.0)
         if combo_mult > 0:

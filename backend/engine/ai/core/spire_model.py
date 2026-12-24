@@ -347,10 +347,10 @@ class SpireBattleNet(nn.Module):
         self, state: dict[str, torch.Tensor], mask: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         value, logits = self.forward(state)
-        masked_logits = logits.masked_fill(mask < 0.5, -1e9)
+        masked_logits = logits.float().masked_fill(mask < 0.5, -1e9)
         probs = fn.softmax(masked_logits, dim=-1)
         probs = probs * mask
-        return value, probs
+        return value.float(), probs
 
     @property
     def num_params(self) -> int:

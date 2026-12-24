@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING
 from backend.common.constants import DEFAULT_LIVES
 from backend.common.skill_trait_ids import TRAIT_星地善良
 
-# 巧变（morph）——引擎侧通用服务（模块级 import 无环：engine.morph 只依赖 vm/sim 的惰性导入）
-from backend.engine import morph
+# 巧变（morph）与机制（mechanisms）——引擎侧通用服务（模块级 import 无环）
+from backend.engine import mechanisms, morph
 from backend.vm.effect import AbnormalEffect, StatBuffEffect, StateEffect
 from backend.vm.ir_skill import ChargeOp, CompiledSkill, WhenBlock, WhenBranch
 
@@ -228,11 +228,12 @@ class Battle(BattleMechanicsMixin):
             cost = round(cost * (1.0 + ec_mult))
 
         if skill_index is not None:
-            for offset in (-1, 1):
-                ni = skill_index + offset
-                if 0 <= ni < len(user.skills) and user.skills[ni].name == '轴承支撑':
-                    cost -= 1
-                    break
+            skills = user.skills
+            n_skills = len(skills)
+            if (skill_index > 0 and skills[skill_index - 1].name == '轴承支撑') or (
+                skill_index + 1 < n_skills and skills[skill_index + 1].name == '轴承支撑'
+            ):
+                cost -= 1
 
         if hasattr(skill.base, 'element') and skill.base.element and self.globals.weather:
             cost = round(cost * self.globals.weather_energy_mod(skill.base.element))
@@ -241,9 +242,9 @@ class Battle(BattleMechanicsMixin):
         # 巧变产物：能耗-1（wiki: 使用后会变为指定范围内的随机技能，且能耗-1）
         if getattr(skill, '_morph_temp', False):
             cost -= 1
-        # 变身产物的声明级能耗修正（复写「该技能能耗-2」，见 IR_GUIDE「变身」）
-        from backend.engine import morph as _morph
-        cost += _morph.henshin_cost_delta(skill)
+        elif skill.replaced_by is not None:
+            # 变身产物的声明级能耗修正（复写「该技能能耗-2」，见 IR_GUIDE「变身」）
+            cost += morph.henshin_cost_delta(skill)
         return max(0, cost)
 
     def can_pay_skill_energy_cost(
@@ -872,7 +873,8 @@ class Battle(BattleMechanicsMixin):
             self_moe_stacks = _sprite_moe_stacks(self_sprite)
         moe_team_stacks = max(0, cached["moe_stacks_own"] - self_moe_stacks)
 
-        if getattr(self, '_mcts_sim', False):
+        is_headless = getattr(self, '_mcts_sim', False)
+        if is_headless:
             team_counters_own = self.team_counters.get(team, {})
             team_counters_opp = self.team_counters.get(opp_team, {})
             devotion_own = getattr(own_player, 'devotion', {})
@@ -885,21 +887,41 @@ class Battle(BattleMechanicsMixin):
 
         # 全场异常层数（对齐 rust snapshot.rs:299-305：仅合计双方【在场】精灵）
         abnormal_battle: dict[str, int] = {}
-        from backend.vm.effect import AbnormalEffect as _AE
         for sp in (self_sprite, opp_player.active):
             if sp is None:
                 continue
-            for e in sp.active_effects:
-                if isinstance(e, _AE) and e.stacks:
-                    abnormal_battle[e.name] = abnormal_battle.get(e.name, 0) + e.stacks
+            if hasattr(sp, '_cached_abnormals'):
+                if getattr(sp, '_effects_dirty', False):
+                    sp._rebuild_effects_cache()
+                for aname, stacks in sp._cached_abnormals.items():
+                    if stacks:
+                        abnormal_battle[aname] = abnormal_battle.get(aname, 0) + stacks
+            else:
+                for e in sp.active_effects:
+                    if isinstance(e, AbnormalEffect) and e.stacks:
+                        abnormal_battle[e.name] = abnormal_battle.get(e.name, 0) + e.stacks
 
         # 上回合系别/能耗寄存器（覆盖写快照；见 data/IR_GUIDE.md §1.2）。
         # own/opp 按视角换算，both 是双方合计（不是「各有」）。
-        last_el_own = dict(self._last_turn_elements.get(team) or {})
-        last_el_opp = dict(self._last_turn_elements.get(opp_team) or {})
-        last_el_both = dict(last_el_own)
-        for element, count in last_el_opp.items():
-            last_el_both[element] = last_el_both.get(element, 0) + count
+        raw_el_own = self._last_turn_elements.get(team)
+        raw_el_opp = self._last_turn_elements.get(opp_team)
+        if is_headless:
+            last_el_own = raw_el_own if raw_el_own else {}
+            last_el_opp = raw_el_opp if raw_el_opp else {}
+            if not last_el_opp:
+                last_el_both = last_el_own
+            elif not last_el_own:
+                last_el_both = last_el_opp
+            else:
+                last_el_both = dict(last_el_own)
+                for element, count in last_el_opp.items():
+                    last_el_both[element] = last_el_both.get(element, 0) + count
+        else:
+            last_el_own = dict(raw_el_own) if raw_el_own else {}
+            last_el_opp = dict(raw_el_opp) if raw_el_opp else {}
+            last_el_both = dict(last_el_own)
+            for element, count in last_el_opp.items():
+                last_el_both[element] = last_el_both.get(element, 0) + count
         last_en_own = max(0, int(self._last_turn_energy.get(team, 0) or 0))
         last_en_opp = max(0, int(self._last_turn_energy.get(opp_team, 0) or 0))
 
@@ -908,11 +930,11 @@ class Battle(BattleMechanicsMixin):
         # 随精灵换人保留；此前该寄存器没有任何写入点 → 恒 0。
         elements_used_count_self = 0
         if self_sprite is not None:
-            counters = getattr(self_sprite, 'counters', None) or {}
-            elements_used_count_self = sum(
-                1 for k, v in counters.items()
-                if k.startswith('used_elem:') and v
-            )
+            counters = getattr(self_sprite, 'counters', None)
+            if counters:
+                for k, v in counters.items():
+                    if v and k and k[0] == 'u' and k.startswith('used_elem:'):
+                        elements_used_count_self += 1
 
         return {
             "team_counters_own": team_counters_own,
@@ -1025,11 +1047,15 @@ class Battle(BattleMechanicsMixin):
         for team in (self.player_a.team, self.player_b.team):
             for sprite in team:
                 sprite.interrupted = False
-                for key in _PER_TURN_KEYS:
-                    sprite._modifiers.pop(key, None)
-                for skill in (sprite.skills or []):
-                    for key in _SKILL_PER_TURN_KEYS:
-                        skill._modifiers.pop(key, None)
+                mods = sprite._modifiers
+                if mods:
+                    for key in _PER_TURN_KEYS:
+                        mods.pop(key, None)
+                for skill in (sprite.skills or ()):
+                    smods = skill._modifiers
+                    if smods:
+                        for key in _SKILL_PER_TURN_KEYS:
+                            smods.pop(key, None)
         # Re-apply trait direct modifiers cleared by _PER_TURN_KEYS
         mark_mod_a = self.globals.mark_energy_mod("A")
         mark_mod_b = self.globals.mark_energy_mod("B")
@@ -1133,8 +1159,7 @@ class Battle(BattleMechanicsMixin):
         if getattr(self, '_mcts_sim', False):
             return
         from backend.engine.serializer import battle_to_dict
-        snap = battle_to_dict(self)
-        snap.pop('log', None)
+        snap = battle_to_dict(self, include_log=False)
         snap['_log_len'] = len(self.log)
         self._snapshots[self.turn] = snap
 
@@ -1201,18 +1226,16 @@ class Battle(BattleMechanicsMixin):
         # 变身（技能顶层 `morph` 字段）：每回合开始时把场上精灵的变身槽重掷成池中随机技能。
         # 与巧变（qiaobian，使用后变化）不同：这里不写 `_morph_temp`，产物不会被用掉后还原。
         # 见 data/IR_GUIDE.md「变身」小节。
-        from backend.engine import morph as _morph
         for team in ('A', 'B'):
             active = self.get_player(team).active
             if active is None:
                 continue
-            text = _morph.apply_henshin(self, team, active)
+            text = morph.apply_henshin(self, team, active)
             if text and not mcts_sim:
                 events.append(text)
         # reset:"turn" 观察者命中计数清零（王子的诺言 等每回合限次）
         self._vm_engine.registry.reset_turn_counters()
         # 引擎机制：按声明重算 aura（和弦共振/守护之心/先知 等），幂等
-        from backend.engine import mechanisms
         mechanisms.refresh(self)
         return events
 

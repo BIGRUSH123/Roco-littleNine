@@ -21,10 +21,13 @@ import json
 import multiprocessing as mp
 import os
 import random
+import threading
 import time
 from collections import Counter, deque
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -38,6 +41,12 @@ from backend.engine.ai.core.mcts import (
 )
 from backend.engine.ai.core.spire_encoder import encode_spire_state, state_potential
 from backend.engine.ai.core.spire_model import SpireBattleNet
+from backend.engine.ai.core.spire_vec_server import (
+    CooperativeVecBatcher,
+    SpireGPUInferenceServer,
+    SpireSharedBuffer,
+    VecRemoteEvaluator,
+)
 from backend.engine.ai.data.meta_teams import item_from_team, load_meta_teams, spec_from_team
 from backend.engine.ai.train import _build_eval_battle, _load_sprite_skills, _random_teams
 from backend.sim.action import Action
@@ -436,7 +445,7 @@ def _get_evaluator(path: str) -> TorchEvaluator:
     return ev
 
 
-def _make_opponent(opp_spec: tuple[str, str], side: str, player, policy_seed: int):
+def _make_opponent(opp_spec: tuple[str, str], side: str, player, policy_seed: int, eval_factory):
     kind, ref = opp_spec
     if kind == "rule_fast":
         strat = TeamStrategy(default=SpriteStrategy(plan_depth=0))
@@ -444,18 +453,19 @@ def _make_opponent(opp_spec: tuple[str, str], side: str, player, policy_seed: in
     if kind == "rule":
         return FrozenRuleAgent(side, player)
     if kind == "model":
-        ev = _get_evaluator(ref)
+        ev = eval_factory(ref)
         return SpirePolicyAgent(
             side, player, ev, stochastic=True, record=False, rng=np.random.default_rng(policy_seed)
         )
     raise ValueError(f"Unknown opponent spec: {opp_spec}")
 
 
-def _run_one_game(task: dict) -> tuple[dict, list[dict], RestartSpec | None]:
-    if not _WORKER:
-        _worker_init()
-    factory: SimFactory = _WORKER["factory"]
-    evaluator = _get_evaluator(task["model_path"])
+def _run_one_game_core(
+    task: dict,
+    factory: SimFactory,
+    eval_factory,
+) -> tuple[dict, list[dict], RestartSpec | None]:
+    evaluator = eval_factory(task["model_path"])
 
     matchup = task["matchup"]
     side: str = task["side"]
@@ -475,7 +485,6 @@ def _run_one_game(task: dict) -> tuple[dict, list[dict], RestartSpec | None]:
     collect_restart: bool = bool(task.get("collect_restart", False))
 
     random.seed(battle_seed)
-    np.random.seed(battle_seed)
     battle = _build_battle_with_lives(factory, matchup)
     used_restart = False
 
@@ -496,7 +505,6 @@ def _run_one_game(task: dict) -> tuple[dict, list[dict], RestartSpec | None]:
         else:
             # 回放提前结束 → 回退为全新对局
             random.seed(battle_seed)
-            np.random.seed(battle_seed)
             battle = _build_battle_with_lives(factory, matchup)
 
     player = battle.player_a if side == "A" else battle.player_b
@@ -512,7 +520,7 @@ def _run_one_game(task: dict) -> tuple[dict, list[dict], RestartSpec | None]:
         lives_weight=lives_w,
         hp_weight=hp_w,
     )
-    opponent = _make_opponent(opp_spec, opp_side, opp_player, policy_seed ^ 0x5A5A5A)
+    opponent = _make_opponent(opp_spec, opp_side, opp_player, policy_seed ^ 0x5A5A5A, eval_factory)
 
     rec_a = rec_b = None
     if collect_restart and not used_restart:
@@ -574,6 +582,180 @@ def _run_one_game(task: dict) -> tuple[dict, list[dict], RestartSpec | None]:
         "seconds": time.monotonic() - started,
     }
     return row, (learner.records if record else []), new_restart
+
+
+def _run_one_game(task: dict) -> tuple[dict, list[dict], RestartSpec | None]:
+    if not _WORKER:
+        _worker_init()
+    return _run_one_game_core(task, _WORKER["factory"], _get_evaluator)
+
+
+def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
+    """常驻 VecEnv worker 进程：附着 SharedMemory，按批并发推进 E 局对局。"""
+    torch.set_num_threads(1)
+    factory = SimFactory()
+    worker_id = int(connect_info["worker_id"])
+    envs_per_worker = int(connect_info["envs_per_worker"])
+    shm_buf = SpireSharedBuffer(
+        connect_info["num_workers"],
+        envs_per_worker,
+        name=connect_info["shm_name"],
+        create=False,
+    )
+    req_q = connect_info["request_queue"]
+    reply_conn = connect_info["reply_conn"]
+
+    try:
+        while True:
+            chunk = cmd_q.get()
+            if chunk is None:
+                break
+            if not chunk:
+                res_q.put((True, []))
+                continue
+
+            n_slots = min(envs_per_worker, len(chunk))
+            batcher = CooperativeVecBatcher(worker_id, shm_buf, req_q, reply_conn, active_count=n_slots)
+            outputs: list[Any] = [None] * len(chunk)
+            cursor = [0]
+
+            def _slot_runner(
+                slot: int,
+                _chunk=chunk,
+                _batcher=batcher,
+                _outputs=outputs,
+                _cursor=cursor,
+            ) -> None:
+                _batcher.acquire_exec()
+                exc: BaseException | None = None
+                try:
+                    while True:
+                        if _batcher.error is not None or _cursor[0] >= len(_chunk):
+                            break
+                        idx = _cursor[0]
+                        _cursor[0] += 1
+                        _outputs[idx] = _run_one_game_core(
+                            _chunk[idx],
+                            factory,
+                            lambda ref, _s=slot, _b=_batcher: VecRemoteEvaluator(_b, _s, ref),
+                        )
+                except BaseException as err:
+                    exc = err
+                finally:
+                    _batcher.release_exec()
+                    _batcher.mark_thread_done(exc)
+
+            threads = [
+                threading.Thread(target=_slot_runner, args=(s,), daemon=True)
+                for s in range(n_slots)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+            if batcher.error is not None:
+                res_q.put((False, repr(batcher.error)))
+                break
+            res_q.put((True, outputs))
+    finally:
+        with suppress(Exception):
+            reply_conn.close()
+        shm_buf.close(unlink=False)
+
+
+class SpireVecWorkerPool:
+    """方案 C：主进程 GPU 批量推理服务器 + W 个常驻 VecEnv worker 进程池。"""
+
+    def __init__(
+        self,
+        num_workers: int,
+        envs_per_worker: int,
+        device: str,
+        *,
+        max_batch_size: int = 256,
+        wait_ms: float = 0.8,
+    ):
+        self.num_workers = max(1, int(num_workers))
+        self.envs_per_worker = max(1, int(envs_per_worker))
+        self.device = device
+        self._ctx = mp.get_context("spawn")
+        self.server = SpireGPUInferenceServer(
+            self.num_workers,
+            self.envs_per_worker,
+            self.device,
+            ctx=self._ctx,
+            max_batch_size=max_batch_size,
+            wait_ms=wait_ms,
+        )
+        self._cmd_qs: list = []
+        self._res_qs: list = []
+        self._procs: list = []
+
+    def __enter__(self) -> SpireVecWorkerPool:
+        self.server.start()
+        for wid in range(self.num_workers):
+            cmd_q = self._ctx.Queue()
+            res_q = self._ctx.Queue()
+            proc = self._ctx.Process(
+                target=_vec_worker_loop,
+                args=(self.server.worker_connect_info(wid), cmd_q, res_q),
+                daemon=True,
+            )
+            proc.start()
+            self._cmd_qs.append(cmd_q)
+            self._res_qs.append(res_q)
+            self._procs.append(proc)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        for cmd_q in self._cmd_qs:
+            with suppress(Exception):
+                cmd_q.put(None, timeout=1.0)
+        for proc in self._procs:
+            proc.join(timeout=5.0)
+            if proc.is_alive():
+                with suppress(Exception):
+                    proc.terminate()
+                proc.join(timeout=2.0)
+        for q in (*self._cmd_qs, *self._res_qs):
+            with suppress(Exception):
+                q.close()
+        self.server.stop()
+
+    def register_model(self, model_id: str, model: SpireBattleNet) -> None:
+        self.server.register_model(model_id, model)
+
+    def unregister_model(self, model_id: str) -> None:
+        self.server.unregister_model(model_id)
+
+    def collect(self, tasks: list[dict]) -> list[tuple[dict, list[dict], RestartSpec | None]]:
+        if not tasks:
+            return []
+        # 小批次（如 48 局评估）自动收缩活跃 worker 数，保证每个活跃 worker 至少分到 8 局以维持大 batch
+        min_per_worker = min(8, self.envs_per_worker)
+        n_active = min(self.num_workers, max(1, (len(tasks) + min_per_worker - 1) // min_per_worker))
+        # 连续分块分配（而非交错取模），使规则局与自博弈快照局尽量落在不同 worker，最大化 GPU 同模型合批
+        base_size, rem = divmod(len(tasks), n_active)
+        chunks: list[list[tuple[int, dict]]] = []
+        cursor = 0
+        for wid in range(n_active):
+            sz = base_size + (1 if wid < rem else 0)
+            chunks.append([(i, tasks[i]) for i in range(cursor, cursor + sz)])
+            cursor += sz
+
+        self.server.set_expected_workers(n_active)
+        for wid, pairs in enumerate(chunks):
+            self._cmd_qs[wid].put([t for _, t in pairs])
+
+        ordered: list[Any] = [None] * len(tasks)
+        for wid in range(n_active):
+            ok, payload = self._res_qs[wid].get()
+            if not ok:
+                raise RuntimeError(f"VecEnv worker {wid} failed: {payload}")
+            for (orig_idx, _), res in zip(chunks[wid], payload, strict=True):
+                ordered[orig_idx] = res
+        return ordered
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -729,16 +911,18 @@ class PFSPPool:
         self.opponents: list[tuple[str, str]] = [(base_rule_kind, "default")]
         self.win_ema: dict[str, float] = {f"{base_rule_kind}:default": 0.5}
 
-    def add_checkpoint(self, path: str, max_snapshots: int = 6) -> None:
+    def add_checkpoint(self, path: str, max_snapshots: int = 6) -> str | None:
         key = f"model:{path}"
         if key in self.win_ema:
-            return
+            return None
         self.opponents.append(("model", path))
         self.win_ema[key] = 0.5
         # 保留规则基座 + 最近 N 个快照
         if len(self.opponents) > 1 + max_snapshots:
             removed = self.opponents.pop(1)
             self.win_ema.pop(f"{removed[0]}:{removed[1]}", None)
+            return removed[1]
+        return None
 
     def update_results(self, rows: list[dict], alpha: float = 0.25) -> None:
         by_opp: dict[str, list[float]] = {}
@@ -758,6 +942,35 @@ class PFSPPool:
             weights.append(w)
         return rng.choices(self.opponents, weights=weights, k=1)[0]
 
+    def sample_update_plan(self, n_pairs: int, rng: random.Random) -> list[tuple[tuple[str, str], int]]:
+        """为整轮更新生成不分裂 GPU batch 的对手配额计划。
+
+        将单轮对局划分为「规则基座配额」+「按 PFSP 权重抽中的 1 个历史快照配额」，
+        跨轮次保持与逐局采样一致的历史快照分布，同时将单轮 GPU 活跃模型数压到 ≤2，
+        彻底消除多快照并发时的 GPU 小批分裂。
+        """
+        rule_opp = self.opponents[0]
+        snaps = self.opponents[1:]
+        if not snaps or n_pairs <= 0:
+            return [(rule_opp, n_pairs)]
+
+        rule_wr = self.win_ema.get(f"{rule_opp[0]}:{rule_opp[1]}", 0.5)
+        w_rule = (1.0 - rule_wr) ** 2 + 0.25
+        snap_weights = [
+            (1.0 - self.win_ema.get(f"{k}:{r}", 0.5)) ** 2 + 0.1
+            for k, r in snaps
+        ]
+        w_snap_sum = sum(snap_weights)
+        chosen_snap = rng.choices(snaps, weights=snap_weights, k=1)[0]
+
+        if n_pairs == 1:
+            opp = rule_opp if rng.random() < (w_rule / (w_rule + w_snap_sum)) else chosen_snap
+            return [(opp, 1)]
+
+        n_rule = round(n_pairs * (w_rule / (w_rule + w_snap_sum)))
+        n_rule = max(1, min(n_pairs - 1, n_rule))
+        return [(rule_opp, n_rule), (chosen_snap, n_pairs - n_rule)]
+
 
 def _lineup_hash(matchup: tuple) -> str:
     payload = json.dumps(
@@ -769,7 +982,7 @@ def _lineup_hash(matchup: tuple) -> str:
 
 
 def _collect_batch(pool, tasks: list[dict]) -> tuple[list[dict], list[dict], list[RestartSpec]]:
-    results = pool.map(_run_one_game, tasks)
+    results = pool.collect(tasks) if isinstance(pool, SpireVecWorkerPool) else pool.map(_run_one_game, tasks)
     rows: list[dict] = []
     records: list[dict] = []
     restarts: list[RestartSpec] = []
@@ -868,17 +1081,22 @@ def run(args) -> dict:
     train_hashes = [_lineup_hash(m) for m in train_rosters]
     transfer_hashes = [_lineup_hash(m) for m in transfer_rosters]
 
-    # 固定评估种子：每个训练阵容 args.eval_pairs_per_roster 对（A/B 各一局）
+    # 固定评估种子：每个训练阵容 args.eval_pairs_per_roster 对（A/B 各一局），可选上限分层抽样
     eval_seeds = [
         (r_idx, rng.randrange(1, 2**30), rng.randrange(1, 2**30))
         for r_idx in range(len(train_rosters))
         for _ in range(args.eval_pairs_per_roster)
     ]
+    max_eval_pairs = int(getattr(args, "max_eval_pairs", 0))
+    if max_eval_pairs > 0 and len(eval_seeds) > max_eval_pairs:
+        eval_seeds = rng.sample(eval_seeds, max_eval_pairs)
     transfer_seeds = [
         (r_idx, rng.randrange(1, 2**30), rng.randrange(1, 2**30))
         for r_idx in range(len(transfer_rosters))
         for _ in range(max(1, args.eval_pairs_per_roster // 2))
     ]
+    if max_eval_pairs > 0 and len(transfer_seeds) > max_eval_pairs:
+        transfer_seeds = rng.sample(transfer_seeds, max_eval_pairs)
 
     base_path = str(out / "baseline.pt")
     model.save(base_path)
@@ -903,18 +1121,47 @@ def run(args) -> dict:
     best_score = -1.0
     total_decisions = 0
 
+    batched_gpu_opt = getattr(args, "batched_gpu", None)
+    use_vec_gpu = args.device.startswith("cuda") if batched_gpu_opt is None else bool(batched_gpu_opt)
+    envs_per_worker = max(1, int(getattr(args, "envs_per_worker", 24)))
+    wait_ms = float(getattr(args, "gpu_wait_ms", 1.0))
+
     print(
         f"[SpirePPO] params={model.num_params:,} device={args.device} workers={args.workers} "
+        f"vec_gpu={use_vec_gpu} envs/w={envs_per_worker if use_vec_gpu else 1} "
         f"rosters={len(train_rosters)} opp={args.opponent} eval_opp={eval_opp_kind} "
         f"restart_frac={args.restart_frac}",
         flush=True,
     )
 
-    with mp.get_context("spawn").Pool(processes=args.workers, initializer=_worker_init) as pool:
+    pool_cm = (
+        SpireVecWorkerPool(
+            args.workers,
+            envs_per_worker,
+            args.device,
+            max_batch_size=max(64, args.workers * envs_per_worker),
+            wait_ms=wait_ms,
+        )
+        if use_vec_gpu
+        else mp.get_context("spawn").Pool(processes=args.workers, initializer=_worker_init)
+    )
+
+    with pool_cm as pool:
+        if use_vec_gpu:
+            pool.register_model("baseline", model)
+            pool.register_model("live", model)
+            pool.register_model("ema", ema_model)
+            pool.register_model("best", model)
+
+        base_ref = "baseline" if use_vec_gpu else base_path
+        live_ref = "live" if use_vec_gpu else base_path
+        ema_ref = "ema" if use_vec_gpu else str(out / "model_ema.pt")
+        best_ref = "best" if use_vec_gpu else base_path
+
         # 基准评估（随机初始化 / 起点权重）
         base_greedy_rows, base_greedy = evaluate_suite(
             pool,
-            base_path,
+            base_ref,
             train_rosters,
             train_hashes,
             eval_seeds,
@@ -929,7 +1176,7 @@ def run(args) -> dict:
         )
         base_sampled_rows, base_sampled = evaluate_suite(
             pool,
-            base_path,
+            base_ref,
             train_rosters,
             train_hashes,
             eval_seeds,
@@ -960,18 +1207,23 @@ def run(args) -> dict:
 
             # 组装本轮采样任务（完整局 + 失败驱动重启局）
             n_pairs = max(1, args.games_per_update // 2)
+            if args.opponent == "pfsp":
+                opp_schedule = [
+                    opp
+                    for opp, cnt in pfsp.sample_update_plan(n_pairs, rng)
+                    for _ in range(cnt)
+                ]
+            elif args.opponent == "rule":
+                opp_schedule = [("rule", "default")] * n_pairs
+            else:
+                opp_schedule = [("rule_fast", "default")] * n_pairs
+
             tasks: list[dict] = []
             for p_idx in range(n_pairs):
                 r_idx = (step * n_pairs + p_idx) % len(train_rosters)
                 b_seed = rng.randrange(1, 2**30)
                 p_seed = rng.randrange(1, 2**30)
-
-                if args.opponent == "pfsp":
-                    opp_spec = pfsp.sample(rng)
-                elif args.opponent == "rule":
-                    opp_spec = ("rule", "default")
-                else:
-                    opp_spec = ("rule_fast", "default")
+                opp_spec = opp_schedule[p_idx]
 
                 for side in ("A", "B"):
                     use_rst = (
@@ -992,7 +1244,7 @@ def run(args) -> dict:
 
                     tasks.append(
                         {
-                            "model_path": current_path,
+                            "model_path": live_ref,
                             "pair": p_idx,
                             "side": use_side,
                             "roster_idx": use_r_idx,
@@ -1051,8 +1303,20 @@ def run(args) -> dict:
             ema_path = str(out / "model_ema.pt")
             ema_model.save(ema_path)
 
+            if use_vec_gpu:
+                pool.register_model("live", model)
+                pool.register_model("ema", ema_model)
+            else:
+                live_ref = current_path
+                ema_ref = ema_path
+
             if args.opponent == "pfsp" and step % max(2, args.eval_every) == 0:
-                pfsp.add_checkpoint(current_path)
+                snap_ref = f"snap_{step:03d}" if use_vec_gpu else current_path
+                if use_vec_gpu:
+                    pool.register_model(snap_ref, model)
+                evicted = pfsp.add_checkpoint(snap_ref)
+                if use_vec_gpu and evicted is not None:
+                    pool.unregister_model(evicted)
 
             train_wr = float(np.mean([r["score"] for r in rows])) if rows else 0.0
             rst_count = sum(1 for r in rows if r["used_restart"])
@@ -1074,7 +1338,7 @@ def run(args) -> dict:
             if step % args.eval_every == 0 or step == args.updates:
                 _, ev_live = evaluate_suite(
                     pool,
-                    current_path,
+                    live_ref,
                     train_rosters,
                     train_hashes,
                     eval_seeds,
@@ -1090,7 +1354,7 @@ def run(args) -> dict:
                 )
                 _, ev_ema = evaluate_suite(
                     pool,
-                    ema_path,
+                    ema_ref,
                     train_rosters,
                     train_hashes,
                     eval_seeds,
@@ -1111,10 +1375,18 @@ def run(args) -> dict:
                     best_score = ev_live["score"]
                     best_path = str(out / "model_best.pt")
                     model.save(best_path)
+                    if use_vec_gpu:
+                        pool.register_model("best", model)
+                    else:
+                        best_ref = best_path
                 if ev_ema["score"] > best_score:
                     best_score = ev_ema["score"]
                     best_path = str(out / "model_best.pt")
                     ema_model.save(best_path)
+                    if use_vec_gpu:
+                        pool.register_model("best", ema_model)
+                    else:
+                        best_ref = best_path
 
                 print(
                     f"[Step {step:02d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
@@ -1138,7 +1410,7 @@ def run(args) -> dict:
         # 最终全面评估（best checkpoint：greedy + sampled + transfer + 可选强规划对手）
         _, final_greedy = evaluate_suite(
             pool,
-            best_path,
+            best_ref,
             train_rosters,
             train_hashes,
             eval_seeds,
@@ -1154,7 +1426,7 @@ def run(args) -> dict:
         )
         _, final_sampled = evaluate_suite(
             pool,
-            best_path,
+            best_ref,
             train_rosters,
             train_hashes,
             eval_seeds,
@@ -1173,7 +1445,7 @@ def run(args) -> dict:
         if transfer_rosters and transfer_seeds:
             t_base_rows, t_base = evaluate_suite(
                 pool,
-                base_path,
+                base_ref,
                 transfer_rosters,
                 transfer_hashes,
                 transfer_seeds,
@@ -1188,7 +1460,7 @@ def run(args) -> dict:
             )
             _, t_best = evaluate_suite(
                 pool,
-                best_path,
+                best_ref,
                 transfer_rosters,
                 transfer_hashes,
                 transfer_seeds,
@@ -1204,10 +1476,23 @@ def run(args) -> dict:
             )
             transfer_report = {"baseline": t_base, "best": t_best}
 
+        gpu_stats = None
+        if use_vec_gpu:
+            batches = pool.server.total_batches
+            items = pool.server.total_items
+            gpu_stats = {
+                "batches": batches,
+                "items": items,
+                "avg_batch": (items / batches) if batches > 0 else 0.0,
+                "gpu_infer_s": pool.server.total_gpu_s,
+            }
+
     report = {
         "best_checkpoint": best_path,
         "elapsed_s": time.monotonic() - started,
         "total_decisions": total_decisions,
+        "vec_gpu": use_vec_gpu,
+        "gpu_infer_stats": gpu_stats,
         "baseline_greedy": base_greedy,
         "baseline_sampled": base_sampled,
         "final_greedy": final_greedy,
@@ -1216,8 +1501,13 @@ def run(args) -> dict:
         "history": history,
     }
     (out / "result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    gpu_note = (
+        f" | gpu_bs={gpu_stats['avg_batch']:.1f} ({gpu_stats['gpu_infer_s']:.1f}s)"
+        if gpu_stats
+        else ""
+    )
     print(
-        f"[Done] {report['elapsed_s']:.1f}s | decisions={total_decisions} | "
+        f"[Done] {report['elapsed_s']:.1f}s | decisions={total_decisions}{gpu_note} | "
         f"best greedy={final_greedy['score']:.3f} (Δ={final_greedy['delta']:+.3f}, CI={final_greedy['delta_ci95']}) | "
         f"sampled={final_sampled['score']:.3f} (Δ={final_sampled['delta']:+.3f})"
         + (
@@ -1242,8 +1532,13 @@ def main():
     parser.add_argument("--updates", type=int, default=20)
     parser.add_argument("--games-per-update", type=int, default=48)
     parser.add_argument("--eval-pairs-per-roster", type=int, default=6)
+    parser.add_argument("--max-eval-pairs", type=int, default=0, help="评估配对总数上限（0=不限，meta_cross 大阵容推荐设 48-64）")
     parser.add_argument("--eval-every", type=int, default=4)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--envs-per-worker", type=int, default=24, help="每个 worker 内协作并发对局数（方案 C VecEnv）")
+    parser.add_argument("--gpu-wait-ms", type=float, default=1.0, help="GPU 推理服务器合并多 worker 请求的等待窗口（毫秒）")
+    parser.add_argument("--batched-gpu", dest="batched_gpu", action="store_true", default=None, help="强制开启 SharedMemory 批量推理服务")
+    parser.add_argument("--no-batched-gpu", dest="batched_gpu", action="store_false", help="关闭批量推理，退回逐 worker CPU 推理")
     parser.add_argument("--d-model", type=int, default=128)
     parser.add_argument("--num-layers", type=int, default=3)
     parser.add_argument("--nhead", type=int, default=4)

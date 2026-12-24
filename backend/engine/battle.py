@@ -26,7 +26,7 @@ from backend.vm.journal import CounterRegister, Journal, ModifierInjection, Repl
 from .modifiers import apply_modifiers_to_journal
 from .observer import ObserverRegistry
 from .replayer import JournalReplayer
-from .snapshot import build_ctx
+from .snapshot import build_ctx, fill_extended_registers
 from .trait_loader import TraitLoader
 
 logger = logging.getLogger(__name__)
@@ -95,7 +95,6 @@ def _make_ctx(*args, **kwargs):
     """智能选择 build_ctx 实现（Cython 或 Python）"""
     if _build_ctx_cy is not None:
         ctx = _build_ctx_cy(*args, **kwargs)
-        from .snapshot import fill_extended_registers
         return fill_extended_registers(
             ctx,
             kwargs.get("self_sprite", args[0] if args else None),

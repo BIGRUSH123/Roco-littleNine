@@ -628,9 +628,9 @@ def round_record_from_dict(d: dict) -> Any:
 # Full battle serialization
 # ═══════════════════════════════════════════════════════════════
 
-def battle_to_dict(battle) -> dict:
+def battle_to_dict(battle, *, include_log: bool = True) -> dict:
     """Serialize full Battle state."""
-    return {
+    data = {
         "version": "1.0",
         "type": "match",
         "turn": battle.turn,
@@ -639,7 +639,6 @@ def battle_to_dict(battle) -> dict:
         "player_b": player_to_dict(battle.player_b),
         "globals": globals_to_dict(battle.globals),
         "weather": battle.globals.weather,
-        "log": [round_record_to_dict(r) for r in battle.log],
         "vm_state": vm_state_to_dict(battle._vm_engine),
         "observer_counters": observer_counters_to_dict(battle),
         "team_counters": {
@@ -667,6 +666,9 @@ def battle_to_dict(battle) -> dict:
             for se in battle.scheduled_effects
         ],
     }
+    if include_log:
+        data["log"] = [round_record_to_dict(r) for r in battle.log]
+    return data
 
 
 def battle_from_dict(d: dict, species_db, skill_loader) -> Any:

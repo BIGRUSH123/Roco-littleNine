@@ -16,6 +16,7 @@
 
 import json
 import re
+from copy import copy
 from pathlib import Path
 
 from .models import SpeciesStats
@@ -82,6 +83,7 @@ class SpriteDB:
         self._by_display: dict[str, Path] = {}   # "name（appearance）" → filepath
         self._by_name: dict[str, list[Path]] = {} # name → [filepaths]
         self._by_number: dict[str, list[Path]] = {} # number → [filepaths]
+        self._cache: dict[Path, SpeciesStats] = {}
         self._reload_index()
 
     def _reload_index(self) -> None:
@@ -89,6 +91,7 @@ class SpriteDB:
         self._by_display.clear()
         self._by_name.clear()
         self._by_number.clear()
+        self._cache.clear()
         if not self._dir.is_dir():
             return
         for jf in self._dir.glob("*.json"):
@@ -107,6 +110,19 @@ class SpriteDB:
             if number:
                 self._by_number.setdefault(number, []).append(jf)
 
+    def _read_cached(self, path: Path) -> SpeciesStats | None:
+        cached = self._cache.get(path)
+        if cached is None:
+            cached = self._read_one(path)
+            if cached is None:
+                return None
+            self._cache[path] = cached
+        # 返回独立浅拷贝：战斗内特性互换/测试会就地修改 species.ability，避免污染跨局缓存
+        cloned = copy(cached)
+        if cached.bloodline_skills:
+            cloned.bloodline_skills = dict(cached.bloodline_skills)
+        return cloned
+
     # ── 读取 ──
 
     def get(self, name: str, appearance: str = '') -> SpeciesStats | None:
@@ -123,20 +139,20 @@ class SpriteDB:
         display = _display_key(name, '', appearance) if appearance else name
         path = self._by_display.get(display)
         if path:
-            return self._read_one(path)
+            return self._read_cached(path)
 
         candidates = self._by_name.get(name, [])
         if not candidates:
             return None
         if len(candidates) == 1:
-            return self._read_one(candidates[0])
+            return self._read_cached(candidates[0])
 
         # 多形态同名：精确外观 → 「本来的样子」等默认外观 → 无外观 → 首领形态 → 任意。
         # 不能直接退回「第一个候选」：给首领形态条目补上 form 后，按纯名字查询会命中
         # 任意一个外观变体（例如把 霜翼领主 解析成 春天的样子），静默改变建队结果。
         by_app: dict[str, SpeciesStats] = {}
         for p in candidates:
-            s = self._read_one(p)
+            s = self._read_cached(p)
             if s is not None:
                 by_app.setdefault(s.appearance, s)
         if appearance and appearance in by_app:
@@ -154,7 +170,7 @@ class SpriteDB:
         candidates = self._by_name.get(name, [])
         exact, base = None, None
         for p in candidates:
-            s = self._read_one(p)
+            s = self._read_cached(p)
             if s is None:
                 continue
             if s.form == stage and s.appearance == appearance:
@@ -169,7 +185,7 @@ class SpriteDB:
         """返回某个 base name 下的所有外观名（去重，含默认外观 ''）。"""
         return list(dict.fromkeys(
             s.appearance for p in self._by_name.get(name, [])
-            if (s := self._read_one(p))
+            if (s := self._read_cached(p))
         ))
 
     # 兼容旧名（语义 = 外观）
@@ -192,7 +208,7 @@ class SpriteDB:
         default: list[SpeciesStats] = []
         other: list[SpeciesStats] = []
         for p in self._by_number.get(number, []):
-            s = self._read_one(p)
+            s = self._read_cached(p)
             if s is None or '首领' not in (s.form or ''):
                 continue
             if appearance and s.appearance == appearance:
@@ -217,7 +233,7 @@ class SpriteDB:
         want = species.appearance if appearance is None else appearance
         same_appearance, default_look, any_other = None, None, None
         for p in self._by_number.get(species.number, []):
-            s = self._read_one(p)
+            s = self._read_cached(p)
             if s is None or s.name == species.name:
                 continue
             if s.appearance == want:
@@ -246,7 +262,7 @@ class SpriteDB:
             return None
         base_exact, base_default, base_any = None, None, None
         for p in candidates:
-            s = self._read_one(p)
+            s = self._read_cached(p)
             if s is None:
                 continue
             if '首领' in (s.form or ''):
@@ -294,6 +310,7 @@ class SpriteDB:
             'bloodline_skills': species.bloodline_skills,
         }
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        self._cache.pop(path, None)
         self._by_display[display] = path
         self._by_name.setdefault(species.name, []).append(path)
         if species.number:

@@ -19,17 +19,23 @@ from backend.engine.ai.core.spire_encoder import (
     state_potential,
 )
 from backend.engine.ai.core.spire_model import SpireBattleNet
+from backend.engine.ai.core.spire_vec_server import (
+    CooperativeVecBatcher,
+    SpireGPUInferenceServer,
+    VecRemoteEvaluator,
+)
 from backend.engine.ai.train import _build_eval_battle, _load_sprite_skills, _random_teams
 from backend.engine.ai.train_spire_ppo import (
     PFSPPool,
     RestartSpec,
     SpirePolicyAgent,
+    SpireVecWorkerPool,
     _ActionRecorder,
     _ReplayAgent,
+    _run_one_game_core,
     build_roster_pool,
     compute_episode_gae,
     pick_failure_restart_turn,
-    ppo_update,
     run,
     update_ema,
 )
@@ -272,3 +278,251 @@ def test_spire_ppo_end_to_end_smoke(tmp_path):
     assert (out / "result.json").exists()
     assert (out / "model_ema.pt").exists()
     assert 0.0 <= report["final_greedy"]["score"] <= 1.0
+
+
+def test_vec_gpu_server_matches_torch_evaluator_numerically():
+    """SharedMemory 批量推理服务器对多模型、多槽位必须与 TorchEvaluator 逐位一致。"""
+    import multiprocessing as mp
+    import threading
+
+    _, battle_a = _make_sample_battle(101)
+    _, battle_b = _make_sample_battle(202)
+    st_a = encode_spire_state(battle_a, perspective="A")
+    st_b = encode_spire_state(battle_b, perspective="A")
+    _, m_a = get_valid_actions(battle_a.player_a, battle_a)
+    _, m_b = get_valid_actions(battle_b.player_a, battle_b)
+
+    torch.manual_seed(7)
+    m_live = SpireBattleNet(d_model=64, num_layers=1, nhead=4).eval()
+    m_snap = SpireBattleNet(d_model=64, num_layers=1, nhead=4).eval()
+
+    ref_a = TorchEvaluator(m_live, "cpu").evaluate(st_a, m_a)
+    ref_b = TorchEvaluator(m_snap, "cpu").evaluate(st_b, m_b)
+
+    ctx = mp.get_context("spawn")
+    server = SpireGPUInferenceServer(num_workers=1, envs_per_worker=2, device="cpu", ctx=ctx, wait_ms=0.0)
+    server.register_model("live", m_live)
+    server.register_model("snap", m_snap)
+    server.start()
+    try:
+        info = server.worker_connect_info(0)
+        batcher = CooperativeVecBatcher(
+            0, server.shm_buf, info["request_queue"], info["reply_conn"], active_count=2
+        )
+        got: list = [None, None]
+
+        def worker(slot: int, mid: str, st: dict, mask: np.ndarray) -> None:
+            batcher.acquire_exec()
+            exc = None
+            try:
+                got[slot] = VecRemoteEvaluator(batcher, slot, mid).evaluate(st, mask)
+            except BaseException as err:
+                exc = err
+            finally:
+                batcher.release_exec()
+                batcher.mark_thread_done(exc)
+
+        t0 = threading.Thread(target=worker, args=(0, "live", st_a, m_a))
+        t1 = threading.Thread(target=worker, args=(1, "snap", st_b, m_b))
+        t0.start()
+        t1.start()
+        t0.join()
+        t1.join()
+        assert batcher.error is None
+        assert got[0][0] == pytest.approx(ref_a[0], abs=1e-5)
+        assert np.allclose(got[0][1], ref_a[1], atol=1e-5)
+        assert got[1][0] == pytest.approx(ref_b[0], abs=1e-5)
+        assert np.allclose(got[1][1], ref_b[1], atol=1e-5)
+        assert server.total_items == 2
+    finally:
+        server.stop()
+
+
+def test_vec_worker_pool_is_bit_deterministic_and_matches_serial():
+    """多进程 + worker 内 4 局并发 VecEnv 必须与串行单局执行结果逐局完全一致，且无死锁。"""
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=2, seed=77, team_size=3)
+    torch.manual_seed(11)
+    model = SpireBattleNet(d_model=64, num_layers=1, nhead=4).eval()
+    tasks = []
+    for idx in range(8):
+        tasks.append(
+            {
+                "model_path": "live",
+                "pair": idx // 2,
+                "side": "A" if idx % 2 == 0 else "B",
+                "roster_idx": idx % 2,
+                "matchup": rosters[idx % 2],
+                "lineup_hash": f"h{idx % 2}",
+                "battle_seed": 500 + idx // 2,
+                "policy_seed": 900 + idx,
+                "max_turns": 25,
+                "stochastic": False,
+                "record": False,
+                "opp_spec": ("rule_fast", "default"),
+                "gamma": 0.99,
+                "gae_lambda": 0.95,
+                "pbrs_scale": 1.0,
+                "lives_weight": 0.4,
+                "hp_weight": 0.2,
+                "restart": None,
+                "collect_restart": False,
+            }
+        )
+
+    factory = SimFactory()
+    ev = TorchEvaluator(model, "cpu")
+    serial_rows = [_run_one_game_core(t, factory, lambda _ref: ev)[0] for t in tasks]
+
+    with SpireVecWorkerPool(num_workers=2, envs_per_worker=4, device="cpu", wait_ms=0.5) as pool:
+        pool.register_model("live", model)
+        vec_rows = [r[0] for r in pool.collect(tasks)]
+
+    for s_row, v_row in zip(serial_rows, vec_rows, strict=True):
+        assert v_row["score"] == s_row["score"]
+        assert v_row["turns"] == s_row["turns"]
+        assert v_row["decisions"] == s_row["decisions"]
+        assert v_row["reason"] == s_row["reason"]
+
+
+def test_spire_ppo_vec_pfsp_end_to_end_smoke(tmp_path):
+    """端到端冒烟：开启 batched_gpu=True（CPU 模拟）+ envs_per_worker=4 + PFSP 快照对手。"""
+    out = tmp_path / "vec_pfsp_smoke"
+    args = SimpleNamespace(
+        out=str(out),
+        resume="",
+        roster_mode="meta_mirror",
+        num_rosters=2,
+        team_size=3,
+        opponent="pfsp",
+        eval_opponent="rule_fast",
+        updates=2,
+        games_per_update=6,
+        eval_pairs_per_roster=1,
+        eval_every=1,
+        workers=2,
+        envs_per_worker=3,
+        gpu_wait_ms=0.5,
+        batched_gpu=True,
+        d_model=64,
+        num_layers=1,
+        nhead=4,
+        epochs=2,
+        batch_size=32,
+        lr=3e-4,
+        clip=0.2,
+        value_coef=0.5,
+        entropy_coef=0.02,
+        entropy_min=0.01,
+        win_aux_coef=0.25,
+        target_kl=0.1,
+        gamma=0.99,
+        gae_lambda=0.95,
+        pbrs_scale=1.0,
+        pbrs_lives=0.4,
+        pbrs_hp=0.2,
+        ema_decay=0.9,
+        restart_frac=0.5,
+        max_turns=25,
+        seed=20261224,
+        device="cpu",
+    )
+    report = run(args)
+    assert report["vec_gpu"] is True
+    assert report["gpu_infer_stats"]["items"] > 0
+    assert report["total_decisions"] > 0
+    assert (out / "result.json").exists()
+
+
+def test_pfsp_sample_update_plan_prevents_batch_fragmentation():
+    """PFSP 每轮只抽 1 个历史快照，保证 GPU 推理最多只有 live + 1 个快照不发生批分裂。"""
+    pool = PFSPPool(base_rule_kind="rule_fast")
+    for k in range(6):
+        pool.add_checkpoint(f"snap_{k}.pt", max_snapshots=6)
+        # 故意把 snap_4 胜率压到最低（0.1），验证高失败率快照被优先采样
+        pool.win_ema[f"model:snap_{k}.pt"] = 0.1 if k == 4 else 0.9
+
+    rng = random.Random(2026)
+    snap_picks: dict[str, int] = {}
+    for _ in range(60):
+        plan = pool.sample_update_plan(144, rng)
+        # 核心不变量：同一轮返回 [(rule_opp, n_rule), (chosen_snap, n_snap)]，最多 1 个快照
+        assert len(plan) == 2
+        assert sum(cnt for _, cnt in plan) == 144
+        (rule_opp, n_rule), (snap_opp, n_snap) = plan
+        assert rule_opp == ("rule_fast", "default")
+        assert snap_opp[0] == "model"
+        assert n_rule >= 1 and n_snap >= 1
+        snap_picks[snap_opp[1]] = snap_picks.get(snap_opp[1], 0) + 1
+
+    # 最难快照 snap_4 应被采样最多
+    assert snap_picks.get("snap_4.pt", 0) > snap_picks.get("snap_0.pt", 0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cuda_graph_inference_parity_and_live_weight_update():
+    """CUDA Graph 推理必须与 eager 数值一致，且 register_model 就地更新权重后立即生效。"""
+    import multiprocessing as mp
+    import threading
+
+    _, battle_a = _make_sample_battle(seed=101)
+    _, battle_b = _make_sample_battle(seed=202)
+    st_a = encode_spire_state(battle_a, perspective="A")
+    st_b = encode_spire_state(battle_b, perspective="A")
+    _, m_a = get_valid_actions(battle_a.player_a, battle_a)
+    _, m_b = get_valid_actions(battle_b.player_a, battle_b)
+
+    torch.manual_seed(17)
+    m_v1 = SpireBattleNet(d_model=64, num_layers=2, nhead=4).eval()
+    torch.manual_seed(29)
+    m_v2 = SpireBattleNet(d_model=64, num_layers=2, nhead=4).eval()
+
+    ctx = mp.get_context("spawn")
+    server = SpireGPUInferenceServer(
+        num_workers=1, envs_per_worker=2, device="cuda", ctx=ctx, wait_ms=0.0, use_cuda_graph=True
+    )
+    server.register_model("live", m_v1)
+    server.start()
+    try:
+        info = server.worker_connect_info(0)
+
+        def run_pair(expected_model: SpireBattleNet) -> None:
+            batcher = CooperativeVecBatcher(
+                0, server.shm_buf, info["request_queue"], info["reply_conn"], active_count=2
+            )
+            got: list = [None, None]
+
+            def w(slot: int, st: dict, mask: np.ndarray) -> None:
+                batcher.acquire_exec()
+                exc = None
+                try:
+                    got[slot] = VecRemoteEvaluator(batcher, slot, "live").evaluate(st, mask)
+                except BaseException as err:
+                    exc = err
+                finally:
+                    batcher.release_exec()
+                    batcher.mark_thread_done(exc)
+
+            t0 = threading.Thread(target=w, args=(0, st_a, m_a))
+            t1 = threading.Thread(target=w, args=(1, st_b, m_b))
+            t0.start()
+            t1.start()
+            t0.join()
+            t1.join()
+            assert batcher.error is None
+            ev_ref = TorchEvaluator(copy.deepcopy(expected_model).to("cuda").eval(), "cuda")
+            ref_a = ev_ref.evaluate(st_a, m_a)
+            ref_b = ev_ref.evaluate(st_b, m_b)
+            assert got[0][0] == pytest.approx(ref_a[0], abs=1e-5)
+            assert np.allclose(got[0][1], ref_a[1], atol=1e-5)
+            assert got[1][0] == pytest.approx(ref_b[0], abs=1e-5)
+            assert np.allclose(got[1][1], ref_b[1], atol=1e-5)
+
+        # 第一次推理：捕获 CUDA Graph 并校验 v1 权重
+        run_pair(m_v1)
+        assert "live" in server._graphs and len(server._graphs["live"]) >= 1
+        # 就地更新为 v2 权重：无需重新捕获 CUDA Graph，推理结果必须立刻变为 v2
+        server.register_model("live", m_v2)
+        run_pair(m_v2)
+    finally:
+        server.stop()
+
