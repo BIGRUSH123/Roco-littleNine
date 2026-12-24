@@ -41,7 +41,7 @@ npm run dev
 
 ### 导入导出 <sup>v1.1</sup>
 
-支持对局和队伍的 JSON + 文本双格式导出与导入。前端提供导出/导入对话框，CLI 工具 `python -m roco.serializer` 支持命令行操作。导出文件带时间戳和回合信息，方便归档和分享。
+支持对局和队伍的 JSON + 文本双格式导出与导入。前端提供导出/导入对话框，后端序列化实现位于 `backend/engine/serializer.py`。导出文件带时间戳和回合信息，方便归档和分享。
 
 ### 队伍编辑
 
@@ -55,7 +55,7 @@ npm run dev
 
 内置 RuleAgent（基于启发式评分的规则 AI）、RandomAgent（随机选择），也支持加载外部 Python 脚本作为自定义 Agent。提供锦标赛模式，可进行多 Agent 循环赛并输出胜负矩阵。
 
-强化学习管线位于 `backend/engine/ai/`：当前主线使用实体化状态编码、`ModularBattleNet` 双头网络、17 维动作空间、MCTS 自我博弈、门控晋升和固定种子 checkpoint 评估。完整训练、评估和实战建议流程见 `backend/engine/ai/TRAINING.md`。
+强化学习管线主实现位于 `backend/ai/`（`backend/engine/ai/` 保留兼容入口与数据）：当前主线使用实体化状态编码、`ModularBattleNet` 双头网络、22 维动作空间（`backend/ai/search/mcts_actions.py`）、MCTS 自我博弈、门控晋升和固定种子 checkpoint 评估。训练与评估流程说明见 `backend/engine/ai/TRAINING.md`，近期实验记录见 `docs/`。
 
 ### Wiki 知识库
 
@@ -324,11 +324,12 @@ JSON 数据  →  编译器（解析/校验/注入命中/排序）  →  RISC �
 ```
 格斗小九/
 ├── backend/                生产代码（唯一入库的 Python 包）
+│   ├── ai/                 AI 训练与推理主实现（models/、search/、training/、datasets/、service/）
 │   ├── api/                FastAPI 服务端（对战 API、精灵/技能数据接口）
 │   ├── engine/             VM 执行编排、快照、回放、序列化、特性观察者
-│   │   ├── ai/             AI 训练管线（BC/自博弈/MCTS/服务端 advisor）
+│   │   ├── ai/             AI 兼容入口、数据资产与 TRAINING.md
 │   │   ├── differential/   逐回合差分夹具（24 个对局快照）
-│   │   └── test_*.py       与引擎同目录的单元/集成测试（含大块 test_integration.py）
+│   │   └── tests/          引擎单元/集成测试（含大块 test_integration.py）
 │   ├── vm/                 Battle VM：IR 定义 + 编译管线（解析→校验→排序）+ 执行器
 │   ├── sim/                模拟层（精灵、技能、对战流程、规则层智能体与阵容专家）
 │   ├── common/             共享模型、数值公式、常量、精灵种族值数据库
@@ -384,7 +385,7 @@ ruff check --fix .
 make dev-install   # 安装开发依赖
 make test          # 运行测试
 make lint          # 代码检查
-make demo          # Agent 锦标赛 Demo
+make build-cy      # 编译 Cython 快照加速模块
 ```
 
 ---

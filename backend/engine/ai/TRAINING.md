@@ -4,6 +4,8 @@
 状态如何编码、MCTS 如何生成策略目标、网络如何训练和晋升、如何评估 checkpoint，
 以及如何判断训练结果是否可信。
 
+> **版本说明（重要）**：AI 训练与搜索主实现已迁至 `backend/ai/`（`backend/engine/ai/` 保留兼容入口与数据），动作空间也已由早期 17 维扩展为 **22 维**（见 `backend/ai/search/mcts_actions.py::NUM_ACTIONS = 22`，新增首领形态动作 17–21）。下文旧节仍保留早期 17 维与 `core/` 路径的架构说明供原理参考，最新训练/评估口径请同时核对 `backend/ai/` 源码及 `docs/训练实验-固定规则对手.md`。
+
 > 适用代码版本：`core/encoder.py` / `core/model.py` / `core/mcts.py` / `train.py` /
 > `evaluate_checkpoints.py` / `service/advisor.py`。当前主线模型是
 > `ModularBattleNet`，它是 `EntityBottleneckNet` 的兼容别名。

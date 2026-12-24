@@ -19,18 +19,20 @@
 | 文档 | 内容 |
 |---|---|
 | `docs/博弈-双agent对战记录.md` | 双 agent 对战实验记录 |
+| `docs/训练实验-固定规则对手.md` | 固定 RuleAgentV2 的直接策略 PPO 试验、配对评估协议与结果 |
 | `docs/nrc-对账报告.md` | nrc wiki 数据抓取与对账 |
 | `native/PORTING_NOTES.md` | Rust/Cython 双实现移植说明（含大量 py/rust 对拍细节） |
 | `native/tools/README.md` | 工具索引（现役 / 历史取证脚本，200+ 脚本怎么找） |
 | `native/tools/remote/README.md` | 远端 DSW 实验通道（登录、上传、跑批） |
 | `checkpoints/README.md`、`checkpoints/archive/README.md` | 训练产物索引（权重本体不入库） |
+| `offline_epoch_compare/README_zh.md` | round1 旧数据离线 epoch 对照诊断脚本与配方说明 |
 | `docs/superpowers/{specs,plans}` | gstack 工具生成的规格/计划（非项目口径） |
-| `AGENTS.md` / `CLAUDE.md` | Agent 协作约定与目录约定 |
+| `AGENTS.md`（权威）/ `CLAUDE.md`（指向前者） | Agent 协作约定、目录约定与 PowerShell 7 终端规则 |
 
 ## 目录约定（与根 README「项目结构」一致）
 
-- **生产代码只放 `backend/`**；`native/` 是双实现与工具，`frontend/` 是前端。
-- **测试**：与包代码同目录的 `test_*.py`（如 `backend/engine/test_integration.py`）放模块级/集成测试；
+- **生产代码只放 `backend/`**（其中 `backend/ai/` 为 AI 主实现，`backend/engine/ai/` 保留兼容入口与数据）；`native/` 是双实现与工具，`frontend/` 是前端。
+- **测试**：模块级/集成测试放在对应包的 `tests/` 目录（如 `backend/engine/tests/test_integration.py`、`backend/ai/tests/`）；
   跨模块或端到端的新测试放 `backend/tests/`。`pytest` 的 `testpaths` 已收敛为 `backend`。
 - **一次性脚本**：放 `native/tools/`，脚本入库、**它写出的转储不入库**
   （`.gitignore` 已按后缀/`_` 前缀覆盖：`*.txt/.log/.err/.out/.pkl`、`_*.json/.html/.js`、`dbg_*.json`）。
