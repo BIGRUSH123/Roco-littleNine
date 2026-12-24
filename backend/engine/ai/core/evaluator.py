@@ -99,19 +99,29 @@ class SyncPickleQueue:
         self._queue.cancel_join_thread()
 
 
-def _state_dict_to_tensors(state: dict[str, np.ndarray], device: str = "cpu") -> dict[str, torch.Tensor]:
+def _state_dict_to_tensors(
+    state: dict[str, np.ndarray],
+    device: str = "cpu",
+    keys: frozenset[str] | None = None,
+) -> dict[str, torch.Tensor]:
     """将 numpy dict 转为带 batch 维度的 torch tensor dict。"""
+    allowed = _STATE_KEYS if keys is None else keys
     return {
         k: torch.from_numpy(v).unsqueeze(0).to(device)
         for k, v in state.items()
-        if k in _STATE_KEYS
+        if k in allowed
     }
 
 
-def _batch_states(states: list[dict[str, np.ndarray]], device: str = "cpu") -> dict[str, torch.Tensor]:
+def _batch_states(
+    states: list[dict[str, np.ndarray]],
+    device: str = "cpu",
+    keys: frozenset[str] | None = None,
+) -> dict[str, torch.Tensor]:
     """将多个 state dict 堆叠为一个 batch dict。"""
+    allowed = _STATE_KEYS if keys is None else keys
     batch: dict[str, torch.Tensor] = {}
-    for key in _STATE_KEYS:
+    for key in allowed:
         arrs = [s[key] for s in states]
         batch[key] = torch.from_numpy(np.stack(arrs, axis=0)).to(device)
     return batch
@@ -157,9 +167,10 @@ class TorchEvaluator:
     def __init__(self, model: EntityBottleneckNet, device: str = "cpu"):
         self._model = model
         self._device = device
+        self._state_keys: frozenset[str] = getattr(model, "STATE_KEYS", _STATE_KEYS)
 
     def evaluate(self, state: dict[str, np.ndarray], mask: np.ndarray) -> tuple[float, np.ndarray]:
-        x = _state_dict_to_tensors(state, self._device)
+        x = _state_dict_to_tensors(state, self._device, self._state_keys)
         m = torch.from_numpy(mask.astype(np.float32, copy=False)).unsqueeze(0).to(self._device)
         with torch.inference_mode():
             value_t, probs_t = self._model.forward_with_mask(x, m)
@@ -172,7 +183,7 @@ class TorchEvaluator:
         states: list[dict[str, np.ndarray]],
         masks: list[np.ndarray] | np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray]:
-        x = _batch_states(states, self._device)
+        x = _batch_states(states, self._device, self._state_keys)
         m_np = (
             np.stack(masks, axis=0).astype(np.float32, copy=False)
             if isinstance(masks, list)
