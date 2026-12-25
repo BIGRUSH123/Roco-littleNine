@@ -392,7 +392,7 @@ class SpireVecWorkerPool:
     def _partition_weighted_chunks(tasks: list[dict], n_active: int) -> list[list[tuple[int, dict]]]:
         """按估算单局工时切分连续块：慢规划规则与快自博弈工时均衡，且同模型保持连续不分裂批。"""
         weights = [
-            3.0 if t.get("opp_spec", ("rule_fast", ""))[0] in ("rule", "rule_v3") else 1.0
+            6.0 if t.get("opp_spec", ("rule_fast", ""))[0] in ("rule", "rule_v3") else 1.0
             for t in tasks
         ]
         if n_active <= 1 or len(set(weights)) <= 1:

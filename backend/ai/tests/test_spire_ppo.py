@@ -560,12 +560,20 @@ def test_mixed_roster_pool_and_tiered_pfsp_weighted_chunks():
         seen_rules.add(rule_opp[0])
     assert "rule_v3" in seen_rules
 
-    # 工时均衡分块：慢规则（权重 3.0）每个 worker 分到的局数应少于快自博弈（权重 1.0）
+    # 工时均衡分块：慢规则（权重 6.0）每个 worker 分到的局数应少于快自博弈（权重 1.0）
     fake_tasks = [{"opp_spec": ("rule_v3", "default")}] * 40 + [{"opp_spec": ("model", "snap_01")}] * 120
     chunks = SpireVecWorkerPool._partition_weighted_chunks(fake_tasks, 8)
     assert len(chunks) == 8
     assert sum(len(c) for c in chunks) == 160
     assert len(chunks[0]) < len(chunks[-1])
+
+    # 强对手 PFSP 池：不含 rule_fast，仅含 rule 与 rule_v3
+    strong_pool = PFSPPool(rule_kinds=("rule", "rule_v3"))
+    strong_pool.add_checkpoint("snap_0000", max_snapshots=12)
+    plan = strong_pool.sample_update_plan(100, random.Random(7), slow_rule_cap_frac=0.35)
+    assert len(plan) == 2
+    assert plan[0][0][0] in ("rule", "rule_v3") and plan[0][1] <= 35
+    assert plan[1][0] == ("model", "snap_0000") and plan[1][1] >= 65
 
 
 def test_random_lead_rotation_and_rule_v3_opponent():

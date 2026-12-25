@@ -161,9 +161,11 @@ def run(args) -> dict:
 
     eval_opp_kind = args.eval_opponent if args.eval_opponent in ("rule_fast", "rule", "rule_v3") else "rule_fast"
     eval_opp_spec = (eval_opp_kind, "default")
-    is_pfsp = args.opponent in ("pfsp", "pfsp_tiered")
+    is_pfsp = args.opponent in ("pfsp", "pfsp_tiered", "pfsp_strong")
     if args.opponent == "pfsp_tiered":
         pfsp = PFSPPool(rule_kinds=("rule_fast", "rule", "rule_v3"))
+    elif args.opponent == "pfsp_strong":
+        pfsp = PFSPPool(rule_kinds=("rule", "rule_v3"))
     else:
         pfsp = PFSPPool("rule" if args.opponent == "rule" else "rule_fast")
     random_lead = bool(getattr(args, "random_lead", False))
@@ -226,6 +228,15 @@ def run(args) -> dict:
         live_ref = "live" if use_vec_gpu else base_path
         ema_ref = "ema" if use_vec_gpu else str(out / "model_ema.pt")
         best_ref = "best" if use_vec_gpu else base_path
+
+        # 续训开启 PFSP 时立即把起点权重注册为首个历史快照（用独立 id 避免淘汰时卸载 baseline），
+        # 首步即进入强规则 + 自博弈混合，避免前 eval_every 步纯跑慢规则且兼顾防遗忘锚点。
+        if args.resume and is_pfsp:
+            if use_vec_gpu:
+                pool.register_model("snap_0000", model)
+                pfsp.add_checkpoint("snap_0000", max_snapshots=max_snapshots)
+            else:
+                pfsp.add_checkpoint(base_path, max_snapshots=max_snapshots)
 
         base_greedy_rows, base_greedy = evaluate_suite(
             pool,
@@ -635,7 +646,11 @@ def main():
     parser.add_argument("--random-frac", type=float, default=0.30, help="mixed 模式下随机 6v6 阵容占比")
     parser.add_argument("--random-lead", action="store_true", default=False, help="训练期对称随机化双方首发位，防过拟合 0 号位")
     parser.add_argument("--team-size", type=int, default=6)
-    parser.add_argument("--opponent", choices=["rule_fast", "rule", "rule_v3", "pfsp", "pfsp_tiered"], default="rule_fast")
+    parser.add_argument(
+        "--opponent",
+        choices=["rule_fast", "rule", "rule_v3", "pfsp", "pfsp_tiered", "pfsp_strong"],
+        default="rule_fast",
+    )
     parser.add_argument("--eval-opponent", choices=["rule_fast", "rule", "rule_v3"], default="rule_fast")
     parser.add_argument("--keep-all-updates", action="store_true", default=False, help="保留每一步 update_*.pt（默认仅保留 latest/ema/best 与里程碑）")
     parser.add_argument("--milestone-every", type=int, default=0, help="里程碑检查点落盘间隔（0=自动：长训每 50 步、短训每 25 步）")
