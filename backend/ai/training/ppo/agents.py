@@ -6,6 +6,7 @@ import copy
 import random
 from collections import deque
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -13,16 +14,16 @@ from backend.ai.datasets.meta_teams import item_from_team, load_meta_teams, spec
 from backend.ai.heuristic.agent_v2 import RuleAgentV2
 from backend.ai.heuristic.agent_v3 import RuleAgentV3
 from backend.ai.models.spire.spire_encoder import encode_spire_state, state_potential
-from backend.ai.search.evaluator import TorchEvaluator
-from backend.ai.search.mcts import (
+from backend.ai.search.mcts_actions import (
     _replacement_mask,
     action_index_to_action,
     get_valid_actions,
 )
-from backend.ai.training.az.gating import _build_eval_battle
-from backend.ai.training.az.selfplay import _load_sprite_skills, _random_teams
 from backend.sim.action import Action
 from backend.sim.factory import SimFactory
+
+if TYPE_CHECKING:
+    from backend.ai.search.evaluator import TorchEvaluator
 
 
 def terminal_result(battle, side: str) -> tuple[float, str]:
@@ -181,7 +182,7 @@ class SpirePolicyAgent:
         if not valid:
             wait = Action(kind="gather")
             check = battle.action_legality(self.team, wait)
-            if check.status == "state_skip":
+            if check.status == "state_skip" or check.code == "charging_locked":
                 self.forced_skips += 1
                 return wait
             raise ValueError(f"No legal action: side={self.team} turn={battle.turn} code={check.code}")
@@ -319,6 +320,8 @@ def build_roster_pool(
             if roster_mode == "mixed":
                 rf = min(0.8, max(0.0, float(random_frac)))
                 if rf > 0.0:
+                    from backend.ai.training.az.selfplay import _load_sprite_skills, _random_teams
+
                     skills = _load_sprite_skills()
                     n_rand = max(1, round(len(train_list) * rf / (1.0 - rf)))
                     for _ in range(n_rand):
@@ -341,6 +344,8 @@ def build_roster_pool(
                 spec, item = _make_team(meta[idx])
                 transfer_list.append((spec, copy.deepcopy(spec), item, copy.deepcopy(item)))
         return train_list, transfer_list
+
+    from backend.ai.training.az.selfplay import _load_sprite_skills, _random_teams
 
     skills = _load_sprite_skills()
     train_list = []
@@ -374,10 +379,14 @@ def _build_battle_with_lives(
     lead_a: int = 0,
     lead_b: int = 0,
 ):
-    if lead_a or lead_b:
-        ta, tb, ia, ib = matchup
-        matchup = (_rotate_lead(ta, lead_a), _rotate_lead(tb, lead_b), ia, ib)
-    battle = _build_eval_battle(factory, matchup)
+    team_a, team_b, item_a, item_b = matchup
+    if lead_a:
+        team_a = _rotate_lead(team_a, lead_a)
+    if lead_b:
+        team_b = _rotate_lead(team_b, lead_b)
+    p1 = factory.build_player("A", copy.deepcopy(team_a), item=copy.deepcopy(item_a))
+    p2 = factory.build_player("B", copy.deepcopy(team_b), item=copy.deepcopy(item_b))
+    battle = factory.build_battle(p1, p2)
     n_a = len(battle.player_a.team)
     n_b = len(battle.player_b.team)
     if n_a < 6:

@@ -8,54 +8,69 @@
 
 from __future__ import annotations
 
+import os
+
+# 必须在导入 numpy / torch 之前限制 BLAS 线程数，防止 Windows spawn 子进程被 OpenBLAS 预留 ~620 MB/进程私有提交内存
+for _blas_env_key in (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+):
+    os.environ.setdefault(_blas_env_key, "1")
+
 import argparse
 import copy
 import json
 import multiprocessing as mp
-import os
 import random
 import time
 from collections import deque
 from pathlib import Path
 
 import numpy as np
-import torch
 
-from backend.ai.models.spire.spire_model import SpireBattleNet
-from backend.ai.training.ppo.agents import (
-    FrozenRuleAgent,
-    FrozenRuleAgentV3,
-    RestartSpec,
-    SpirePolicyAgent,
-    _ActionRecorder,
-    _build_battle_with_lives,
-    _ReplayAgent,
-    build_roster_pool,
-    compute_episode_gae,
-    pick_failure_restart_turn,
-    terminal_result,
-)
-from backend.ai.training.ppo.core import (
-    PFSPPool,
-    _lineup_hash,
-    _pair_values,
-    evaluate_suite,
-    paired_summary,
-    ppo_update,
-    spire_ppo_loss,
-    update_ema,
-)
-from backend.ai.training.ppo.workers import (
-    _WORKER,
-    SpireVecWorkerPool,
-    _collect_batch,
-    _get_evaluator,
-    _make_opponent,
-    _run_one_game,
-    _run_one_game_core,
-    _vec_worker_loop,
-    _worker_init,
-)
+# Windows multiprocessing spawn 会在每个子进程里以 __mp_main__ 重跑本入口文件；
+# 常驻 VecEnv worker 全程走 SharedMemory 由主进程 GPU 推理，跳过 torch/core 导入可节省 ~750 MB/worker 提交内存。
+if __name__ != "__mp_main__":
+    import torch
+
+    from backend.ai.models.spire.spire_model import SpireBattleNet
+    from backend.ai.training.ppo.agents import (
+        FrozenRuleAgent,
+        FrozenRuleAgentV3,
+        RestartSpec,
+        SpirePolicyAgent,
+        _ActionRecorder,
+        _build_battle_with_lives,
+        _ReplayAgent,
+        build_roster_pool,
+        compute_episode_gae,
+        pick_failure_restart_turn,
+        terminal_result,
+    )
+    from backend.ai.training.ppo.core import (
+        PFSPPool,
+        _lineup_hash,
+        _pair_values,
+        evaluate_suite,
+        paired_summary,
+        ppo_update,
+        spire_ppo_loss,
+        update_ema,
+    )
+    from backend.ai.training.ppo.workers import (
+        _WORKER,
+        SpireVecWorkerPool,
+        _collect_batch,
+        _get_evaluator,
+        _make_opponent,
+        _run_one_game,
+        _run_one_game_core,
+        _vec_worker_loop,
+        _worker_init,
+    )
 
 __all__ = [
     "terminal_result",
@@ -153,6 +168,11 @@ def run(args) -> dict:
         pfsp = PFSPPool("rule" if args.opponent == "rule" else "rule_fast")
     random_lead = bool(getattr(args, "random_lead", False))
     keep_all_updates = bool(getattr(args, "keep_all_updates", False))
+    bf16_train = bool(getattr(args, "bf16_train", False))
+    max_snapshots = max(1, int(getattr(args, "max_snapshots", 6)))
+    warmup_steps = max(0, int(getattr(args, "warmup_steps", 0)))
+    raw_ms = int(getattr(args, "milestone_every", 0) or 0)
+    milestone_every = raw_ms if raw_ms > 0 else (50 if args.updates >= 500 else 25)
     failure_pool: deque[RestartSpec] = deque(maxlen=256)
 
     manifest = {
@@ -248,7 +268,11 @@ def run(args) -> dict:
         current_path = base_path
         for step in range(1, args.updates + 1):
             frac = (step - 1) / max(1, args.updates - 1) if args.updates > 1 else 0.0
-            cur_lr = args.lr * (1.0 - 0.8 * frac)
+            base_lr = args.lr * (1.0 - 0.85 * frac)
+            if warmup_steps > 0 and step <= warmup_steps:
+                cur_lr = base_lr * (0.2 + 0.8 * (step / warmup_steps))
+            else:
+                cur_lr = base_lr
             for pg in optimizer.param_groups:
                 pg["lr"] = cur_lr
             cur_ent = args.entropy_coef + (args.entropy_min - args.entropy_coef) * frac
@@ -349,16 +373,17 @@ def run(args) -> dict:
                 entropy_coef=cur_ent,
                 win_aux_coef=args.win_aux_coef,
                 target_kl=args.target_kl,
+                use_bf16=bf16_train,
             )
             update_s = time.monotonic() - t1
 
-            if step == 1:
+            if step == 1 and not args.resume:
                 ema_model.load_state_dict(model.state_dict())
             else:
                 update_ema(ema_model, model, args.ema_decay)
 
-            if keep_all_updates or step % 25 == 0 or step == args.updates:
-                current_path = str(out / f"update_{step:03d}.pt")
+            if keep_all_updates or step % milestone_every == 0 or step == args.updates:
+                current_path = str(out / f"update_{step:04d}.pt")
             else:
                 current_path = str(out / "model_latest.pt")
             model.save(current_path)
@@ -374,12 +399,12 @@ def run(args) -> dict:
 
             if is_pfsp and step % max(2, args.eval_every) == 0:
                 if use_vec_gpu:
-                    snap_ref = f"snap_{step:03d}"
+                    snap_ref = f"snap_{step:04d}"
                     pool.register_model(snap_ref, model)
                 else:
-                    snap_ref = str(out / f"snap_{step:03d}.pt")
+                    snap_ref = str(out / f"snap_{step:04d}.pt")
                     model.save(snap_ref)
-                evicted = pfsp.add_checkpoint(snap_ref)
+                evicted = pfsp.add_checkpoint(snap_ref, max_snapshots=max_snapshots)
                 if use_vec_gpu and evicted is not None:
                     pool.unregister_model(evicted)
 
@@ -612,7 +637,11 @@ def main():
     parser.add_argument("--team-size", type=int, default=6)
     parser.add_argument("--opponent", choices=["rule_fast", "rule", "rule_v3", "pfsp", "pfsp_tiered"], default="rule_fast")
     parser.add_argument("--eval-opponent", choices=["rule_fast", "rule", "rule_v3"], default="rule_fast")
-    parser.add_argument("--keep-all-updates", action="store_true", default=False, help="保留每一步 update_*.pt（默认仅保留 latest/ema/best 与每 25 步里程碑）")
+    parser.add_argument("--keep-all-updates", action="store_true", default=False, help="保留每一步 update_*.pt（默认仅保留 latest/ema/best 与里程碑）")
+    parser.add_argument("--milestone-every", type=int, default=0, help="里程碑检查点落盘间隔（0=自动：长训每 50 步、短训每 25 步）")
+    parser.add_argument("--max-snapshots", type=int, default=6, help="PFSP 历史快照池最大容量")
+    parser.add_argument("--bf16-train", action="store_true", default=False, help="PPO 更新阶段开启 CUDA bfloat16 混合精度（loss 保持 fp32）")
+    parser.add_argument("--warmup-steps", type=int, default=0, help="学习率线性预热步数（大模型从头训推荐 10）")
     parser.add_argument("--updates", type=int, default=20)
     parser.add_argument("--games-per-update", type=int, default=48)
     parser.add_argument("--eval-pairs-per-roster", type=int, default=6)

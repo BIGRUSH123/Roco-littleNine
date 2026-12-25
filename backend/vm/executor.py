@@ -123,6 +123,7 @@ from .sort import sort_effects
 
 _parser = None
 _SORTED_EFFECTS_CACHE: dict[int, tuple[object, list]] = {}
+_SORTED_EFFECTS_CACHE_MAX = 4096
 
 
 def _get_parser():
@@ -212,6 +213,8 @@ def _sort_effects_cached(effects):
     if cached is not None and cached[0] is effects:
         return cached[1]
     sorted_effects = sort_effects(effects)
+    if len(_SORTED_EFFECTS_CACHE) >= _SORTED_EFFECTS_CACHE_MAX:
+        _SORTED_EFFECTS_CACHE.clear()
     _SORTED_EFFECTS_CACHE[cache_key] = (effects, sorted_effects)
     return sorted_effects
 

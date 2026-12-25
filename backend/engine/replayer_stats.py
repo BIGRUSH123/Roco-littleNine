@@ -458,8 +458,8 @@ class StatsReplayerMixin:
                 if not DEVOTION_TYPES:
                     return ""
                 if m.mode == "add":
-                    total = int(m.value)
-                    for _ in range(total):
+                    total = min(int(m.value), 256)
+                    for _ in range(max(0, total)):
                         pick = random.choice(list(DEVOTION_TYPES.keys()))
                         player.devotion[pick] = player.devotion.get(pick, 0) + 1
                     return "" if self.is_headless else f"{t}队 获得{total}次随机奉献"
@@ -718,7 +718,7 @@ class StatsReplayerMixin:
         stats = tuple(m.stats) or ("atk", "def", "sp_atk", "sp_def", "speed")
         sign = 1 if m.direction == "positive" else -1
         tally: dict[str, int] = {}
-        for _ in range(int(m.layers)):
+        for _ in range(min(int(m.layers), 256)):
             stat = random.choice(stats)
             tally[stat] = tally.get(stat, 0) + sign
         for stat, steps in tally.items():
@@ -1068,10 +1068,13 @@ class StatsReplayerMixin:
             n = sprite.double_negative()
             return "" if self.is_headless else f"{sprite.name} 减益 ×2 ({n})"
         elif m.what == "abnormal":
-            stacks = sprite.get_stacks(m.name or "")
+            name = m.name or ""
+            stacks = sprite.get_stacks(name)
             if stacks > 0:
-                sprite.update_stacks(m.name or "", stacks * 2)
-                return "" if self.is_headless else f"{sprite.name} {m.name} ×2"
+                ae = sprite._find_abnormal(name) if hasattr(sprite, "_find_abnormal") else None
+                cap = ae.max_stacks if (ae is not None and ae.max_stacks > 0) else 999
+                sprite.update_stacks(name, min(stacks * 2, cap))
+                return "" if self.is_headless else f"{sprite.name} {name} ×2"
         elif m.what == "mark":
             return self._double_marks(m)
         return ""
@@ -1086,7 +1089,7 @@ class StatsReplayerMixin:
             stacks = getattr(me, "stacks", 0)
             if stacks <= 0:
                 continue
-            me.stacks = stacks * 2
+            me.stacks = min(stacks * 2, 999)
             if not self.is_headless:
                 doubled.append(f"{me.name} {stacks}→{me.stacks}")
         if self.is_headless or not doubled:

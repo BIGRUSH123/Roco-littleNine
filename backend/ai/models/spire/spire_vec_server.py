@@ -19,10 +19,9 @@ import threading
 import time
 from contextlib import suppress
 from multiprocessing import shared_memory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import torch
 
 from backend.ai.models.spire.spire_encoder import (
     BENCH_CONSEQ_DIM,
@@ -32,9 +31,13 @@ from backend.ai.models.spire.spire_encoder import (
     SPRITE_BASE_STATES_DIM,
     SPRITE_STATS_DIM,
 )
-from backend.ai.models.spire.spire_model import SpireBattleNet
-from backend.ai.search.mcts import NUM_ACTIONS
+from backend.ai.search.mcts_actions import NUM_ACTIONS
 from backend.common.constants import ITEM_VARIANT_SLOTS
+
+if TYPE_CHECKING:
+    import torch
+
+    from backend.ai.models.spire.spire_model import SpireBattleNet
 
 # ═══════════════════════════════════════════════════════════════════
 # 2-Slab 共享内存布局（int32 slab: 119 元素 + float32 slab: 882 元素）
@@ -183,6 +186,8 @@ class _CUDAGraphBucket:
     __slots__ = ("bucket_size", "graph", "static_int", "static_flt", "static_out")
 
     def __init__(self, model: SpireBattleNet, bucket_size: int, device: str):
+        import torch
+
         self.bucket_size = bucket_size
         self.static_int = torch.zeros((bucket_size, INT_SLAB_DIM), dtype=torch.int32, device=device)
         self.static_flt = torch.zeros((bucket_size, FLT_SLAB_DIM), dtype=torch.float32, device=device)
@@ -220,6 +225,8 @@ class SpireGPUInferenceServer:
         use_bf16: bool = False,
         use_cuda_graph: bool = True,
     ):
+        import torch
+
         self.num_workers = int(num_workers)
         self.envs_per_worker = int(envs_per_worker)
         self.device = device
@@ -271,6 +278,8 @@ class SpireGPUInferenceServer:
         }
 
     def register_model(self, model_id: str, model: SpireBattleNet) -> None:
+        import torch
+
         with self._models_lock:
             existing = self._models.get(model_id)
             if existing is not None:
@@ -287,6 +296,8 @@ class SpireGPUInferenceServer:
                 self._graphs.pop(model_id, None)
 
     def register_checkpoint(self, model_id: str, path: str) -> None:
+        from backend.ai.models.spire.spire_model import SpireBattleNet
+
         model = SpireBattleNet.load(path, device=self.device)
         with self._models_lock:
             for p in model.parameters():
@@ -295,9 +306,14 @@ class SpireGPUInferenceServer:
             self._graphs.pop(model_id, None)
 
     def unregister_model(self, model_id: str) -> None:
+        import torch
+
         with self._models_lock:
-            self._models.pop(model_id, None)
-            self._graphs.pop(model_id, None)
+            removed_model = self._models.pop(model_id, None)
+            removed_graphs = self._graphs.pop(model_id, None)
+            if self._is_cuda and (removed_model is not None or removed_graphs):
+                del removed_model, removed_graphs
+                torch.cuda.empty_cache()
 
     def _select_graph_bucket(self, n: int) -> int | None:
         if not self._use_cuda_graph:
@@ -308,6 +324,8 @@ class SpireGPUInferenceServer:
         return None
 
     def _forward_model(self, model_id: str, model: SpireBattleNet, n: int) -> tuple[np.ndarray, np.ndarray]:
+        import torch
+
         bucket = self._select_graph_bucket(n)
         if bucket is not None:
             model_graphs = self._graphs.setdefault(model_id, {})

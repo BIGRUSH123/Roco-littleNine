@@ -125,6 +125,7 @@ def ppo_update(
     win_aux_coef: float = 0.25,
     target_kl: float = 0.05,
     max_grad_norm: float = 0.5,
+    use_bf16: bool = False,
 ) -> dict[str, float]:
     if not records:
         raise ValueError("Empty rollout records")
@@ -140,6 +141,7 @@ def ppo_update(
     advantages = (advantages - advantages.mean()) / advantages.std(unbiased=False).clamp_min(1e-6)
 
     model.eval()
+    amp_on = bool(use_bf16 and device.startswith("cuda") and torch.cuda.is_bf16_supported())
     metrics_list: list[dict[str, float]] = []
     stopped = False
     n = len(records)
@@ -151,11 +153,12 @@ def ppo_update(
                 continue
             x = {k: v[ids].to(device, non_blocking=True) for k, v in states.items()}
             m = masks[ids].to(device, non_blocking=True)
-            value, logits, win_logit = model.forward_full(x)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=amp_on):
+                value, logits, win_logit = model.forward_full(x)
             loss, metric = spire_ppo_loss(
-                logits,
-                value,
-                win_logit,
+                logits.float(),
+                value.float(),
+                win_logit.float(),
                 m,
                 actions[ids].to(device, non_blocking=True),
                 old_logp[ids].to(device, non_blocking=True),

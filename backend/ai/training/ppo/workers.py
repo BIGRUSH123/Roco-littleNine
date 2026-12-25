@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
+import gc
 import multiprocessing as mp
+import os
 import random
 import threading
 import time
+import traceback
 from contextlib import suppress
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import torch
 
 from backend.ai.heuristic.agent_v2 import SpriteStrategy, TeamStrategy
-from backend.ai.models.spire.spire_model import SpireBattleNet
 from backend.ai.models.spire.spire_vec_server import (
     CooperativeVecBatcher,
     SpireGPUInferenceServer,
     SpireSharedBuffer,
     VecRemoteEvaluator,
 )
-from backend.ai.search.evaluator import TorchEvaluator
 from backend.ai.training.ppo.agents import (
     FrozenRuleAgent,
     FrozenRuleAgentV3,
@@ -35,10 +35,24 @@ from backend.ai.training.ppo.agents import (
 )
 from backend.sim.factory import SimFactory
 
+if TYPE_CHECKING:
+    from backend.ai.models.spire.spire_model import SpireBattleNet
+    from backend.ai.search.evaluator import TorchEvaluator
+
 _WORKER: dict = {}
+
+_BLAS_THREAD_ENV_KEYS = (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
 
 
 def _worker_init():
+    import torch
+
     torch.set_num_threads(1)
     _WORKER["factory"] = SimFactory()
     _WORKER["models"] = {}
@@ -48,6 +62,9 @@ def _get_evaluator(path: str) -> TorchEvaluator:
     cache = _WORKER["models"]
     ev = cache.get(path)
     if ev is None:
+        from backend.ai.models.spire.spire_model import SpireBattleNet
+        from backend.ai.search.evaluator import TorchEvaluator
+
         if len(cache) >= 8:
             cache.clear()
         model = SpireBattleNet.load(path, device="cpu")
@@ -207,8 +224,12 @@ def _run_one_game(task: dict) -> tuple[dict, list[dict], RestartSpec | None]:
 
 
 def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
-    """常驻 VecEnv worker 进程：附着 SharedMemory，按批并发推进 E 局对局。"""
-    torch.set_num_threads(1)
+    """常驻 VecEnv worker 进程：附着 SharedMemory，按批并发推进 E 局对局。
+
+    注意：本 worker 仅执行纯 Python/NumPy 引擎仿真与编码，推理全部经 SharedMemory
+    交给主进程 GPU 服务器；严禁在此处 import torch，避免 Windows spawn 子进程额外占用
+    ~750 MB/worker 的私有虚拟提交内存。
+    """
     factory = SimFactory()
     worker_id = int(connect_info["worker_id"])
     envs_per_worker = int(connect_info["envs_per_worker"])
@@ -220,6 +241,7 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
     )
     req_q = connect_info["request_queue"]
     reply_conn = connect_info["reply_conn"]
+    chunk_count = 0
 
     try:
         while True:
@@ -234,6 +256,7 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
             batcher = CooperativeVecBatcher(worker_id, shm_buf, req_q, reply_conn, active_count=n_slots)
             outputs: list[Any] = [None] * len(chunk)
             cursor = [0]
+            err_tb: list[str] = []
 
             def _slot_runner(
                 slot: int,
@@ -241,6 +264,7 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
                 _batcher=batcher,
                 _outputs=outputs,
                 _cursor=cursor,
+                _err_tb=err_tb,
             ) -> None:
                 _batcher.acquire_exec()
                 exc: BaseException | None = None
@@ -257,6 +281,8 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
                         )
                 except BaseException as err:
                     exc = err
+                    if not _err_tb:
+                        _err_tb.append(traceback.format_exc())
                 finally:
                     _batcher.release_exec()
                     _batcher.mark_thread_done(exc)
@@ -270,10 +296,15 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
             for t in threads:
                 t.join()
 
-            if batcher.error is not None:
-                res_q.put((False, repr(batcher.error)))
+            err = batcher.error
+            if err is not None:
+                res_q.put((False, err_tb[0] if err_tb else repr(err)))
                 break
             res_q.put((True, outputs))
+            del outputs, chunk, batcher, threads
+            chunk_count += 1
+            if chunk_count % 16 == 0:
+                gc.collect()
     finally:
         with suppress(Exception):
             reply_conn.close()
@@ -309,19 +340,31 @@ class SpireVecWorkerPool:
         self._procs: list = []
 
     def __enter__(self) -> SpireVecWorkerPool:
-        self.server.start()
-        for wid in range(self.num_workers):
-            cmd_q = self._ctx.Queue()
-            res_q = self._ctx.Queue()
-            proc = self._ctx.Process(
-                target=_vec_worker_loop,
-                args=(self.server.worker_connect_info(wid), cmd_q, res_q),
-                daemon=True,
-            )
-            proc.start()
-            self._cmd_qs.append(cmd_q)
-            self._res_qs.append(res_q)
-            self._procs.append(proc)
+        # 限制子进程 BLAS 线程池为 1，防止 OpenBLAS 在每个 Windows spawn worker 内预留 ~620 MB 私有提交内存
+        saved_env: dict[str, str | None] = {}
+        for k in _BLAS_THREAD_ENV_KEYS:
+            saved_env[k] = os.environ.get(k)
+            os.environ[k] = "1"
+        try:
+            self.server.start()
+            for wid in range(self.num_workers):
+                cmd_q = self._ctx.Queue()
+                res_q = self._ctx.Queue()
+                proc = self._ctx.Process(
+                    target=_vec_worker_loop,
+                    args=(self.server.worker_connect_info(wid), cmd_q, res_q),
+                    daemon=True,
+                )
+                proc.start()
+                self._cmd_qs.append(cmd_q)
+                self._res_qs.append(res_q)
+                self._procs.append(proc)
+        finally:
+            for k, prev in saved_env.items():
+                if prev is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = prev
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:

@@ -94,7 +94,11 @@ _SINGLE_OWNER_TRIGGERS = frozenset({
 def _make_ctx(*args, **kwargs):
     """智能选择 build_ctx 实现（Cython 或 Python）"""
     if _build_ctx_cy is not None:
-        ctx = _build_ctx_cy(*args, **kwargs)
+        try:
+            ctx = _build_ctx_cy(*args, **kwargs)
+        except OverflowError:
+            # 极长对局中翻倍效果可能使数值超过 32 位 C int，无缝回退任意精度 Python 参考实现
+            return build_ctx(*args, **kwargs)
         return fill_extended_registers(
             ctx,
             kwargs.get("self_sprite", args[0] if args else None),

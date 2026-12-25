@@ -604,3 +604,81 @@ def test_random_lead_rotation_and_rule_v3_opponent():
     assert len(recs) >= 1
     if rst is not None:
         assert rst.lead_a == 2 and rst.lead_b == 1
+
+
+def test_vec_worker_import_is_torch_free_and_vm_sort_cache_is_bounded():
+    """防止回归：VecEnv worker 进程不得导入 torch（省 ~750MB/worker 提交内存），且 VM 排序缓存有上限。"""
+    import subprocess
+    import sys
+
+    out = subprocess.check_output(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, backend.ai.training.ppo.workers; "
+                "from backend.sim.factory import SimFactory; "
+                "f = SimFactory(); "
+                "p1 = f.build_player('A', [{'name': '火花', 'skills': ['抓挠']}]); "
+                "p2 = f.build_player('B', [{'name': '喵喵', 'skills': ['抓挠']}]); "
+                "b = f.build_battle(p1, p2); "
+                "b._first_legal_action('A'); "
+                "print('torch' in sys.modules)"
+            ),
+        ],
+        text=True,
+        timeout=30,
+    ).strip()
+    assert out == "False", "VecEnv worker 及 battle._first_legal_action 不应导入 torch"
+
+    from backend.vm import executor as vm_exec
+
+    vm_exec._SORTED_EFFECTS_CACHE.clear()
+    for i in range(vm_exec._SORTED_EFFECTS_CACHE_MAX + 50):
+        vm_exec._sort_effects_cached((i,))
+    assert len(vm_exec._SORTED_EFFECTS_CACHE) < vm_exec._SORTED_EFFECTS_CACHE_MAX
+    vm_exec._SORTED_EFFECTS_CACHE.clear()
+
+
+def test_spire_policy_agent_handles_charging_locked_forced_skip():
+    """蓄力中若已蓄技能不可用且无合法换宠（如最后一只精灵），应走 forced_skip 而非崩溃。"""
+    factory = SimFactory()
+    p1 = factory.build_player("A", [{"name": "火花", "skills": ["抓挠"]}])
+    p2 = factory.build_player("B", [{"name": "喵喵", "skills": ["抓挠"]}])
+    battle = factory.build_battle(p1, p2)
+    battle.player_a.active._charging = True
+    battle.player_a.active.skills[0].sealed = True
+
+    model = SpireBattleNet(d_model=64, num_layers=1, nhead=4).eval()
+    agent = SpirePolicyAgent("A", battle.player_a, TorchEvaluator(model, "cpu"), stochastic=False, record=True)
+    act = agent.choose_action(battle)
+    assert act.kind == "gather"
+    assert agent.forced_skips == 1
+    assert len(agent.records) == 0
+
+
+def test_make_ctx_falls_back_to_python_on_cython_int32_overflow():
+    """极长对局中翻倍机制使属性/印记突破 32 位 C int 时，_make_ctx 应自动回退 Python 而非崩溃。"""
+    from backend.engine.battle import _make_ctx
+    from backend.vm.effect import StatBuffEffect
+
+    factory = SimFactory()
+    p1 = factory.build_player("A", [{"name": "火花", "skills": ["抓挠"]}])
+    p2 = factory.build_player("B", [{"name": "喵喵", "skills": ["抓挠"]}])
+    battle = factory.build_battle(p1, p2)
+    huge = 1 << 35
+    battle.player_a.active.add_effect(
+        StatBuffEffect(name="极巨强化", source="测试", stat_key="atk", steps=huge, ttl=-1)
+    )
+    battle.globals.apply_mark("A", "星陨印记", "negative", huge, coexist=True)
+    ctx = _make_ctx(
+        battle.player_a.active,
+        battle.player_b.active,
+        None,
+        None,
+        battle.globals,
+        team="A",
+        turn=40,
+    )
+    assert ctx.stat_stages_self["atk"] >= huge
+    assert ctx.mark_stacks_own["星陨印记"] >= huge

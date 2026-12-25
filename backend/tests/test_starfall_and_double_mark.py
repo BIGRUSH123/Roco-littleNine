@@ -174,3 +174,47 @@ def test_double_mark_is_noop_without_marks():
                         battle._vm_engine.registry, team="A", battle=battle)
 
     assert r.replay([Double(target="team_opp", what="mark", name="星陨印记")]) == []
+
+
+def test_double_and_combo_and_surge_are_bounded_against_memory_blowup():
+    """防止长局翻倍/连击/暗涌出现指数级层数、数十亿 Damage 展开或百万 StatBuffEffect 分配。"""
+    from backend.engine.modifiers import _MAX_COMBO_HITS, expand_combo_hits
+    from backend.vm.effect import StatBuffEffect
+    from backend.vm.journal import Damage, Double
+
+    battle = _battle(skills_a=("二律背反", "多维击打"))
+    _add_starfall(battle, "B", 3)
+    r = JournalReplayer(battle.player_a.active, battle.player_b.active, battle.globals,
+                        battle._vm_engine.registry, team="A", battle=battle)
+
+    # 连续翻倍 35 次：印记受 999 封顶，不突破 C int32
+    for _ in range(35):
+        r.replay([Double(target="team_opp", what="mark", name="星陨印记")])
+    assert _starfall_stacks(battle, "B") == 999
+
+    # 冻结翻倍受 max_stacks=20 约束
+    battle.player_b.active.update_stacks("冻结", 15)
+    r.replay([Double(target="sprite_opp", what="abnormal", name="冻结")])
+    assert battle.player_b.active.get_stacks("冻结") == 20
+
+    # 正/负能力等级翻倍受 [-999, 999] 封顶
+    battle.player_a.active.add_effect(
+        StatBuffEffect(name="攻↑", source="测试", stat_key="atk", steps=100, ttl=-1)
+    )
+    for _ in range(20):
+        battle.player_a.active.double_positive()
+    assert battle.player_a.active.get_effects_snapshot()["stages"]["atk"] == 999
+
+    # 极大连击段数在 expand_combo_hits 和 replay 均受 _MAX_COMBO_HITS 封顶、不爆内存
+    huge_dmg = Damage(target="sprite_opp", amount=1, element="幻", type="魔攻", hits=10**9)
+    assert len(expand_combo_hits([huge_dmg])) == _MAX_COMBO_HITS
+    events = r.replay([huge_dmg])
+    assert len(events) == _MAX_COMBO_HITS
+
+    # 暗涌离场减益按五维聚合，不逐层创建 O(total) 个对象
+    battle.globals.apply_mark("A", "暗涌印记", "negative", 100, coexist=True)
+    battle.player_a.active.clear_all_effects()
+    battle._apply_surge_leave_debuffs("A", battle.player_a.active, [], mcts_sim=True)
+    surge_effects = [e for e in battle.player_a.active.active_effects if e.source == "暗涌印记"]
+    assert len(surge_effects) == 5
+    assert sum(e.steps for e in surge_effects) == -500

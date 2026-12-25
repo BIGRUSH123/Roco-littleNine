@@ -397,11 +397,14 @@ def adjust_damage(dmg: Damage, mods: dict) -> Damage:
     )
 
 
+_MAX_COMBO_HITS = 256
+
+
 def expand_combo_hits(journal: Journal) -> Journal:
     """把 `Damage.hits` 展开成 N 个独立 Damage（连击 = N 次独立命中）。
 
     - `hits <= 1`（含缺省 0）→ 原样返回，不分配新列表（热路径）；
-    - `hits >= 2` → 该条替换成 `hits` 条 `hits=1` 的等价结算，**保持位置**，
+    - `hits >= 2` → 该条替换成 `min(hits, _MAX_COMBO_HITS)` 条 `hits=1` 的等价结算，**保持位置**，
       因此每段各自扣血、各自触发「被击中」类钩子、各自结算吸血/致命拦截。
 
     展开点选在 `JournalReplayer.replay()`（所有 journal 的唯一出口：
@@ -412,6 +415,7 @@ def expand_combo_hits(journal: Journal) -> Journal:
     out: Journal = []
     for m in journal:
         if type(m) is Damage and m.hits > 1:
+            n_hits = min(int(m.hits), _MAX_COMBO_HITS)
             out.extend(
                 Damage(
                     target=m.target,
@@ -420,7 +424,7 @@ def expand_combo_hits(journal: Journal) -> Journal:
                     type=m.type,
                     hits=1,
                 )
-                for _ in range(m.hits)
+                for _ in range(n_hits)
             )
         else:
             out.append(m)

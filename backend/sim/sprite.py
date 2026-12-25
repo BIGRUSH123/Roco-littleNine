@@ -415,7 +415,7 @@ class Sprite:
         n = 0
         for e in self.active_effects:
             if isinstance(e, StatBuffEffect) and e.steps > 0:
-                e.steps *= 2
+                e.steps = min(e.steps * 2, 999)
                 n += 1
         if n:
             self._invalidate_effects_cache()
@@ -427,7 +427,7 @@ class Sprite:
         n = 0
         for e in self.active_effects:
             if isinstance(e, StatBuffEffect) and e.steps < 0:
-                e.steps *= 2
+                e.steps = max(e.steps * 2, -999)
                 n += 1
         if n:
             self._invalidate_effects_cache()

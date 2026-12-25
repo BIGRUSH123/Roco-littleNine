@@ -163,11 +163,15 @@ class BattleMechanicsMixin:
             return
         from backend.vm.effect import StatBuffEffect
         rotation = ('atk', 'def', 'sp_atk', 'sp_def', 'speed')
-        for i in range(total):
-            stat = rotation[(self.turn + i) % 5]
+        base_layers, rem = divmod(int(total), 5)
+        for offset in range(5):
+            layers = base_layers + (1 if offset < rem else 0)
+            if layers <= 0:
+                continue
+            stat = rotation[(self.turn + offset) % 5]
             new.add_effect(StatBuffEffect(
                 name=f'暗涌·{stat}↓', source='暗涌印记',
-                stat_key=stat, steps=-1, scope='battlefield',
+                stat_key=stat, steps=-layers, scope='battlefield',
             ))
         if not mcts_sim:
             events.append(f'{new.name} 暗涌-{total}层随机减益')

@@ -167,3 +167,20 @@ def test_direct_burst_grant_writes_ir_and_replaces_same_source():
     assert getattr(same[0], "attr", "") == "energy_cost"          # 换成新写入的那条
     # delta 进了编译器就成了值表达式节点（Literal）而不是裸数字 —— 这本身就是"已编译"的证据
     assert getattr(getattr(same[0], "delta", None), "value", None) == -2
+
+
+def test_tailei_repeated_burst_does_not_exponentially_explode():
+    """踏雷以迸发触发后，from:'triggered' 不得将踏雷自身的 burst_grant 自反馈回写导致 2^N 爆炸。"""
+    battle = make_battle(["踏雷", "猛烈撞击"])
+    battle.player_b.active.max_hp = 999999
+    battle.player_b.active.current_hp = 999999
+    atk = battle.player_a.active.skills[1]
+
+    for _ in range(15):
+        battle.player_a.active.energy = 100
+        battle.player_a.active.first_action = True
+        use(battle, "A", 0, is_first=True, countered_skill=battle.player_b.active.skills[0])
+        battle.player_a.active.first_action = True
+        use(battle, "A", 1, is_first=True)
+
+    assert len(atk._burst_effects) <= 64

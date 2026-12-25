@@ -68,7 +68,7 @@ if TYPE_CHECKING:
 
     from .observer import ObserverRegistry
 
-from .modifiers import expand_combo_hits
+from .modifiers import _MAX_COMBO_HITS
 from .replayer_combat import CombatReplayerMixin
 from .replayer_field import FieldReplayerMixin, apply_burst_grant_to_sprite
 from .replayer_stats import (
@@ -160,20 +160,42 @@ class JournalReplayer(StatsReplayerMixin, CombatReplayerMixin, FieldReplayerMixi
 
     def replay(self, journal: Journal) -> list[str]:
         """Replay all mutations. Returns event strings for logging."""
-        if any(type(m) is Damage and m.hits > 1 for m in journal):
-            journal = expand_combo_hits(journal)
         self._cleared_position_stats.clear()
         self._energy_deltas.clear()
         self._attached_abnormal_done.clear()
         if self.is_headless:
             dispatch = self._DISPATCH
             for mutation in journal:
+                if type(mutation) is Damage and mutation.hits > 1:
+                    seg = Damage(
+                        target=mutation.target,
+                        amount=mutation.amount,
+                        element=mutation.element,
+                        type=mutation.type,
+                        hits=1,
+                    )
+                    for _ in range(min(int(mutation.hits), _MAX_COMBO_HITS)):
+                        self._apply_damage(seg)
+                    continue
                 handler = dispatch.get(type(mutation))
                 if handler is not None:
                     handler(self, mutation)
             return []
         events: list[str] = []
         for mutation in journal:
+            if type(mutation) is Damage and mutation.hits > 1:
+                seg = Damage(
+                    target=mutation.target,
+                    amount=mutation.amount,
+                    element=mutation.element,
+                    type=mutation.type,
+                    hits=1,
+                )
+                for _ in range(min(int(mutation.hits), _MAX_COMBO_HITS)):
+                    ev = self._apply_damage(seg)
+                    if ev:
+                        events.append(ev)
+                continue
             ev = self._apply(mutation)
             if ev:
                 events.append(ev)

@@ -29,6 +29,19 @@ from backend.vm.journal import (
 
 from .replayer_stats import _OPP_TARGET_ALIASES
 
+_MAX_BURST_EFFECTS_PER_SKILL = 64
+
+
+def _contains_burst_grant(op) -> bool:
+    """递归检查 IR 节点是否含 BurstGrantOp，避免 `from:"triggered"` 自反馈指数膨胀。"""
+    from backend.vm.ir_skill import BurstGrantOp, WhenBlock
+
+    if isinstance(op, BurstGrantOp):
+        return True
+    if isinstance(op, WhenBlock):
+        return any(_contains_burst_grant(sub) for sub in (*op.then, *op.else_))
+    return False
+
 
 def apply_burst_grant_to_sprite(
     sprite,
@@ -63,8 +76,12 @@ def apply_burst_grant_to_sprite(
         else:
             entries = pool
         grant_effects: list = []
-        for _skill_name, effs in entries:
-            grant_effects.extend(effs)
+        for skill_name, effs in entries:
+            if m.source and skill_name == m.source:
+                continue
+            for eff in effs:
+                if not _contains_burst_grant(eff):
+                    grant_effects.append(eff)
     else:
         grant_effects = list(m.effects)
 
@@ -90,6 +107,8 @@ def apply_burst_grant_to_sprite(
                 if getattr(e, "source", None) != m.source
             ]
         bs._burst_effects.extend(grant_effects)
+        if len(bs._burst_effects) > _MAX_BURST_EFFECTS_PER_SKILL:
+            bs._burst_effects = bs._burst_effects[-_MAX_BURST_EFFECTS_PER_SKILL:]
         bs._modifiers["burst"] = float(len(bs._burst_effects) > 0)
         applied += 1
 
