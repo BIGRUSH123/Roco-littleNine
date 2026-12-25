@@ -195,29 +195,77 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         lines.append("### Side-A vs Side-B Bias (First-Mover / Symmetry Check)")
         lines.append("")
         lines.append(
-            f"- **Global Engine Bias (Side-A − Side-B)**: {_fmt_delta(global_sb['side_bias'])} "
+            "> 换边配对中 Side-A 固定执 `team_a`、Side-B 固定执 `team_b`：仅 `meta_mirror`（`team_a == team_b`）衡量**纯引擎先手偏差**；其余非镜像套件为 **Side+Roster 混合差**（含抽样阵容强弱不对称）。"
+        )
+        lines.append("")
+        pure_sb = global_sb.get("pure_engine_bias") or {}
+        if pure_sb.get("complete_pairs", 0) > 0:
+            lines.append(
+                f"- **Pure Engine First-Mover Bias (`meta_mirror`)**: {_fmt_delta(pure_sb['side_bias'])} "
+                f"{_fmt_ci(pure_sb['side_bias_ci95'])} "
+                f"(Side-A `{_fmt_pct(pure_sb['side_a_score'])}` vs Side-B `{_fmt_pct(pure_sb['side_b_score'])}`, "
+                f"{pure_sb['complete_pairs']} pairs)"
+            )
+        else:
+            lines.append(
+                "- **Pure Engine First-Mover Bias (`meta_mirror`)**: N/A（本次未包含镜像套件）"
+            )
+        mixed_sb = global_sb.get("side_plus_roster_bias") or {}
+        if mixed_sb.get("complete_pairs", 0) > 0:
+            lines.append(
+                f"- **Side+Roster Mixed Diff (Non-Mirror Suites)**: {_fmt_delta(mixed_sb['side_bias'])} "
+                f"{_fmt_ci(mixed_sb['side_bias_ci95'])} "
+                f"(Side-A `{_fmt_pct(mixed_sb['side_a_score'])}` vs Side-B `{_fmt_pct(mixed_sb['side_b_score'])}`, "
+                f"{mixed_sb['complete_pairs']} pairs)"
+            )
+        lines.append(
+            f"- **All-Suite Pooled (Side+Roster Mixed)**: {_fmt_delta(global_sb['side_bias'])} "
             f"{_fmt_ci(global_sb['side_bias_ci95'])} "
             f"(Side-A `{_fmt_pct(global_sb['side_a_score'])}` vs Side-B `{_fmt_pct(global_sb['side_b_score'])}`, "
             f"{global_sb['complete_pairs']} pairs)"
         )
         sb_suites = global_sb.get("by_suite", {})
         if sb_suites:
-            suite_bits = [
+            mirror_bits = [
                 f"`{sname}`: {_fmt_delta(info['side_bias'])} ({info['complete_pairs']}p)"
                 for sname, info in sb_suites.items()
-                if info.get("side_bias") is not None
+                if info.get("side_bias") is not None and info.get("is_mirror")
             ]
-            if suite_bits:
-                lines.append("- **By Suite**: " + " | ".join(suite_bits))
+            mixed_bits = [
+                f"`{sname}`: {_fmt_delta(info['side_bias'])} ({info['complete_pairs']}p)"
+                for sname, info in sb_suites.items()
+                if info.get("side_bias") is not None and not info.get("is_mirror")
+            ]
+            if mirror_bits:
+                lines.append("- **By Suite — Pure Engine (`meta_mirror`)**: " + " | ".join(mirror_bits))
+            if mixed_bits:
+                lines.append("- **By Suite — Side+Roster Mixed**: " + " | ".join(mixed_bits))
         lines.append("")
-        lines.append("| Participant | Side-A WR | Side-B WR | Side-A − Side-B | 95% CI | Pairs |")
-        lines.append("| --- | --- | --- | --- | --- | --- |")
+        lines.append(
+            "| Participant | Pure Engine (`meta_mirror`) | Mirror 95% CI | Side+Roster (Non-Mirror) | All-Suite A / B (Diff) |"
+        )
+        lines.append("| --- | --- | --- | --- | --- |")
         for nm in ranking:
             sb = cands[nm].get("side_bias") or {}
+            c_pure = sb.get("pure_engine_bias") or {}
+            c_mixed = sb.get("side_plus_roster_bias") or {}
+            pure_txt = (
+                f"{_fmt_delta(c_pure.get('side_bias'))} ({c_pure.get('complete_pairs', 0)}p)"
+                if c_pure.get("complete_pairs", 0) > 0
+                else "—"
+            )
+            pure_ci = _fmt_ci(c_pure.get("side_bias_ci95")) if c_pure.get("complete_pairs", 0) > 0 else "—"
+            mixed_txt = (
+                f"{_fmt_delta(c_mixed.get('side_bias'))} ({c_mixed.get('complete_pairs', 0)}p)"
+                if c_mixed.get("complete_pairs", 0) > 0
+                else "—"
+            )
+            all_txt = (
+                f"{_fmt_pct(sb.get('side_a_score'))} / {_fmt_pct(sb.get('side_b_score'))} "
+                f"({_fmt_delta(sb.get('side_bias'))})"
+            )
             lines.append(
-                f"| `{nm}` | {_fmt_pct(sb.get('side_a_score'))} | {_fmt_pct(sb.get('side_b_score'))} | "
-                f"{_fmt_delta(sb.get('side_bias'))} | {_fmt_ci(sb.get('side_bias_ci95'))} | "
-                f"{sb.get('complete_pairs', 0)} |"
+                f"| `{nm}` | {pure_txt} | {pure_ci} | {mixed_txt} | {all_txt} |"
             )
         lines.append("")
 

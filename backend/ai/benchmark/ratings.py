@@ -261,10 +261,28 @@ def summarize_aggregate_bootstrap_ci(
     }
 
 
+def is_mirror_suite(suite_name: str) -> bool:
+    """判断套件是否为双方同阵容的纯镜像套件（仅此类套件无 team_a/team_b 阵容强弱混杂）。"""
+    name = str(suite_name or "").strip().lower()
+    return name == "meta_mirror" or name.endswith("_mirror")
+
+
 def summarize_side_bias(row_groups: list[list[dict[str, Any]]]) -> dict[str, Any]:
-    """汇总先后手（Side-A vs Side-B）胜率与配对偏差（正值表示 Side-A 占优）。"""
+    """汇总先后手（Side-A vs Side-B）胜率与配对偏差（正值表示 Side-A 占优）。
+
+    注意：换边配对中 Side-A 固定执 `team_a`、Side-B 固定执 `team_b`。
+    - `pure_engine_bias`：仅聚合镜像套件（`meta_mirror` 等，`team_a == team_b`），反映纯引擎先手偏差；
+    - `side_plus_roster_bias`：聚合所有非镜像套件，反映「先后手 + 抽样阵容强弱」混合差；
+    - 顶层 `side_bias` 保留全套件汇总以兼容旧字段口径。
+    """
     a_scores: list[float] = []
     b_scores: list[float] = []
+    mirror_a: list[float] = []
+    mirror_b: list[float] = []
+    non_mirror_a: list[float] = []
+    non_mirror_b: list[float] = []
+    mirror_suites: set[str] = set()
+    non_mirror_suites: set[str] = set()
     by_suite_raw: dict[str, tuple[list[float], list[float]]] = {}
 
     for rows in row_groups:
@@ -278,6 +296,14 @@ def summarize_side_bias(row_groups: list[list[dict[str, Any]]]) -> dict[str, Any
             s_a, s_b = by_suite_raw.setdefault(sname, ([], []))
             s_a.append(sa)
             s_b.append(sb)
+            if is_mirror_suite(sname):
+                mirror_a.append(sa)
+                mirror_b.append(sb)
+                mirror_suites.add(sname)
+            else:
+                non_mirror_a.append(sa)
+                non_mirror_b.append(sb)
+                non_mirror_suites.add(sname)
 
     def _pack(vals_a: list[float], vals_b: list[float]) -> dict[str, Any]:
         if not vals_a:
@@ -300,9 +326,20 @@ def summarize_side_bias(row_groups: list[list[dict[str, Any]]]) -> dict[str, Any
         }
 
     out = _pack(a_scores, b_scores)
-    out["by_suite"] = {
-        sname: _pack(sa, sb) for sname, (sa, sb) in sorted(by_suite_raw.items())
-    }
+    pure_engine = _pack(mirror_a, mirror_b)
+    pure_engine["suites"] = sorted(mirror_suites)
+    mixed_non_mirror = _pack(non_mirror_a, non_mirror_b)
+    mixed_non_mirror["suites"] = sorted(non_mirror_suites)
+
+    out["pure_engine_bias"] = pure_engine
+    out["side_plus_roster_bias"] = mixed_non_mirror
+    out["by_suite"] = {}
+    for sname, (sa, sb) in sorted(by_suite_raw.items()):
+        entry = _pack(sa, sb)
+        mirror_flag = is_mirror_suite(sname)
+        entry["is_mirror"] = mirror_flag
+        entry["kind"] = "pure_engine" if mirror_flag else "side_plus_roster"
+        out["by_suite"][sname] = entry
     return out
 
 

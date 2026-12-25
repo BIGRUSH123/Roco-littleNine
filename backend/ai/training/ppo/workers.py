@@ -28,8 +28,12 @@ from backend.ai.training.ppo.agents import (
     SpirePolicyAgent,
     _ActionRecorder,
     _build_battle_with_lives,
+    _OppActionTracker,
     _ReplayAgent,
+    battle_hp_alive_snapshot,
     compute_episode_gae,
+    label_opponent_actions,
+    label_short_horizon_targets,
     pick_failure_restart_turn,
     terminal_result,
 )
@@ -73,7 +77,16 @@ def _get_evaluator(path: str) -> TorchEvaluator:
     return ev
 
 
-def _make_opponent(opp_spec: tuple[str, str], side: str, player, policy_seed: int, eval_factory):
+def _make_opponent(
+    opp_spec: tuple[str, str],
+    side: str,
+    player,
+    policy_seed: int,
+    eval_factory,
+    *,
+    fog_of_war: bool = False,
+    seen_opp_sprites: set[int] | None = None,
+):
     kind, ref = opp_spec
     if kind == "rule_fast":
         strat = TeamStrategy(default=SpriteStrategy(plan_depth=0))
@@ -85,7 +98,14 @@ def _make_opponent(opp_spec: tuple[str, str], side: str, player, policy_seed: in
     if kind == "model":
         ev = eval_factory(ref)
         return SpirePolicyAgent(
-            side, player, ev, stochastic=True, record=False, rng=np.random.default_rng(policy_seed)
+            side,
+            player,
+            ev,
+            stochastic=True,
+            record=False,
+            rng=np.random.default_rng(policy_seed),
+            fog_of_war=fog_of_war,
+            seen_opp_sprites=seen_opp_sprites,
         )
     raise ValueError(f"Unknown opponent spec: {opp_spec}")
 
@@ -113,12 +133,25 @@ def _run_one_game_core(
     hp_w: float = task["hp_weight"]
     restart: RestartSpec | None = task.get("restart")
     collect_restart: bool = bool(task.get("collect_restart", False))
+    fog_of_war: bool = bool(task.get("fog_of_war", False))
+    record_full_state: bool = bool(task.get("record_full_state", False))
     lead_a: int = int(restart.lead_a if restart is not None else task.get("lead_a", 0))
     lead_b: int = int(restart.lead_b if restart is not None else task.get("lead_b", 0))
 
     random.seed(battle_seed)
     battle = _build_battle_with_lives(factory, matchup, lead_a=lead_a, lead_b=lead_b)
     used_restart = False
+    seen_a_of_b: set[int] = set()
+    seen_b_of_a: set[int] = set()
+
+    def _record_active_seen(b) -> None:
+        if b.player_b.active is not None:
+            seen_a_of_b.add(id(b.player_b.active))
+        if b.player_a.active is not None:
+            seen_b_of_a.add(id(b.player_a.active))
+
+    if fog_of_war:
+        _record_active_seen(battle)
 
     if restart is not None and restart.restart_turn > 0:
         replay_a = _ReplayAgent("A", battle.player_a, restart.actions_a, restart.repl_a)
@@ -129,6 +162,8 @@ def _run_one_game_core(
                 ok = False
                 break
             battle.execute_turn_headless(replay_a, replay_b)
+            if fog_of_war:
+                _record_active_seen(battle)
             if replay_a.exhausted or replay_b.exhausted:
                 ok = False
                 break
@@ -137,9 +172,15 @@ def _run_one_game_core(
         else:
             random.seed(battle_seed)
             battle = _build_battle_with_lives(factory, matchup, lead_a=lead_a, lead_b=lead_b)
+            seen_a_of_b.clear()
+            seen_b_of_a.clear()
+            if fog_of_war:
+                _record_active_seen(battle)
 
     player = battle.player_a if side == "A" else battle.player_b
     opp_player = battle.player_b if side == "A" else battle.player_a
+    learner_seen = seen_a_of_b if side == "A" else seen_b_of_a
+    opp_seen = seen_b_of_a if side == "A" else seen_a_of_b
 
     learner = SpirePolicyAgent(
         side,
@@ -150,30 +191,58 @@ def _run_one_game_core(
         rng=np.random.default_rng(policy_seed),
         lives_weight=lives_w,
         hp_weight=hp_w,
+        fog_of_war=fog_of_war,
+        record_full_state=(record and record_full_state),
+        seen_opp_sprites=learner_seen if fog_of_war else None,
     )
-    opponent = _make_opponent(opp_spec, opp_side, opp_player, policy_seed ^ 0x5A5A5A, eval_factory)
+    opponent = _make_opponent(
+        opp_spec,
+        opp_side,
+        opp_player,
+        policy_seed ^ 0x5A5A5A,
+        eval_factory,
+        fog_of_war=fog_of_war,
+        seen_opp_sprites=opp_seen if fog_of_war else None,
+    )
+
+    opp_tracker = _OppActionTracker(opponent) if record else None
+    opp_agent = opp_tracker if opp_tracker is not None else opponent
 
     rec_a = rec_b = None
     if collect_restart and not used_restart:
         if side == "A":
             rec_a = _ActionRecorder(learner)
-            rec_b = _ActionRecorder(opponent)
+            rec_b = _ActionRecorder(opp_agent)
         else:
-            rec_a = _ActionRecorder(opponent)
+            rec_a = _ActionRecorder(opp_agent)
             rec_b = _ActionRecorder(learner)
         agent_a, agent_b = rec_a, rec_b
     else:
-        agent_a, agent_b = (learner, opponent) if side == "A" else (opponent, learner)
+        agent_a, agent_b = (learner, opp_agent) if side == "A" else (opp_agent, learner)
 
     started = time.monotonic()
+    turn_snaps: dict[int, tuple[float, float, float, float]] = {}
     while not battle.is_finished and battle.turn < max_turns:
         battle.execute_turn_headless(agent_a, agent_b)
+        if record:
+            turn_snaps[int(battle.turn)] = battle_hp_alive_snapshot(battle, side)
 
     reward, reason = terminal_result(battle, side)
     if reason == "draw_or_cap":
         reason = "turn_cap" if battle.turn >= max_turns else "stalemate"
 
     if record and learner.records:
+        if opp_tracker is not None:
+            label_opponent_actions(
+                learner.records, opp_tracker.turn_actions, fog_of_war=fog_of_war
+            )
+        label_short_horizon_targets(
+            learner.records,
+            turn_snaps,
+            final_turn=int(battle.turn),
+            final_snap=battle_hp_alive_snapshot(battle, side),
+            is_decisive=(reason == "decisive"),
+        )
         compute_episode_gae(
             learner.records,
             reward,

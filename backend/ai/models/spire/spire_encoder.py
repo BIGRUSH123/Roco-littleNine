@@ -48,6 +48,7 @@ from backend.ai.models.az.encoder import (
     _sum_mark_stacks,
 )
 from backend.common.constants import ITEM_VARIANT_SLOTS
+from backend.common.skill_trait_ids import SKILL_ID_TO_NAME
 from backend.common.sprite_db import _display_key, _normalize_form_appearance
 from backend.sim.action import Action
 from backend.sim.agent import gather_is_noop
@@ -70,6 +71,23 @@ OWN_SKILL_FEAT_DIM = 25
 OPP_SKILL_FEAT_DIM = 14
 BENCH_CONSEQ_DIM = 10
 GLOBAL_FEAT_DIM = 31
+
+# 稠密短视距辅助监督契约（纯 Python 常量，供编码/采样/模型共享，不引入 torch 依赖）
+# 8 维：[Δown_hp_1, Δopp_hp_1, Δown_alive_1, Δopp_alive_1, Δown_hp_2, Δopp_hp_2, Δown_alive_2, Δopp_alive_2]
+# 单位为“满血精灵等效数”与“存活精灵数”（6v6 下与 1 只精灵同量纲 O(0.2–1.0)）。
+SHORT_HORIZON_DIM = 8
+# 剩余回合 6 桶上界：[1-2, 3-5, 6-10, 11-18, 19-30, 31+]
+TURNS_LEFT_EDGES: tuple[int, ...] = (2, 5, 10, 18, 30)
+NUM_TURNS_LEFT_BUCKETS = len(TURNS_LEFT_EDGES) + 1
+
+
+def turns_left_to_bucket(rem_turns: int) -> int:
+    """将距离终局的剩余回合数映射为 0..NUM_TURNS_LEFT_BUCKETS-1 桶索引。"""
+    r = int(rem_turns)
+    for idx, edge in enumerate(TURNS_LEFT_EDGES):
+        if r <= edge:
+            return idx
+    return len(TURNS_LEFT_EDGES)
 
 SPIRE_OBS_KEYS: frozenset[str] = frozenset({
     "sprite_ids",
@@ -489,6 +507,241 @@ def state_potential(
 
 
 # ═══════════════════════════════════════════════════════════════════
+# 真实 PVP 信息迷雾：公开物种本系先验威胁 & 已揭示实体判定（零私有信息泄露）
+# ═══════════════════════════════════════════════════════════════════
+
+# 物种展示名/名 → 帕累托最优公开本系攻击轮廓 tuple[(cost, power, cat, element), ...]
+# cat ∈ {"phys", "mag", "dyn"}；仅来自 data/sprites/*.json 原生技能池与 data/skills/*.json 公开数据。
+_SPECIES_STAB_PRIOR_CACHE: dict[str, tuple[tuple[int, int, str, str], ...]] | None = None
+_FOG_SKILL_SLOTS_CAP = 4
+
+
+def _get_species_stab_priors() -> dict[str, tuple[tuple[int, int, str, str], ...]]:
+    """懒加载并缓存公开图鉴的物种本系攻击先验表（首次 fog_of_war 编码时构建一次）。"""
+    global _SPECIES_STAB_PRIOR_CACHE
+    if _SPECIES_STAB_PRIOR_CACHE is not None:
+        return _SPECIES_STAB_PRIOR_CACHE
+
+    skill_info: dict[str, tuple[int, int, str, str]] = {}
+    skills_dir = _DATA_DIR / "skills"
+    if skills_dir.exists():
+        for path in skills_dir.glob("*.json"):
+            if path.name.startswith("_"):
+                continue
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            st = str(raw.get("skill_type", "") or "")
+            if st == "物攻":
+                cat = "phys"
+            elif st == "魔攻":
+                cat = "mag"
+            elif st == "动态攻击":
+                cat = "dyn"
+            else:
+                continue
+            power = int(raw.get("power", 0) or 0)
+            if power <= 0:
+                continue
+            cost = max(0, int(raw.get("energy_cost", 0) or 0))
+            elem = str(raw.get("element", "") or "")
+            if not elem:
+                continue
+            skill_info[path.stem] = (cost, min(power, 140), cat, elem)
+
+    priors: dict[str, tuple[tuple[int, int, str, str], ...]] = {}
+    sprites_dir = _DATA_DIR / "sprites"
+    if sprites_dir.exists():
+        for path in sprites_dir.glob("*.json"):
+            if path.name.startswith("_"):
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            name = str(data.get("name", "") or "").strip()
+            if not name:
+                continue
+            form, appearance = _normalize_form_appearance(data)
+            dname = _display_key(name, form, appearance)
+            raw_attrs = data.get("attributes") or ()
+            if isinstance(raw_attrs, str):
+                attrs = {e.strip() for e in raw_attrs.split(",") if e.strip()}
+            else:
+                attrs = {str(e).strip() for e in raw_attrs if str(e).strip()}
+
+            # 仅用原生 skills 列表中的本系攻击技，避免海量技能石导致过度悲观
+            by_group: dict[tuple[str, str], list[tuple[int, int]]] = {}
+            for sid in data.get("skills") or ():
+                sname = SKILL_ID_TO_NAME.get(sid)
+                if not sname:
+                    continue
+                info = skill_info.get(sname)
+                if info is None:
+                    continue
+                cost, power, cat, elem = info
+                if attrs and elem not in attrs:
+                    continue
+                by_group.setdefault((elem, cat), []).append((cost, power))
+
+            pareto: list[tuple[int, int, str, str]] = []
+            for (elem, cat), pairs in sorted(by_group.items()):
+                pairs.sort(key=lambda x: (x[0], -x[1]))
+                best_p = -1
+                for cost, power in pairs:
+                    if power > best_p:
+                        pareto.append((cost, power, cat, elem))
+                        best_p = power
+            entry = tuple(pareto)
+            if entry:
+                priors[dname] = entry
+                priors.setdefault(name, entry)
+
+    _SPECIES_STAB_PRIOR_CACHE = priors
+    return priors
+
+
+def _sprite_stages_readonly(sprite: Sprite) -> dict[str, int]:
+    if hasattr(sprite, "_cached_stages"):
+        if sprite._effects_dirty:
+            sprite._rebuild_effects_cache()
+        return sprite._cached_stages
+    return sprite.get_effects_snapshot().get("stages", {})
+
+
+def _estimate_public_prior_damage(
+    battle: Battle,
+    attacker: Sprite | None,
+    defender: Sprite | None,
+) -> int:
+    """仅用场上公开信息（物种原生本系技能池 + 可见能量/面板/阶数/属性）估算保守威胁伤害。
+
+    严禁读取 `attacker.skills`，确保零私有配招泄露。
+    """
+    if (
+        attacker is None
+        or defender is None
+        or attacker.is_fainted
+        or defender.is_fainted
+        or attacker.get_stacks("眩晕") > 0
+    ):
+        return 0
+    if (
+        getattr(attacker, "_charging", False)
+        and int(attacker._modifiers.get("charge_any_skill", 0) or 0) <= 0
+    ):
+        return 0
+
+    sp = getattr(attacker, "species", None)
+    priors_map = _get_species_stab_priors()
+    profiles: tuple[tuple[int, int, str, str], ...] = ()
+    if sp is not None:
+        dname = sp.display_name() if hasattr(sp, "display_name") else getattr(sp, "name", "")
+        profiles = priors_map.get(dname) or priors_map.get(getattr(sp, "name", ""), ())
+        if not profiles:
+            elems = tuple(getattr(sp, "elements", ()) or ())
+            if elems:
+                profiles = tuple((2, 75, "dyn", e) for e in elems)
+    if not profiles:
+        profiles = ((2, 65, "dyn", "普通"),)
+
+    atk_en = int(attacker.energy)
+    en_mod = int(attacker._modifiers.get("energy_cost", 0) or 0)
+    atk_init = attacker.initial_stats
+    def_init = defender.initial_stats
+    atk_stages = _sprite_stages_readonly(attacker)
+    def_stages = _sprite_stages_readonly(defender)
+
+    raw_atk = float(max(1, atk_init.get("atk", 1)))
+    raw_spa = float(max(1, atk_init.get("sp_atk", 1)))
+    raw_def = float(max(1, def_init.get("def", 1)))
+    raw_spd = float(max(1, def_init.get("sp_def", 1)))
+    atk_s = float(atk_stages.get("atk", 0))
+    spa_s = float(atk_stages.get("sp_atk", 0))
+    def_s = float(def_stages.get("def", 0))
+    spd_s = float(def_stages.get("sp_def", 0))
+
+    phys_ratio = (raw_atk / raw_def) * max(0.1, 1.0 + (atk_s - def_s) * 0.1)
+    mag_ratio = (raw_spa / raw_spd) * max(0.1, 1.0 + (spa_s - spd_s) * 0.1)
+    dyn_ratio = mag_ratio if (raw_spa * (1.0 + spa_s * 0.1)) > (raw_atk * (1.0 + atk_s * 0.1)) else phys_ratio
+
+    g = battle.globals
+    best = 0
+    for base_cost, power, cat, elem in profiles:
+        eff_cost = base_cost + en_mod
+        if eff_cost < 0:
+            eff_cost = 0
+        if eff_cost > atk_en:
+            continue
+        try:
+            type_mult = float(g._element_mult(elem, defender))
+        except Exception:
+            type_mult = 1.0
+        if type_mult <= 0.0 or not math.isfinite(type_mult):
+            continue
+        ratio = mag_ratio if cat == "mag" else (phys_ratio if cat == "phys" else dyn_ratio)
+        dmg = round((37.0 / 41.0) * ratio * power * 1.25 * type_mult)
+        if dmg > best:
+            best = dmg
+    return int(best)
+
+
+def _is_opp_sprite_revealed(
+    battle: Battle,
+    opp: Player,
+    team_idx: int,
+    sprite: Sprite,
+    seen_opp_sprites: set[int] | None,
+) -> bool:
+    """判断对方精灵是否已在本局中亮过相（当前在场 / 历史见过 / 进过场 / 已力竭 / 用过招）。"""
+    if team_idx == opp.active_index:
+        return True
+    sid = id(sprite)
+    if seen_opp_sprites is not None and sid in seen_opp_sprites:
+        return True
+    if sprite.is_fainted or getattr(sprite, "entry_turn", 0) > 0 or sprite.get_counter("times_entered") > 0:
+        return True
+    vm = getattr(battle, "_vm_engine", None)
+    return bool(vm is not None and sid in getattr(vm, "_skill_history", ()))
+
+
+def _revealed_opp_skill_names(
+    battle: Battle,
+    opp_active: Sprite | None,
+    seen_opp_skills: dict[int, set[str]] | None = None,
+) -> set[str]:
+    """收集对方当前在场精灵已在本局暴露过的技能名（已使用 / 正在蓄力 / 外部跟踪）。"""
+    if opp_active is None:
+        return set()
+    revealed: set[str] = set()
+    sid = id(opp_active)
+    if seen_opp_skills is not None:
+        ext = seen_opp_skills.get(sid)
+        if ext:
+            revealed.update(ext)
+    counters = getattr(opp_active, "counters", None)
+    if counters:
+        for k, v in counters.items():
+            if v and k.startswith("skill_used:"):
+                revealed.add(k[11:])
+    vm = getattr(battle, "_vm_engine", None)
+    hist = getattr(vm, "_skill_history", None) if vm is not None else None
+    if hist:
+        for entry in hist.get(sid, ()):
+            if entry and entry[0]:
+                revealed.add(str(entry[0]))
+    if getattr(opp_active, "_charging", False):
+        try:
+            _, charged_bs = battle._charged_skill(opp_active)
+            if charged_bs is not None and getattr(charged_bs, "name", ""):
+                revealed.add(str(charged_bs.name))
+        except Exception:
+            pass
+    return revealed
+
+
+# ═══════════════════════════════════════════════════════════════════
 # 主编码入口
 # ═══════════════════════════════════════════════════════════════════
 
@@ -497,8 +750,23 @@ def encode_spire_state(
     *,
     perspective: str = "A",
     mask_opp_bench: bool = False,
+    fog_of_war: bool = False,
+    seen_opp_sprites: set[int] | None = None,
+    seen_opp_skills: dict[int, set[str]] | None = None,
 ) -> dict[str, np.ndarray]:
-    """将 Battle 编码为 SpireNet/AlphaDefect 风格的实体 + 预计算后果字典。"""
+    """将 Battle 编码为 SpireNet/AlphaDefect 风格的实体 + 预计算后果字典。
+
+    模式说明：
+      - 默认 (`mask_opp_bench=False, fog_of_war=False`)：完全信息。
+      - `mask_opp_bench=True`（旧兼容模式）：隐藏对方全部 5 个板凳槽位，但场上配招仍可见。
+      - `fog_of_war=True`（真实 PVP 暗后排 + 暗配招）：
+        1. 对方板凳仅显示本局已出场过的精灵（按确定性物种顺序紧凑填入，不泄露未出场精灵及槽位）；
+        2. 对方场上技能仅显示已释放/蓄力过的技能（按确定性顺序紧凑填入，不泄露未亮招及槽位）；
+        3. 未亮满 4 招时，威胁特征（`global_features[18]` / `bench_conseq[:, 5:7]`）用
+           「已揭示技能威胁」与「物种公开本系先验威胁」取 max，消除 0 威胁误导；
+        4. 对方先手仅由已揭示技能推算，不偷看未亮先制技；
+        5. 对方道具在首次使用前隐藏；全队血量差不偷看未出场板凳血量（按满血 1.0 估计）。
+    """
     own: Player = battle.player_a if perspective == "A" else battle.player_b
     opp: Player = battle.player_b if perspective == "A" else battle.player_a
     own_team = "A" if perspective == "A" else "B"
@@ -527,7 +795,18 @@ def encode_spire_state(
         slot += 1
 
     _fill_sprite_base(battle, 6, opp_active, sprite_ids, trait_ids, sprite_elements, sprite_stats, sprite_states)
-    if not mask_opp_bench:
+    opp_revealed_indices: set[int] = set()
+    if fog_of_war:
+        revealed_bench: list[tuple[int, int, Sprite]] = []
+        for team_idx, sp in enumerate(opp.team or ()):
+            if _is_opp_sprite_revealed(battle, opp, team_idx, sp, seen_opp_sprites):
+                opp_revealed_indices.add(team_idx)
+                if team_idx != opp.active_index:
+                    revealed_bench.append((lookup_species_id(sp), 1 if sp.is_fainted else 0, sp))
+        revealed_bench.sort(key=lambda x: (x[0], x[1]))
+        for slot, (_, _, sp) in enumerate(revealed_bench[:5]):
+            _fill_sprite_base(battle, 7 + slot, sp, sprite_ids, trait_ids, sprite_elements, sprite_stats, sprite_states)
+    elif not mask_opp_bench:
         slot = 0
         for team_idx, sp in enumerate(opp.team or ()):
             if team_idx == opp.active_index:
@@ -549,7 +828,23 @@ def encode_spire_state(
     own_eff_spe = (own_active.effective_stat("speed") - own_spe_pen) if own_active else 0
     opp_eff_spe = (opp_active.effective_stat("speed") - opp_spe_pen) if opp_active else 0
     own_best_prio = best_attack_priority(own_active) if own_active else 0
-    opp_best_prio = best_attack_priority(opp_active) if opp_active else 0
+    revealed_opp_skills: set[str] | None = (
+        _revealed_opp_skill_names(battle, opp_active, seen_opp_skills) if fog_of_war else None
+    )
+    if fog_of_war:
+        opp_best_prio = 0
+        if opp_active is not None and revealed_opp_skills:
+            for sk in opp_active.skills or ():
+                if sk is None or sk.name not in revealed_opp_skills:
+                    continue
+                if not getattr(sk, "is_attack", False) or sk.sealed or sk.cooldown > 0:
+                    continue
+                if opp_active.energy >= max(0, int(getattr(sk, "energy_cost", 0))):
+                    p = attack_priority(opp_active, sk)
+                    if p > opp_best_prio:
+                        opp_best_prio = p
+    else:
+        opp_best_prio = best_attack_priority(opp_active) if opp_active else 0
 
     mark_effects = getattr(g, "mark_effects", None)
     if mark_effects:
@@ -683,9 +978,22 @@ def encode_spire_state(
             opp_charge_any = False
 
         opp_all_skills = opp_active.skills or ()
-        for i, sk in enumerate(opp_all_skills):
-            if sk is None:
-                continue
+        if fog_of_war:
+            rev_set = revealed_opp_skills or set()
+            opp_skill_entries = sorted(
+                (
+                    (i, sk)
+                    for i, sk in enumerate(opp_all_skills)
+                    if sk is not None and sk.name in rev_set
+                ),
+                key=lambda pair: (skill_vocab.get(pair[1].name, 0), pair[1].name),
+            )
+            has_unrevealed_opp_skills = len(rev_set) < _FOG_SKILL_SLOTS_CAP
+        else:
+            opp_skill_entries = [(i, sk) for i, sk in enumerate(opp_all_skills) if sk is not None]
+            has_unrevealed_opp_skills = False
+
+        for out_idx, (i, sk) in enumerate(opp_skill_entries):
             eff_cost, can_pay = _effective_cost_and_payable(battle, opp_team, opp_active, sk, i)
             is_atk = bool(getattr(sk, "is_attack", False))
             opp_will_charge = _would_charge(battle, sk, opp_active) if (is_atk and can_pay) else False
@@ -703,15 +1011,16 @@ def encode_spire_state(
                     if releases or usable:
                         opp_legal_attacks.append((i, sk))
 
-            if i >= 10:
+            slot_i = out_idx if fog_of_war else i
+            if slot_i >= 10:
                 continue
 
             sk_name = sk.name
             sk_elem = sk.element
-            opp_skill_ids[i] = skill_vocab.get(sk_name, 0) if sk_name else 0
-            opp_skill_elements[i, 0] = _ELEMENT_TO_ID.get(sk_elem, 0)
+            opp_skill_ids[slot_i] = skill_vocab.get(sk_name, 0) if sk_name else 0
+            opp_skill_elements[slot_i, 0] = _ELEMENT_TO_ID.get(sk_elem, 0)
 
-            f = opp_skill_features[i]
+            f = opp_skill_features[slot_i]
             v = float(sk.power) / 200.0
             f[0] = v if 0.0 <= v <= 5.0 else (5.0 if v > 5.0 else 0.0)
             v = eff_cost / 10.0
@@ -748,6 +1057,13 @@ def encode_spire_state(
             elif cnt == "状态":
                 f[12] = 0.5
             f[13] = _element_mult_log2(battle, sk_elem, own_active)
+
+        if has_unrevealed_opp_skills and own_alive_active and opp_can_act:
+            prior_dmg = _estimate_public_prior_damage(battle, opp_active, own_active)
+            if prior_dmg > opp_best_dmg:
+                opp_best_dmg = prior_dmg
+    else:
+        has_unrevealed_opp_skills = False
 
     # ── 5. 己方 5 个板凳槽位换宠预计算后果 ──
     bench_conseq = np.zeros((5, BENCH_CONSEQ_DIM), dtype=np.float32)
@@ -791,6 +1107,10 @@ def encode_spire_state(
                 )
                 if total > dmg_from_opp:
                     dmg_from_opp = total
+        if has_unrevealed_opp_skills and opp_alive_active:
+            prior_b = _estimate_public_prior_damage(battle, opp_active, sp)
+            if prior_b > dmg_from_opp:
+                dmg_from_opp = prior_b
 
         if opp_active is not None:
             sp_p = best_attack_priority(sp)
@@ -854,9 +1174,19 @@ def encode_spire_state(
     global_features[10] = 1.0 if (item_own and item_own.is_exhausted) else 0.0
 
     item_opp = opp.item
-    global_features[11] = 1.0 if item_opp is not None else 0.0
-    global_features[12] = float(item_opp.uses) / max(float(item_opp.max_uses), 1.0) if item_opp else 0.0
-    global_features[13] = 1.0 if (item_opp and item_opp.is_exhausted) else 0.0
+    opp_item_visible = (
+        item_opp is not None
+        and (
+            not fog_of_war
+            or item_opp.uses > 0
+            or item_opp.is_exhausted
+        )
+    )
+    global_features[11] = 1.0 if opp_item_visible else 0.0
+    global_features[12] = (
+        float(item_opp.uses) / max(float(item_opp.max_uses), 1.0) if opp_item_visible else 0.0
+    )
+    global_features[13] = 1.0 if (opp_item_visible and item_opp.is_exhausted) else 0.0
 
     dev_own = getattr(own, "devotion", {}) or {}
     max_dev = max((dev_own.get(dn, 0) for dn in DEVOTION_ORDER), default=0)
@@ -889,18 +1219,35 @@ def encode_spire_state(
     opp_hp_sum = 0
     opp_max_sum = 0
     opp_has_bench_alive = False
-    for ti, s in enumerate(opp.team or ()):
+    opp_fog_ratio_sum = 0.0
+    opp_team_list = opp.team or ()
+    for ti, s in enumerate(opp_team_list):
         if not s.is_fainted:
             opp_alive += 1
             if ti != opp.active_index:
                 opp_has_bench_alive = True
-        hp_v = int(s.current_hp)
-        if hp_v > 0:
-            opp_hp_sum += hp_v
-        mhp_v = int(s.max_hp)
-        opp_max_sum += mhp_v if mhp_v > 1 else 1
+        if fog_of_war:
+            if s.is_fainted:
+                pass
+            elif ti in opp_revealed_indices:
+                mhp_v = max(1, int(s.max_hp))
+                opp_fog_ratio_sum += max(0, int(s.current_hp)) / mhp_v
+            else:
+                # 未出场过的健康板凳按满血 1.0 估计，绝不偷看隐藏 max_hp 或残血
+                opp_fog_ratio_sum += 1.0
+        else:
+            hp_v = int(s.current_hp)
+            if hp_v > 0:
+                opp_hp_sum += hp_v
+            mhp_v = int(s.max_hp)
+            opp_max_sum += mhp_v if mhp_v > 1 else 1
     if opp_max_sum < 1:
         opp_max_sum = 1
+    opp_hp_ratio = (
+        opp_fog_ratio_sum / max(1, len(opp_team_list))
+        if fog_of_war
+        else (opp_hp_sum / opp_max_sum)
+    )
 
     opp_likely_sw = (
         opp_has_bench_alive
@@ -922,7 +1269,7 @@ def encode_spire_state(
     global_features[25] = 1.0 if (own_active is None or own_active.is_fainted) else 0.0
     global_features[26] = float(own_alive) / 6.0
     global_features[27] = float(opp_alive) / 6.0
-    global_features[28] = _safe_clip((own_hp_sum / own_max_sum) - (opp_hp_sum / opp_max_sum), -1.0, 1.0)
+    global_features[28] = _safe_clip((own_hp_sum / own_max_sum) - opp_hp_ratio, -1.0, 1.0)
     global_features[29] = _safe_clip((float(own.lives) - float(opp.lives)) / 4.0, -1.5, 1.5)
     global_features[30] = (
         _safe_clip(float(own_active.energy) / max(float(own_active.max_energy), 1.0), 0.0, 2.0)

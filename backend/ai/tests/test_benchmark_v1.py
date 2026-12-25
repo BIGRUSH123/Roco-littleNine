@@ -520,13 +520,29 @@ def test_aggregate_bootstrap_ci_side_bias_and_outcome_diagnostics():
     weighted = summarize_aggregate_bootstrap_ci(cand_opp, weights={"opp1": 0.75, "opp2": 0.25})
     assert weighted["ci95"] is not None
 
-    # 2) 先后手偏差（Side-A 全胜 1.0，Side-B 全负 0.0 → side_bias == +1.0）
-    sb = summarize_side_bias([_mk_rows([(1.0, 0.0), (1.0, 0.0)], suite="meta_mirror")])
-    assert sb["complete_pairs"] == 2
-    assert sb["side_a_score"] == pytest.approx(1.0)
-    assert sb["side_b_score"] == pytest.approx(0.0)
-    assert sb["side_bias"] == pytest.approx(1.0)
-    assert sb["by_suite"]["meta_mirror"]["side_bias"] == pytest.approx(1.0)
+    # 2) 先后手偏差：镜像套件归入 pure_engine_bias，非镜像套件归入 side_plus_roster_bias
+    mixed_rows = (
+        _mk_rows([(1.0, 0.0), (1.0, 0.0)], suite="meta_mirror")
+        + [
+            {"pair_id": 10, "side": "A", "suite": "meta_asymmetric", "score": 0.0, "timed_out": False},
+            {"pair_id": 10, "side": "B", "suite": "meta_asymmetric", "score": 1.0, "timed_out": False},
+        ]
+    )
+    sb = summarize_side_bias([mixed_rows])
+    assert sb["complete_pairs"] == 3
+    assert sb["side_a_score"] == pytest.approx(2.0 / 3.0)
+    assert sb["side_b_score"] == pytest.approx(1.0 / 3.0)
+    assert sb["side_bias"] == pytest.approx(1.0 / 3.0)
+    assert sb["pure_engine_bias"]["complete_pairs"] == 2
+    assert sb["pure_engine_bias"]["side_bias"] == pytest.approx(1.0)
+    assert sb["pure_engine_bias"]["suites"] == ["meta_mirror"]
+    assert sb["side_plus_roster_bias"]["complete_pairs"] == 1
+    assert sb["side_plus_roster_bias"]["side_bias"] == pytest.approx(-1.0)
+    assert sb["side_plus_roster_bias"]["suites"] == ["meta_asymmetric"]
+    assert sb["by_suite"]["meta_mirror"]["is_mirror"] is True
+    assert sb["by_suite"]["meta_mirror"]["kind"] == "pure_engine"
+    assert sb["by_suite"]["meta_asymmetric"]["is_mirror"] is False
+    assert sb["by_suite"]["meta_asymmetric"]["kind"] == "side_plus_roster"
 
     # 3) 胜/负局对比诊断（零打分权重）
     diag = aggregate_diagnostics([
@@ -588,6 +604,8 @@ def test_end_to_end_report_with_ci_side_bias_contrast_and_losses(sim_factory: Si
     md = render_markdown_report(res)
     assert "Mean WR (95% CI)" in md
     assert "Side-A vs Side-B Bias" in md
+    assert "Pure Engine First-Mover Bias (`meta_mirror`)" in md
+    assert "Side+Roster Mixed Diff (Non-Mirror Suites)" in md
     assert "Win vs Loss Diagnostics Contrast" in md
     if res["typical_losses"]:
         assert "Typical Losses" in md
@@ -1058,6 +1076,47 @@ def test_tactical_endgame_puzzle_suite(sim_factory: SimFactory, tmp_path: Path):
         assert len(cr["details"]) == len(puzzles)
 
     assert json.dumps(report, allow_nan=False)
+
+
+def test_spire_fog_of_war_spec_and_cache_compat(sim_factory: SimFactory, tmp_path: Path):
+    """验证 Benchmark V1 支持 spire;fog_of_war=true 且不破坏未开启 fog 时的旧缓存键兼容性。"""
+    spire_path = tmp_path / "fog_spire.pt"
+    SpireBattleNet(d_model=16, num_layers=1, nhead=2).save(str(spire_path))
+
+    spec_full = parse_agent_spec(f"s_full={spire_path}")
+    spec_fog = parse_agent_spec(f"s_fog=spire:{spire_path};fog_of_war=true")
+    assert "fog_of_war" not in spec_full.params
+    assert spec_fog.params.get("fog_of_war") is True
+
+    pairs, _ = build_benchmark_suites(
+        sim_factory,
+        suites=("meta_mirror",),
+        pairs_per_suite=1,
+        roster_seed=2026,
+        game_seed=2027,
+        team_size=3,
+    )
+    cache = ModelCache(device="cpu")
+    import copy
+
+    from backend.ai.benchmark.specs import build_agent
+
+    p1 = sim_factory.build_player("A", copy.deepcopy(pairs[0].team_a), item=copy.deepcopy(pairs[0].item_a))
+    built_full = build_agent(spec_full, "A", p1, factory=sim_factory, model_cache=cache, policy_seed=1)
+    built_fog = build_agent(spec_fog, "A", p1, factory=sim_factory, model_cache=cache, policy_seed=1)
+    assert built_full.fog_of_war is False
+    assert built_fog.fog_of_war is True
+
+    g = play_single_game(
+        spec_fog,
+        BUILTIN_OPPONENTS["max_damage"],
+        pairs[0],
+        factory=sim_factory,
+        model_cache=cache,
+        max_turns=25,
+    )
+    assert g["diag_a"]["decisions"] > 0
+    assert g["score_a"] in (0.0, 0.5, 1.0)
 
 
 

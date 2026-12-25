@@ -13,7 +13,14 @@ import numpy as np
 from backend.ai.datasets.meta_teams import item_from_team, load_meta_teams, spec_from_team
 from backend.ai.heuristic.agent_v2 import RuleAgentV2
 from backend.ai.heuristic.agent_v3 import RuleAgentV3
-from backend.ai.models.spire.spire_encoder import encode_spire_state, state_potential
+from backend.ai.models.spire.spire_encoder import (
+    SHORT_HORIZON_DIM,
+    encode_spire_state,
+    lookup_skill_id,
+    lookup_species_id,
+    state_potential,
+    turns_left_to_bucket,
+)
 from backend.ai.search.mcts_actions import (
     _replacement_mask,
     action_index_to_action,
@@ -102,6 +109,51 @@ def compute_episode_gae(
         records[t]["advantage"] = gae
         records[t]["return"] = gae + v_t
         records[t]["win_target"] = win_target
+        records[t]["done"] = (t == n - 1)
+        records[t]["terminal_reward"] = float(terminal_reward)
+
+
+def recompute_batch_gae_with_values(
+    records: list[dict],
+    new_values: np.ndarray,
+    *,
+    gamma: float = 0.99,
+    gae_lambda: float = 0.95,
+    pbrs_scale: float = 1.0,
+) -> None:
+    """用特权全信息 Critic 估值就地重算一批多局轨迹的 GAE 优势与回报（Asymmetric Actor-Critic）。"""
+    n = len(records)
+    if n == 0:
+        return
+    if len(new_values) != n:
+        raise ValueError(f"new_values length {len(new_values)} != records length {n}")
+    ep_start = 0
+    for i in range(n):
+        if records[i].get("done") or i == n - 1:
+            ep_slice = records[ep_start : i + 1]
+            term_r = float(ep_slice[-1].get("terminal_reward", 2.0 * float(ep_slice[-1]["win_target"]) - 1.0))
+            for k, rec in enumerate(ep_slice):
+                rec["critic_value"] = float(new_values[ep_start + k])
+            gae = 0.0
+            m = len(ep_slice)
+            for t in range(m - 1, -1, -1):
+                phi_t = float(ep_slice[t].get("potential", 0.0))
+                v_t = float(ep_slice[t]["critic_value"])
+                if t == m - 1:
+                    r_t = term_r - pbrs_scale * phi_t
+                    next_v = 0.0
+                    non_terminal = 0.0
+                else:
+                    phi_next = float(ep_slice[t + 1].get("potential", 0.0))
+                    r_t = pbrs_scale * (gamma * phi_next - phi_t)
+                    next_v = float(ep_slice[t + 1]["critic_value"])
+                    non_terminal = 1.0
+                delta = r_t + gamma * next_v * non_terminal - v_t
+                gae = delta + gamma * gae_lambda * non_terminal * gae
+                ep_slice[t]["reward"] = r_t
+                ep_slice[t]["advantage"] = gae
+                ep_slice[t]["return"] = gae + v_t
+            ep_start = i + 1
 
 
 def pick_failure_restart_turn(records: list[dict], total_turns: int, rng: random.Random) -> int:
@@ -137,6 +189,9 @@ class SpirePolicyAgent:
         lives_weight: float = 0.4,
         hp_weight: float = 0.2,
         mask_opp_bench: bool = False,
+        fog_of_war: bool = False,
+        record_full_state: bool = False,
+        seen_opp_sprites: set[int] | None = None,
     ):
         self.team = team
         self.player = player
@@ -147,13 +202,26 @@ class SpirePolicyAgent:
         self.lives_weight = lives_weight
         self.hp_weight = hp_weight
         self.mask_opp_bench = mask_opp_bench
+        self.fog_of_war = fog_of_war
+        self.record_full_state = bool(record_full_state)
+        self.seen_opp_sprites: set[int] = set(seen_opp_sprites) if seen_opp_sprites else set()
         self.records: list[dict] = []
         self.decisions = 0
         self.forced_skips = 0
 
-    def _choose(self, battle, mask: np.ndarray) -> int:
+    def _choose(self, battle, mask: np.ndarray, *, is_replacement: bool = False) -> int:
         self.decisions += 1
-        state = encode_spire_state(battle, perspective=self.team, mask_opp_bench=self.mask_opp_bench)
+        if self.fog_of_war:
+            opp = battle.player_b if self.team == "A" else battle.player_a
+            if opp.active is not None:
+                self.seen_opp_sprites.add(id(opp.active))
+        state = encode_spire_state(
+            battle,
+            perspective=self.team,
+            mask_opp_bench=self.mask_opp_bench,
+            fog_of_war=self.fog_of_war,
+            seen_opp_sprites=self.seen_opp_sprites if self.fog_of_war else None,
+        )
         value, probs = self.evaluator.evaluate(state, mask)
         probs = np.asarray(probs, dtype=np.float64) * (mask > 0)
         if not np.isfinite(probs).all() or not np.isfinite(value) or probs.sum() <= 0:
@@ -164,17 +232,23 @@ class SpirePolicyAgent:
             phi = state_potential(
                 battle, self.team, lives_weight=self.lives_weight, hp_weight=self.hp_weight
             )
-            self.records.append(
-                {
-                    "state": state,
-                    "mask": mask.astype(np.float32),
-                    "action": action,
-                    "old_logp": float(np.log(max(probs[action], 1e-12))),
-                    "value": float(value),
-                    "potential": float(phi),
-                    "turn": int(battle.turn),
-                }
-            )
+            rec = {
+                "state": state,
+                "mask": mask.astype(np.float32),
+                "action": action,
+                "old_logp": float(np.log(max(probs[action], 1e-12))),
+                "value": float(value),
+                "potential": float(phi),
+                "turn": int(battle.turn),
+                "is_replacement": bool(is_replacement),
+                "opp_action": -1,
+                "_hp_alive_snap": battle_hp_alive_snapshot(battle, self.team),
+            }
+            if self.record_full_state:
+                rec["full_state"] = encode_spire_state(
+                    battle, perspective=self.team, mask_opp_bench=False, fog_of_war=False
+                )
+            self.records.append(rec)
         return action
 
     def choose_action(self, battle) -> Action:
@@ -198,10 +272,201 @@ class SpirePolicyAgent:
         alive, mask = _replacement_mask(self.player)
         if not alive:
             return -1
-        action = action_index_to_action(self.player, self._choose(battle, mask))
+        action = action_index_to_action(self.player, self._choose(battle, mask, is_replacement=True))
         if action is None or action.kind != "switch" or action.switch_index not in alive:
             raise ValueError("Invalid replacement selected")
         return action.switch_index
+
+
+class _OppActionTracker:
+    """透明对手动作观测包装（仅训练采样用）：按回合记录对手最终非道具动作，供对手预测辅助头监督。"""
+
+    def __init__(self, inner):
+        self._inner = inner
+        # turn -> (kind, skill_index, skill_vocab_id, bench_slot, switch_species_vocab_id)
+        self.turn_actions: dict[int, tuple[str, int, int, int, int]] = {}
+
+    @property
+    def team(self):
+        return self._inner.team
+
+    @property
+    def player(self):
+        return self._inner.player
+
+    def choose_action(self, battle):
+        act = self._inner.choose_action(battle)
+        kind = getattr(act, "kind", "")
+        if kind != "item":
+            player = self._inner.player
+            active_idx = int(getattr(player, "active_index", 0))
+            skill_idx = -1
+            skill_vid = 0
+            bench_slot = -1
+            sw_sp_vid = 0
+            if kind == "skill":
+                skill_idx = int(getattr(act, "skill_index", -1))
+                active = player.active if 0 <= active_idx < len(player.team) else None
+                skills = getattr(active, "skills", None) or ()
+                if 0 <= skill_idx < len(skills) and skills[skill_idx] is not None:
+                    skill_vid = lookup_skill_id(getattr(skills[skill_idx], "name", ""))
+            elif kind == "switch":
+                sw_idx = int(getattr(act, "switch_index", -1))
+                if 0 <= sw_idx < len(player.team) and sw_idx != active_idx:
+                    bench_slot = sw_idx if sw_idx < active_idx else sw_idx - 1
+                    sw_sp_vid = lookup_species_id(player.team[sw_idx])
+            self.turn_actions[int(battle.turn)] = (
+                kind,
+                skill_idx,
+                skill_vid,
+                bench_slot,
+                sw_sp_vid,
+            )
+        return act
+
+    def choose_lead(self, battle):
+        return self._inner.choose_lead(battle)
+
+    def choose_replacement(self, battle):
+        return self._inner.choose_replacement(battle)
+
+
+def label_opponent_actions(
+    records: list[dict],
+    turn_actions: dict[int, tuple[str, int, int, int, int]],
+    *,
+    fog_of_war: bool = False,
+) -> None:
+    """在整局结束后为同步回合决策样本写入对手真实动作索引 0..15（不可见/替补决策记 -1）。"""
+    for rec in records:
+        if rec.get("is_replacement", False):
+            rec["opp_action"] = -1
+            continue
+        info = turn_actions.get(int(rec.get("turn", -1)))
+        if info is None:
+            rec["opp_action"] = -1
+            continue
+        kind, skill_idx, skill_vid, bench_slot, sw_sp_vid = info
+        st = rec["state"]
+        if kind == "gather":
+            rec["opp_action"] = 15
+        elif kind == "skill":
+            if fog_of_war:
+                if skill_vid > 0:
+                    matches = np.flatnonzero(st["opp_skill_ids"] == skill_vid)
+                    rec["opp_action"] = int(matches[0]) if matches.size > 0 else -1
+                else:
+                    rec["opp_action"] = -1
+            elif 0 <= skill_idx < 10 and (
+                int(st["opp_skill_ids"][skill_idx]) > 0
+                or float(np.abs(st["opp_skill_features"][skill_idx]).sum()) > 1e-8
+            ):
+                rec["opp_action"] = int(skill_idx)
+            else:
+                rec["opp_action"] = -1
+        elif kind == "switch":
+            if fog_of_war:
+                target = -1
+                if sw_sp_vid > 0:
+                    for j in range(5):
+                        if (
+                            int(st["sprite_ids"][7 + j]) == sw_sp_vid
+                            and float(st["sprite_states"][7 + j, 1]) < 0.5
+                        ):
+                            target = 10 + j
+                            break
+                rec["opp_action"] = target
+            elif (
+                0 <= bench_slot < 5
+                and int(st["sprite_ids"][7 + bench_slot]) > 0
+                and float(st["sprite_states"][7 + bench_slot, 1]) < 0.5
+            ):
+                rec["opp_action"] = 10 + int(bench_slot)
+            else:
+                rec["opp_action"] = -1
+        else:
+            rec["opp_action"] = -1
+
+
+def battle_hp_alive_snapshot(battle, side: str) -> tuple[float, float, float, float]:
+    """提取双方全队满血等效精灵数与存活精灵数：(own_hp_units, opp_hp_units, own_alive, opp_alive)。"""
+    own = battle.player_a if side == "A" else battle.player_b
+    opp = battle.player_b if side == "A" else battle.player_a
+
+    def _team_stats(player) -> tuple[float, float]:
+        hp_units = 0.0
+        alive = 0.0
+        for s in (player.team or ()):
+            if not s.is_fainted:
+                alive += 1.0
+            cur = max(0, int(s.current_hp))
+            if cur > 0:
+                mhp = max(1, int(s.max_hp))
+                hp_units += min(1.0, cur / mhp)
+        return hp_units, alive
+
+    own_hp, own_alive = _team_stats(own)
+    opp_hp, opp_alive = _team_stats(opp)
+    return own_hp, opp_hp, own_alive, opp_alive
+
+
+def label_short_horizon_targets(
+    records: list[dict],
+    turn_snaps: dict[int, tuple[float, float, float, float]],
+    *,
+    final_turn: int,
+    final_snap: tuple[float, float, float, float],
+    is_decisive: bool = True,
+) -> None:
+    """从真实对局轨迹回填 1–2 回合血量/存活变化目标 (8,) 与终局剩余回合桶 (-1..5)。"""
+    if not records:
+        return
+    sorted_turns = sorted(turn_snaps.keys())
+
+    def _snap_at(target_turn: int) -> tuple[float, float, float, float]:
+        if target_turn in turn_snaps:
+            return turn_snaps[target_turn]
+        if target_turn >= final_turn or not sorted_turns:
+            return final_snap
+        for tk in sorted_turns:
+            if tk >= target_turn:
+                return turn_snaps[tk]
+        return final_snap
+
+    for rec in records:
+        cur_snap = rec.pop("_hp_alive_snap", None)
+        t = int(rec.get("turn", 1))
+        is_repl = bool(rec.get("is_replacement", False))
+        if cur_snap is not None:
+            # 正常回合决策在回合 t 开始时做出：1 回合后为回合 t 结束，2 回合后为回合 t+1 结束；
+            # 替补决策在回合 t 力竭后做出：1/2 回合后分别为回合 t+1 / t+2 结束。
+            t1 = (t + 1) if is_repl else t
+            t2 = t1 + 1
+            s1 = _snap_at(t1)
+            s2 = _snap_at(t2)
+            rec["short_horizon_target"] = np.array(
+                [
+                    s1[0] - cur_snap[0],
+                    s1[1] - cur_snap[1],
+                    s1[2] - cur_snap[2],
+                    s1[3] - cur_snap[3],
+                    s2[0] - cur_snap[0],
+                    s2[1] - cur_snap[1],
+                    s2[2] - cur_snap[2],
+                    s2[3] - cur_snap[3],
+                ],
+                dtype=np.float32,
+            )
+            rec["short_horizon_valid"] = True
+        else:
+            rec["short_horizon_target"] = np.zeros(SHORT_HORIZON_DIM, dtype=np.float32)
+            rec["short_horizon_valid"] = False
+
+        if is_decisive:
+            rem = max(1, final_turn - t) if is_repl else max(1, final_turn - t + 1)
+            rec["turns_left_bucket"] = turns_left_to_bucket(rem)
+        else:
+            rec["turns_left_bucket"] = -1
 
 
 class _ActionRecorder:

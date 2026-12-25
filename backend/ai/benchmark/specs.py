@@ -549,6 +549,10 @@ def _parse_pool_entry(
     elif eff_kind == "spire":
         opts.setdefault("stochastic", False)
         opts.setdefault("mask_opp_bench", False)
+        if bool(opts.get("fog_of_war", False)):
+            opts["fog_of_war"] = True
+        else:
+            opts.pop("fog_of_war", None)
         default_budget = "0-sim-neural"
         default_style = "neural_spire"
     elif eff_kind == "az":
@@ -748,6 +752,10 @@ def parse_agent_spec(raw: str) -> AgentSpec:
     elif kind == "spire":
         options.setdefault("stochastic", False)
         options.setdefault("mask_opp_bench", False)
+        if bool(options.get("fog_of_war", False)):
+            options["fog_of_war"] = True
+        else:
+            options.pop("fog_of_war", None)
         budget = "0-sim-neural"
         style = "neural_spire"
     elif kind == "az":
@@ -972,6 +980,7 @@ def build_agent(
             record=False,
             rng=np.random.default_rng(policy_seed),
             mask_opp_bench=bool(params.get("mask_opp_bench", False)),
+            fog_of_war=bool(params.get("fog_of_war", False)),
         )
         agent._bench_evaluator_proxy = proxy
         return agent

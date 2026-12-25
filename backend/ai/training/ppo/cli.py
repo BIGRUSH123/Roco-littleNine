@@ -36,7 +36,14 @@ import numpy as np
 if __name__ != "__mp_main__":
     import torch
 
-    from backend.ai.models.spire.spire_model import SpireBattleNet
+    from backend.ai.models.spire.spire_model import (
+        DEFAULT_SECOND_PASS_LAYERS,
+        DEFAULT_VALUE_BINS,
+        DEFAULT_VALUE_SIGMA_RATIO,
+        DEFAULT_VALUE_V_MAX,
+        DEFAULT_VALUE_V_MIN,
+        SpireBattleNet,
+    )
     from backend.ai.training.ppo.agents import (
         FrozenRuleAgent,
         FrozenRuleAgentV3,
@@ -54,6 +61,8 @@ if __name__ != "__mp_main__":
         PFSPPool,
         _lineup_hash,
         _pair_values,
+        asymmetric_critic_recompute_gae,
+        critic_update,
         evaluate_suite,
         paired_summary,
         ppo_update,
@@ -115,18 +124,66 @@ def run(args) -> dict:
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
 
+    value_bins = int(getattr(args, "value_bins", DEFAULT_VALUE_BINS))
+    value_v_min = float(getattr(args, "value_v_min", DEFAULT_VALUE_V_MIN))
+    value_v_max = float(getattr(args, "value_v_max", DEFAULT_VALUE_V_MAX))
+    value_sigma_ratio = float(getattr(args, "value_sigma_ratio", DEFAULT_VALUE_SIGMA_RATIO))
+    use_symlog_inputs = bool(getattr(args, "symlog_inputs", True))
+    use_ir_catalog = bool(getattr(args, "ir_catalog", True))
+    second_pass_layers = max(0, int(getattr(args, "second_pass_layers", DEFAULT_SECOND_PASS_LAYERS)))
+    opp_aux_coef = float(getattr(args, "opp_aux_coef", 0.2))
+    use_dense_aux = bool(getattr(args, "dense_aux", False))
+    short_horizon_coef = float(getattr(args, "short_horizon_coef", 0.50))
+    turns_left_coef = float(getattr(args, "turns_left_coef", 0.04))
+    migrate_hl_gauss = bool(getattr(args, "migrate_hl_gauss", False))
+    attach_ir_catalog = bool(getattr(args, "attach_ir_catalog", False))
+    attach_second_pass = bool(getattr(args, "attach_second_pass", False))
+    attach_dense_aux = bool(getattr(args, "attach_dense_aux", False))
+
     if args.resume:
         model = SpireBattleNet.load(args.resume, device=args.device)
+        if migrate_hl_gauss and not model.is_distributional_value and value_bins > 1:
+            model = model.migrate_value_head_to_hl_gauss(
+                value_bins=value_bins,
+                value_v_min=value_v_min,
+                value_v_max=value_v_max,
+                value_sigma_ratio=value_sigma_ratio,
+            )
+        if attach_ir_catalog and not model.use_ir_catalog:
+            model = model.attach_ir_catalog()
+        if attach_second_pass and not model.has_second_pass:
+            model = model.attach_second_pass(
+                second_pass_layers=max(1, second_pass_layers or DEFAULT_SECOND_PASS_LAYERS)
+            )
+        if attach_dense_aux and not model.has_dense_aux:
+            model = model.attach_dense_aux()
     else:
         model = SpireBattleNet(
             d_model=args.d_model,
             num_layers=args.num_layers,
             nhead=args.nhead,
             dropout=0.0,
+            value_bins=value_bins,
+            value_v_min=value_v_min,
+            value_v_max=value_v_max,
+            value_sigma_ratio=value_sigma_ratio,
+            use_symlog_inputs=use_symlog_inputs,
+            use_ir_catalog=use_ir_catalog,
+            second_pass_layers=second_pass_layers,
+            use_dense_aux=use_dense_aux,
         ).to(args.device)
     ema_model = copy.deepcopy(model).eval()
     for p in ema_model.parameters():
         p.requires_grad_(False)
+
+    fog_of_war = bool(getattr(args, "fog_of_war", False))
+    asymmetric_critic = bool(getattr(args, "asymmetric_critic", False)) and fog_of_war
+    critic_model = copy.deepcopy(model).to(args.device) if asymmetric_critic else None
+    critic_optimizer = (
+        torch.optim.AdamW(critic_model.parameters(), lr=args.lr, weight_decay=1e-4)
+        if critic_model is not None
+        else None
+    )
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
 
@@ -177,8 +234,15 @@ def run(args) -> dict:
     milestone_every = raw_ms if raw_ms > 0 else (50 if args.updates >= 500 else 25)
     failure_pool: deque[RestartSpec] = deque(maxlen=256)
 
+    raw_vc = getattr(args, "value_coef", None)
+    value_coef = (
+        float(raw_vc)
+        if raw_vc is not None
+        else (0.2 if model.is_distributional_value else 0.5)
+    )
+
     manifest = {
-        "config": vars(args),
+        "config": {**vars(args), "value_coef": value_coef},
         "num_params": model.num_params,
         "train_rosters": len(train_rosters),
         "transfer_rosters": len(transfer_rosters),
@@ -201,7 +265,9 @@ def run(args) -> dict:
         f"[SpirePPO] params={model.num_params:,} device={args.device} workers={args.workers} "
         f"vec_gpu={use_vec_gpu} envs/w={envs_per_worker if use_vec_gpu else 1} "
         f"rosters={len(train_rosters)} opp={args.opponent} eval_opp={eval_opp_kind} "
-        f"restart_frac={args.restart_frac}",
+        f"restart_frac={args.restart_frac} fog={fog_of_war} asym_critic={asymmetric_critic} "
+        f"vbins={model.value_bins} vcoef={value_coef:g} symlog_in={model.use_symlog_inputs} "
+        f"ir_cat={model.use_ir_catalog} 2p={model.second_pass_layers} dense_aux={model.has_dense_aux}",
         flush=True,
     )
 
@@ -252,6 +318,7 @@ def run(args) -> dict:
             pbrs_scale=args.pbrs_scale,
             lives_weight=args.pbrs_lives,
             hp_weight=args.pbrs_hp,
+            fog_of_war=fog_of_war,
         )
         base_sampled_rows, base_sampled = evaluate_suite(
             pool,
@@ -267,6 +334,7 @@ def run(args) -> dict:
             pbrs_scale=args.pbrs_scale,
             lives_weight=args.pbrs_lives,
             hp_weight=args.pbrs_hp,
+            fog_of_war=fog_of_war,
         )
         best_score = base_greedy["score"]
         print(
@@ -286,6 +354,9 @@ def run(args) -> dict:
                 cur_lr = base_lr
             for pg in optimizer.param_groups:
                 pg["lr"] = cur_lr
+            if critic_optimizer is not None:
+                for pg in critic_optimizer.param_groups:
+                    pg["lr"] = cur_lr
             cur_ent = args.entropy_coef + (args.entropy_min - args.entropy_coef) * frac
 
             n_pairs = max(1, args.games_per_update // 2)
@@ -353,6 +424,8 @@ def run(args) -> dict:
                             "pbrs_scale": args.pbrs_scale,
                             "lives_weight": args.pbrs_lives,
                             "hp_weight": args.pbrs_hp,
+                            "fog_of_war": fog_of_war,
+                            "record_full_state": asymmetric_critic,
                             "lead_a": use_la,
                             "lead_b": use_lb,
                             "restart": rst_obj,
@@ -372,6 +445,17 @@ def run(args) -> dict:
                 pfsp.update_results(rows)
 
             t1 = time.monotonic()
+            if critic_model is not None and critic_optimizer is not None:
+                asymmetric_critic_recompute_gae(
+                    critic_model,
+                    records,
+                    device=args.device,
+                    batch_size=max(256, args.batch_size * 2),
+                    gamma=args.gamma,
+                    gae_lambda=args.gae_lambda,
+                    pbrs_scale=args.pbrs_scale,
+                    use_bf16=bf16_train,
+                )
             upd = ppo_update(
                 model,
                 optimizer,
@@ -380,12 +464,31 @@ def run(args) -> dict:
                 epochs=args.epochs,
                 batch_size=args.batch_size,
                 clip=args.clip,
-                value_coef=args.value_coef,
+                value_coef=value_coef,
                 entropy_coef=cur_ent,
                 win_aux_coef=args.win_aux_coef,
+                opp_aux_coef=opp_aux_coef,
+                short_horizon_coef=short_horizon_coef,
+                turns_left_coef=turns_left_coef,
                 target_kl=args.target_kl,
                 use_bf16=bf16_train,
             )
+            if critic_model is not None and critic_optimizer is not None:
+                c_upd = critic_update(
+                    critic_model,
+                    critic_optimizer,
+                    records,
+                    device=args.device,
+                    epochs=min(2, max(1, args.epochs)),
+                    batch_size=args.batch_size,
+                    win_aux_coef=args.win_aux_coef,
+                    short_horizon_coef=short_horizon_coef,
+                    turns_left_coef=turns_left_coef,
+                    use_bf16=bf16_train,
+                )
+                upd.update(c_upd)
+                for r in records:
+                    r.pop("full_state", None)
             update_s = time.monotonic() - t1
 
             if step == 1 and not args.resume:
@@ -453,6 +556,7 @@ def run(args) -> dict:
                     pbrs_scale=args.pbrs_scale,
                     lives_weight=args.pbrs_lives,
                     hp_weight=args.pbrs_hp,
+                    fog_of_war=fog_of_war,
                     baseline_rows=base_greedy_rows,
                 )
                 _, ev_ema = evaluate_suite(
@@ -469,6 +573,7 @@ def run(args) -> dict:
                     pbrs_scale=args.pbrs_scale,
                     lives_weight=args.pbrs_lives,
                     hp_weight=args.pbrs_hp,
+                    fog_of_war=fog_of_war,
                     baseline_rows=base_greedy_rows,
                 )
                 entry["eval_live_greedy"] = ev_live
@@ -488,11 +593,18 @@ def run(args) -> dict:
                 if is_pfsp:
                     r_str = " ".join(f"{k}={v:.2f}" for k, v in pfsp.rule_win_rates().items())
                     pfsp_note = f" | pfsp[{r_str}]"
+                opp_note = f" oAcc={upd.get('opp_acc', 0):.2f}" if model.has_second_pass else ""
+                dense_note = (
+                    f" shM={upd.get('sh_mae', 0):.3f} tlAcc={upd.get('tl_acc', 0):.2f}"
+                    if model.has_dense_aux
+                    else ""
+                )
                 print(
                     f"[Step {step:03d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
                     f"rst={rst_count}/{len(rows)} pool={len(failure_pool)} | "
                     f"H={upd.get('entropy', 0):.2f} vL={upd.get('value_loss', 0):.3f} "
-                    f"wAcc={upd.get('win_acc', 0):.2f} | "
+                    f"vMAE={upd.get('value_mae', 0):.3f} ev={upd.get('explained_var', 0):.2f} "
+                    f"wAcc={upd.get('win_acc', 0):.2f}{opp_note}{dense_note} | "
                     f"EVAL({eval_opp_kind}) live={ev_live['score']:.3f} (Δ={ev_live['delta']:+.3f}) "
                     f"ema={ev_ema['score']:.3f} (Δ={ev_ema['delta']:+.3f}) best={best_score:.3f}{pfsp_note}",
                     flush=True,
@@ -516,11 +628,18 @@ def run(args) -> dict:
                 )
                 continue
             else:
+                opp_note = f" oAcc={upd.get('opp_acc', 0):.2f}" if model.has_second_pass else ""
+                dense_note = (
+                    f" shM={upd.get('sh_mae', 0):.3f} tlAcc={upd.get('tl_acc', 0):.2f}"
+                    if model.has_dense_aux
+                    else ""
+                )
                 print(
                     f"[Step {step:03d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
                     f"rst={rst_count}/{len(rows)} pool={len(failure_pool)} | "
                     f"H={upd.get('entropy', 0):.2f} vL={upd.get('value_loss', 0):.3f} "
-                    f"wAcc={upd.get('win_acc', 0):.2f} steps={int(upd.get('optimizer_steps', 0))}",
+                    f"vMAE={upd.get('value_mae', 0):.3f} ev={upd.get('explained_var', 0):.2f} "
+                    f"wAcc={upd.get('win_acc', 0):.2f}{opp_note}{dense_note} steps={int(upd.get('optimizer_steps', 0))}",
                     flush=True,
                 )
             history.append(entry)
@@ -539,6 +658,7 @@ def run(args) -> dict:
             pbrs_scale=args.pbrs_scale,
             lives_weight=args.pbrs_lives,
             hp_weight=args.pbrs_hp,
+            fog_of_war=fog_of_war,
             baseline_rows=base_greedy_rows,
         )
         _, final_sampled = evaluate_suite(
@@ -555,6 +675,7 @@ def run(args) -> dict:
             pbrs_scale=args.pbrs_scale,
             lives_weight=args.pbrs_lives,
             hp_weight=args.pbrs_hp,
+            fog_of_war=fog_of_war,
             baseline_rows=base_sampled_rows,
         )
 
@@ -574,6 +695,7 @@ def run(args) -> dict:
                 pbrs_scale=args.pbrs_scale,
                 lives_weight=args.pbrs_lives,
                 hp_weight=args.pbrs_hp,
+                fog_of_war=fog_of_war,
             )
             _, t_best = evaluate_suite(
                 pool,
@@ -589,6 +711,7 @@ def run(args) -> dict:
                 pbrs_scale=args.pbrs_scale,
                 lives_weight=args.pbrs_lives,
                 hp_weight=args.pbrs_hp,
+                fog_of_war=fog_of_war,
                 baseline_rows=t_base_rows,
             )
             transfer_report = {"baseline": t_base, "best": t_best}
@@ -645,6 +768,8 @@ def main():
     parser.add_argument("--num-rosters", type=int, default=4)
     parser.add_argument("--random-frac", type=float, default=0.30, help="mixed 模式下随机 6v6 阵容占比")
     parser.add_argument("--random-lead", action="store_true", default=False, help="训练期对称随机化双方首发位，防过拟合 0 号位")
+    parser.add_argument("--fog-of-war", action="store_true", default=False, help="开启真实 PVP 暗后排+暗配招信息迷雾（含公开物种本系先验）")
+    parser.add_argument("--asymmetric-critic", action="store_true", default=False, help="配合 --fog-of-war 使用全信息特权 Critic 计算低方差 GAE（推理零额外开销）")
     parser.add_argument("--team-size", type=int, default=6)
     parser.add_argument(
         "--opponent",
@@ -670,11 +795,35 @@ def main():
     parser.add_argument("--d-model", type=int, default=128)
     parser.add_argument("--num-layers", type=int, default=3)
     parser.add_argument("--nhead", type=int, default=4)
+    parser.add_argument("--value-bins", type=int, default=DEFAULT_VALUE_BINS, help="价值头桶数（默认 51 桶 HL-Gauss；设为 1 退回标量 SmoothL1）")
+    parser.add_argument("--value-v-min", type=float, default=DEFAULT_VALUE_V_MIN, help="HL-Gauss symlog 支撑下界（默认 -1.5）")
+    parser.add_argument("--value-v-max", type=float, default=DEFAULT_VALUE_V_MAX, help="HL-Gauss symlog 支撑上界（默认 +1.5）")
+    parser.add_argument("--value-sigma-ratio", type=float, default=DEFAULT_VALUE_SIGMA_RATIO, help="HL-Gauss 高斯平滑 σ/桶宽 比值（默认 0.75）")
+    parser.add_argument("--symlog-inputs", dest="symlog_inputs", action="store_true", default=True, help="对数值特征施加 symlog 缩放（默认开启）")
+    parser.add_argument("--no-symlog-inputs", dest="symlog_inputs", action="store_false", help="关闭数值特征 symlog 缩放（对照旧版行为）")
+    parser.add_argument("--ir-catalog", dest="ir_catalog", action="store_true", default=True, help="开启零初始化静态图鉴/IR 机制残差编码器（默认开启）")
+    parser.add_argument("--no-ir-catalog", dest="ir_catalog", action="store_false", help="关闭静态图鉴/IR 残差编码器（消融对照）")
+    parser.add_argument("--second-pass-layers", type=int, default=DEFAULT_SECOND_PASS_LAYERS, help="同步回合二次前向轻量注意力层数（默认 1；设 0 关闭）")
+    parser.add_argument("--opp-aux-coef", type=float, default=0.2, help="对手动作预测辅助交叉熵损失权重（默认 0.2）")
+    parser.add_argument(
+        "--dense-aux",
+        dest="dense_aux",
+        action="store_true",
+        default=False,
+        help="开启稠密短视距辅助头（1–2 回合血量/存活变化 + 剩余回合桶；推荐大模型/长训或 Asymmetric Critic，默认关闭）",
+    )
+    parser.add_argument("--no-dense-aux", dest="dense_aux", action="store_false", help="关闭稠密短视距辅助头（默认）")
+    parser.add_argument("--short-horizon-coef", type=float, default=0.50, help="1–2 回合血量/存活变化回归辅助损失权重（默认 0.50）")
+    parser.add_argument("--turns-left-coef", type=float, default=0.04, help="终局剩余回合桶分类辅助损失权重（默认 0.04）")
+    parser.add_argument("--migrate-hl-gauss", action="store_true", default=False, help="配合 --resume 将旧标量价值头迁移为 --value-bins 桶 HL-Gauss")
+    parser.add_argument("--attach-ir-catalog", action="store_true", default=False, help="配合 --resume 无损挂载零初始化静态图鉴/IR 残差编码器")
+    parser.add_argument("--attach-second-pass", action="store_true", default=False, help="配合 --resume 无损挂载对手动作预测辅助头与零初始化二次前向模块")
+    parser.add_argument("--attach-dense-aux", action="store_true", default=False, help="配合 --resume 无损挂载稠密短视距辅助头")
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--clip", type=float, default=0.2)
-    parser.add_argument("--value-coef", type=float, default=0.5)
+    parser.add_argument("--value-coef", type=float, default=None, help="价值损失权重（默认自动：51 桶 HL-Gauss 为 0.2，标量 SmoothL1 为 0.5）")
     parser.add_argument("--entropy-coef", type=float, default=0.02)
     parser.add_argument("--entropy-min", type=float, default=0.005)
     parser.add_argument("--win-aux-coef", type=float, default=0.25)
