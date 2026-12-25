@@ -55,7 +55,7 @@ npm run dev
 
 内置 RuleAgent（基于启发式评分的规则 AI）、RandomAgent（随机选择），也支持加载外部 Python 脚本作为自定义 Agent。提供锦标赛模式，可进行多 Agent 循环赛并输出胜负矩阵。
 
-强化学习管线主实现位于 `backend/ai/`（`backend/engine/ai/` 保留兼容入口与数据）：当前主线使用实体化状态编码、`ModularBattleNet` 双头网络、22 维动作空间（`backend/ai/search/mcts_actions.py`）、MCTS 自我博弈、门控晋升和固定种子 checkpoint 评估。训练与评估流程说明见 `backend/engine/ai/TRAINING.md`，近期实验记录见 `docs/`。
+强化学习管线主实现位于 `backend/ai/`（`backend/engine/ai/` 保留兼容入口与数据）：当前主线使用实体化状态编码、`ModularBattleNet` / `SpireBattleNet` 双头网络、22 维动作空间（`backend/ai/search/mcts_actions.py`）、MCTS 自我博弈与 PPO 训练。统一评测基准 `backend/ai/benchmark/` 提供异构与可配置神经锚点池、5 套分层确定性对位（含严格零泄漏留出集与配招扰动套件）、纳什均衡评分、边级 SQLite 断点续跑缓存、神经价值校准诊断及独立战术残局考题，详见 `docs/PVP评估基准-v1口径.md` 与 `backend/engine/ai/TRAINING.md`。
 
 ### Wiki 知识库
 
@@ -324,7 +324,7 @@ JSON 数据  →  编译器（解析/校验/注入命中/排序）  →  RISC �
 ```
 格斗小九/
 ├── backend/                生产代码（唯一入库的 Python 包）
-│   ├── ai/                 AI 训练与推理主实现（models/、search/、training/、datasets/、service/）
+│   ├── ai/                 AI 训练、推理与评测主实现（models/、search/、training/、datasets/、benchmark/、service/）
 │   ├── api/                FastAPI 服务端（对战 API、精灵/技能数据接口）
 │   ├── engine/             VM 执行编排、快照、回放、序列化、特性观察者
 │   │   ├── ai/             AI 兼容入口、数据资产与 TRAINING.md
