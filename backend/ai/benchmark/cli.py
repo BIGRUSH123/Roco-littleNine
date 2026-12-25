@@ -1,0 +1,448 @@
+"""backend/ai/benchmark/cli.py — PVP Benchmark V1 CLI 入口与 Markdown/终端报表渲染。
+
+典型用法（PowerShell 7 / 项目解释器）：
+
+1) 评估一个或多个检查点对抗 V1 异构对手池（Gauntlet 模式）：
+   env\\python.exe -m backend.ai.benchmark `
+     --candidates checkpoints/spire_ppo_phase2_6m_strong/model_best.pt `
+     --pool v1_default --preset standard --workers 8 --out backend/engine/ai/log/bench_v1
+
+2) 首次顺便算出对手池交叉矩阵，后续运行用 --pool-matrix 零额外开销直接得 Nash Average：
+   env\\python.exe -m backend.ai.benchmark `
+     --candidates ckpt_a.pt ckpt_b.pt --baseline ckpt_a.pt `
+     --pool v1_default --include-pool-matrix --preset quick --workers 8 `
+     --out backend/engine/ai/log/bench_with_nash
+
+3) 完整锦标赛循环赛（Round-Robin，输出完整 Payoff Matrix + Nash Equilibrium + Elo）：
+   env\\python.exe -m backend.ai.benchmark `
+     --mode round_robin --pool v1_default --preset quick --workers 8 `
+     --out backend/engine/ai/log/bench_rr_pool
+"""
+from __future__ import annotations
+
+import os
+
+# Windows spawn 前限制 BLAS 线程数，避免多进程内存放大
+for _blas_key in (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+):
+    os.environ.setdefault(_blas_key, "1")
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from backend.ai.benchmark.runner import run_benchmark
+from backend.ai.benchmark.specs import (
+    BUILTIN_OPPONENTS,
+    OPPONENT_POOLS,
+    get_pool_specs,
+    parse_agent_spec,
+)
+from backend.ai.benchmark.suites import (
+    ALL_SUITES,
+    DEFAULT_BENCH_GAME_SEED,
+    DEFAULT_BENCH_ROSTER_SEED,
+    DEFAULT_HOLDOUT_META_COUNT,
+    SUITE_PRESETS,
+    build_benchmark_suites,
+)
+from backend.ai.shared.console import safe_print
+from backend.ai.shared.determinism import ensure_hash_seed
+from backend.ai.shared.outcome import DEFAULT_DRAW_MARGIN, DEFAULT_EVAL_MAX_TURNS
+from backend.sim.factory import SimFactory
+
+
+def _fmt_pct(val: float | None) -> str:
+    return "—" if val is None else f"{val * 100:.1f}%"
+
+
+def _fmt_ci(ci: list[float] | None) -> str:
+    if not ci or len(ci) != 2:
+        return "—"
+    return f"[{ci[0] * 100:.1f}%, {ci[1] * 100:.1f}%]"
+
+
+def _fmt_delta(val: float | None) -> str:
+    if val is None:
+        return "—"
+    sign = "+" if val >= 0 else ""
+    return f"{sign}{val * 100:.1f}pt"
+
+
+def render_markdown_report(result: dict[str, Any]) -> str:
+    """将 Benchmark 结果渲染为清晰可读的 Markdown 报告（胜负主榜与风格诊断严格分离）。"""
+    m = result["manifest"]
+    suite = m["suite"]
+    ranking: list[str] = result["ranking"]
+    cands: dict[str, Any] = result["candidates"]
+    nash = result.get("nash")
+    primary_metric = result.get("primary_metric", "mean_score")
+
+    lines: list[str] = []
+    lines.append("# PVP Benchmark V1 Report")
+    lines.append("")
+    lines.append(
+        "> **Scoring Policy (Outcome-Only)**: 排名与主分 100% 由真实对局胜负决定"
+        "（胜=1.0 / 平=0.5 / 负=0.0，超时不计入主配对分）。"
+        "动作风格分布严格为只读诊断，不加分也不扣分——如果“只按最高伤害键”能赢，它就会排在前面。"
+    )
+    lines.append("")
+    lines.append("## 1. Run Manifest")
+    lines.append("")
+    lines.append(f"- **Version**: `{m['benchmark_version']}` | **Mode**: `{m['mode']}` | **Primary Metric**: `{primary_metric}`")
+    lines.append(
+        f"- **Suites**: `{', '.join(suite['suites'])}` "
+        f"({suite['pairs_per_suite']} pairs/suite × 2 sides = {suite['total_games_per_matchup']} games/matchup)"
+    )
+    lines.append(
+        f"- **Seeds**: `roster_seed={suite['roster_seed']}`, `game_seed={suite['game_seed']}`, "
+        f"`PYTHONHASHSEED={m['pythonhashseed'] or '(unset)'}`"
+    )
+    lines.append(
+        f"- **Rules**: `max_turns={m['max_turns']}`, "
+        f"`adjudicate_cap={m['adjudicate_cap']}`, `team_size={suite['team_size']}`"
+    )
+    lines.append(
+        f"- **Executed**: {m['executed_pairs']} pairs ({m['executed_games']} games) "
+        f"in {m['elapsed_seconds']:.1f}s | `suite_sha256={suite['suite_fingerprint_sha256'][:12]}`"
+    )
+    lines.append("")
+
+    # ── 2. Scoreboard (Outcome-Only) ──
+    lines.append("## 2. Scoreboard (Outcome-Only)")
+    lines.append("")
+    has_pool_nash = any(cands[nm].get("pool_nash_score") is not None for nm in ranking)
+    has_nash = any(cands[nm].get("nash_score") is not None for nm in ranking)
+    has_elo = any(cands[nm].get("elo") is not None for nm in ranking)
+    has_delta = any(cands[nm].get("mean_delta_vs_baseline") is not None for nm in ranking)
+
+    header = ["Rank", "Participant", "Budget", "Mean WR", "Worst-Case (Nemesis)"]
+    if has_pool_nash:
+        header.append("Pool Nash WR")
+    if has_nash:
+        header.extend(["Nash WR", "Nash Wt"])
+    if has_elo:
+        header.append("Elo")
+    if has_delta:
+        header.append("Δ vs Base")
+    lines.append("| " + " | ".join(header) + " |")
+    lines.append("| " + " | ".join(["---"] * len(header)) + " |")
+
+    for idx, nm in enumerate(ranking, 1):
+        rep = cands[nm]
+        spec = rep["spec"]
+        worst_txt = (
+            f"{_fmt_pct(rep['worst_case_score'])} ({rep['worst_opponent']})"
+            if rep["worst_opponent"] is not None
+            else "—"
+        )
+        row = [
+            str(idx),
+            f"`{nm}`",
+            f"`{spec.get('budget_tier', '')}`",
+            _fmt_pct(rep["mean_score"]),
+            worst_txt,
+        ]
+        if has_pool_nash:
+            row.append(_fmt_pct(rep.get("pool_nash_score")))
+        if has_nash:
+            row.append(_fmt_pct(rep.get("nash_score")))
+            wt = rep.get("nash_weight")
+            row.append("—" if wt is None else f"{wt * 100:.1f}%")
+        if has_elo:
+            elo = rep.get("elo")
+            row.append("—" if elo is None else f"{elo:.0f}")
+        if has_delta:
+            row.append(_fmt_delta(rep.get("mean_delta_vs_baseline")))
+        lines.append("| " + " | ".join(row) + " |")
+    lines.append("")
+
+    # ── 3. Suite Breakdown ──
+    suite_names = list(suite["suites"])
+    lines.append("## 3. Breakdown by Roster Suite (Outcome-Only)")
+    lines.append("")
+    s_header = ["Participant"] + [f"`{s}`" for s in suite_names]
+    lines.append("| " + " | ".join(s_header) + " |")
+    lines.append("| " + " | ".join(["---"] * len(s_header)) + " |")
+    for nm in ranking:
+        ps = cands[nm].get("per_suite_mean", {})
+        s_row = [f"`{nm}`"] + [_fmt_pct(ps.get(s)) for s in suite_names]
+        lines.append("| " + " | ".join(s_row) + " |")
+    lines.append("")
+
+    # ── 4. Per-Opponent Breakdown ──
+    lines.append("## 4. Per-Opponent Head-to-Head Details")
+    lines.append("")
+    for nm in ranking:
+        per_opp = cands[nm].get("per_opponent", {})
+        if not per_opp:
+            continue
+        lines.append(f"### `{nm}`")
+        lines.append("")
+        lines.append("| Opponent | Score | Pair-Bootstrap 95% CI | W/D/L | Pairs | AvgT | TO | Δ vs Base |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for oname in sorted(per_opp, key=lambda o: (per_opp[o]["score"] if per_opp[o]["score"] is not None else -1.0, o)):
+            s = per_opp[oname]
+            wdl = f"{s['wins']}/{s['draws']}/{s['losses']}"
+            delta_txt = (
+                f"{_fmt_delta(s.get('delta'))} {_fmt_ci(s.get('delta_ci95'))}"
+                if s.get("delta") is not None
+                else "—"
+            )
+            lines.append(
+                f"| `{oname}` | {_fmt_pct(s['score'])} | {_fmt_ci(s['ci95'])} | "
+                f"{wdl} | {s['complete_pairs']} | {s['avg_turns']:.1f} | "
+                f"{s['timeout_games']} | {delta_txt} |"
+            )
+        lines.append("")
+
+    # ── 5. Cross-Table & Nash Equilibrium ──
+    if nash is not None:
+        m_names: list[str] = nash["names"]
+        mat = nash["matrix"]
+        lines.append("## 5. Payoff Matrix & Nash Equilibrium")
+        lines.append("")
+        lines.append(
+            f"- **Nash Residual**: `{nash['nash_residual']:.6f}` "
+            f"(0 = exact symmetric Nash equilibrium)"
+        )
+        support = [
+            f"`{nm}` ({nash['nash_weights'][nm] * 100:.1f}%)"
+            for nm in sorted(m_names, key=lambda x: -nash["nash_weights"][x])
+            if nash["nash_weights"][nm] >= 0.01
+        ]
+        lines.append(f"- **Equilibrium Support (>=1%)**: {', '.join(support) if support else '(none)'}")
+        lines.append("")
+        lines.append("| Row \\ Col | " + " | ".join(f"`{n}`" for n in m_names) + " |")
+        lines.append("| --- | " + " | ".join(["---"] * len(m_names)) + " |")
+        for i, ni in enumerate(m_names):
+            cells = ["—" if i == j else f"{mat[i][j] * 100:.1f}%" for j in range(len(m_names))]
+            lines.append(f"| `{ni}` | " + " | ".join(cells) + " |")
+        lines.append("")
+
+    # ── 6. Behavior Diagnostics (Non-Scoring) ──
+    lines.append("## 6. Behavior Diagnostics (Observational Only — Zero Scoring Weight)")
+    lines.append("")
+    lines.append(
+        "> 仅用于解释各选手“靠什么赢/输在哪”，**不参与任何打分或排序**。"
+    )
+    lines.append("")
+    lines.append("| Participant | Atk% | Def% | Sta% | Sw% | Gath% | CounterSkill% | NoopGath% | Item/Dec |")
+    lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    for nm in ranking:
+        diag = cands[nm].get("diagnostics", {})
+        r = diag.get("rates", {})
+        lines.append(
+            f"| `{nm}` | "
+            f"{_fmt_pct(r.get('attack_rate'))} | "
+            f"{_fmt_pct(r.get('defense_rate'))} | "
+            f"{_fmt_pct(r.get('status_rate'))} | "
+            f"{_fmt_pct(r.get('switch_rate'))} | "
+            f"{_fmt_pct(r.get('gather_rate'))} | "
+            f"{_fmt_pct(r.get('counter_skill_rate'))} | "
+            f"{_fmt_pct(r.get('noop_gather_rate'))} | "
+            f"{_fmt_pct(r.get('item_per_decision'))} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="python -m backend.ai.benchmark",
+        description="PVP Benchmark V1 — Outcome-only evaluation against heterogeneous opponents.",
+    )
+    ap.add_argument(
+        "--mode",
+        choices=("gauntlet", "round_robin"),
+        default="gauntlet",
+        help="gauntlet: candidates vs pool; round_robin: all participants pairwise.",
+    )
+    ap.add_argument(
+        "--candidates",
+        nargs="*",
+        default=[],
+        help=(
+            "Candidate specs: builtin names, checkpoint paths (auto-detect Spire/AZ), "
+            "or 'alias=spire:path.pt', 'alias=az_mcts:path.pt;sims=64'."
+        ),
+    )
+    ap.add_argument(
+        "--pool",
+        default="v1_default",
+        choices=(*sorted(OPPONENT_POOLS), "none"),
+        help="Frozen built-in opponent pool (default: v1_default; use 'none' for custom-only).",
+    )
+    ap.add_argument(
+        "--add-opponent",
+        action="append",
+        default=[],
+        help="Append extra frozen opponent(s) to the pool (e.g. historical M0 checkpoint).",
+    )
+    ap.add_argument(
+        "--baseline",
+        default=None,
+        help="Candidate name to compute exact paired delta & CI against.",
+    )
+    ap.add_argument(
+        "--include-pool-matrix",
+        action="store_true",
+        help="In gauntlet mode, also run pool-vs-pool pairs so Nash Average & Elo are computed.",
+    )
+    ap.add_argument(
+        "--pool-matrix",
+        type=Path,
+        default=None,
+        help="Load a previously exported pool_matrix.json (must match suite fingerprint & rules).",
+    )
+    ap.add_argument(
+        "--preset",
+        choices=tuple(SUITE_PRESETS.keys()),
+        default="standard",
+        help="Suite size preset: smoke(2), quick(8), standard(16), full(32) pairs per suite.",
+    )
+    ap.add_argument(
+        "--suites",
+        nargs="+",
+        choices=ALL_SUITES,
+        default=None,
+        help="Override suite list (default: all 4 suites from preset).",
+    )
+    ap.add_argument(
+        "--pairs-per-suite",
+        type=int,
+        default=None,
+        help="Override pairs per suite from preset (each pair plays 2 side-swapped games).",
+    )
+    ap.add_argument("--roster-seed", type=int, default=DEFAULT_BENCH_ROSTER_SEED)
+    ap.add_argument("--game-seed", type=int, default=DEFAULT_BENCH_GAME_SEED)
+    ap.add_argument("--holdout-meta-count", type=int, default=DEFAULT_HOLDOUT_META_COUNT)
+    ap.add_argument("--team-size", type=int, default=6)
+    ap.add_argument("--max-turns", type=int, default=DEFAULT_EVAL_MAX_TURNS)
+    ap.add_argument(
+        "--adjudicate-cap",
+        action="store_true",
+        help="Use HP/lives board-score adjudication on turn cap (default: strict draw=0.5).",
+    )
+    ap.add_argument("--draw-margin", type=float, default=DEFAULT_DRAW_MARGIN)
+    ap.add_argument("--timeout-s", type=float, default=180.0)
+    ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output directory for results.json, report.md, and pool_matrix.json.",
+    )
+    ap.add_argument("--quiet", action="store_true", help="Suppress incremental progress logs.")
+    ap.add_argument(
+        "--list-opponents",
+        action="store_true",
+        help="Print all built-in opponents and pools, then exit.",
+    )
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ensure_hash_seed()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.list_opponents:
+        safe_print("Built-in opponents:")
+        for nm, sp in BUILTIN_OPPONENTS.items():
+            safe_print(f"  - {nm:<24} style={sp.style_tag:<20} budget={sp.budget_tier}")
+        safe_print("\nBuilt-in pools:")
+        for pname, members in OPPONENT_POOLS.items():
+            safe_print(f"  - {pname:<12}: {', '.join(members)}")
+        return 0
+
+    cand_specs = [parse_agent_spec(raw) for raw in (args.candidates or [])]
+    opp_specs = [] if args.pool == "none" else get_pool_specs(args.pool)
+    opp_specs.extend(parse_agent_spec(raw) for raw in (args.add_opponent or []))
+
+    if args.mode == "gauntlet" and not cand_specs:
+        parser.error("gauntlet mode requires at least one --candidates spec (or use --mode round_robin)")
+    if args.mode == "gauntlet" and not opp_specs:
+        parser.error("gauntlet mode requires at least one opponent (--pool or --add-opponent)")
+    if args.mode == "round_robin" and len(cand_specs) + len(opp_specs) < 2:
+        parser.error("round_robin mode requires at least 2 participants")
+
+    preset_cfg = SUITE_PRESETS[args.preset]
+    suites = tuple(args.suites) if args.suites else tuple(preset_cfg["suites"])
+    pairs_per_suite = (
+        int(args.pairs_per_suite)
+        if args.pairs_per_suite is not None
+        else int(preset_cfg["pairs_per_suite"])
+    )
+
+    factory = SimFactory()
+    pairs, suite_manifest = build_benchmark_suites(
+        factory,
+        suites=suites,
+        pairs_per_suite=pairs_per_suite,
+        roster_seed=args.roster_seed,
+        game_seed=args.game_seed,
+        holdout_meta_count=args.holdout_meta_count,
+        team_size=args.team_size,
+    )
+
+    pool_matrix_data = None
+    if args.pool_matrix is not None:
+        pool_matrix_data = json.loads(args.pool_matrix.read_text(encoding="utf-8"))
+
+    baseline_name = args.baseline
+    if baseline_name is not None and baseline_name not in {c.name for c in cand_specs}:
+        try:
+            resolved_base = parse_agent_spec(baseline_name).name
+            if resolved_base in {c.name for c in cand_specs}:
+                baseline_name = resolved_base
+        except ValueError:
+            pass
+
+    result = run_benchmark(
+        candidates=cand_specs,
+        opponents=opp_specs,
+        pairs=pairs,
+        suite_manifest=suite_manifest,
+        mode=args.mode,
+        include_pool_matrix=bool(args.include_pool_matrix),
+        pool_matrix_data=pool_matrix_data,
+        baseline_name=baseline_name,
+        workers=args.workers,
+        device=args.device,
+        max_turns=args.max_turns,
+        adjudicate_cap=bool(args.adjudicate_cap),
+        draw_margin=args.draw_margin,
+        timeout_s=args.timeout_s,
+        progress=not args.quiet,
+    )
+
+    report_md = render_markdown_report(result)
+    safe_print("\n" + report_md)
+
+    if args.out is not None:
+        out_dir = args.out.resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "results.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False),
+            encoding="utf-8",
+        )
+        (out_dir / "report.md").write_text(report_md, encoding="utf-8")
+        if result.get("pool_matrix_export") is not None:
+            (out_dir / "pool_matrix.json").write_text(
+                json.dumps(result["pool_matrix_export"], ensure_ascii=False, indent=2, allow_nan=False),
+                encoding="utf-8",
+            )
+        safe_print(f"Saved benchmark artifacts to {out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

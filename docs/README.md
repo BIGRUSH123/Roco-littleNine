@@ -20,6 +20,7 @@
 |---|---|
 | `docs/博弈-双agent对战记录.md` | 双 agent 对战实验记录 |
 | `docs/训练实验-固定规则对手.md` | 固定 RuleAgentV2 的直接策略 PPO 试验、配对评估协议与结果 |
+| `docs/PVP评估基准-v1口径.md` | PVP Benchmark V1（异构对手池、分层套件、纳什评分与纯胜负口径） |
 | `docs/nrc-对账报告.md` | nrc wiki 数据抓取与对账 |
 | `native/PORTING_NOTES.md` | Rust/Cython 双实现移植说明（含大量 py/rust 对拍细节） |
 | `native/tools/README.md` | 工具索引（现役 / 历史取证脚本，200+ 脚本怎么找） |
