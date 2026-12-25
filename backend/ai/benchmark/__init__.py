@@ -33,6 +33,7 @@ from backend.ai.benchmark.specs import (
     build_agent,
     detect_checkpoint_kind,
     get_pool_specs,
+    load_pool_file,
     parse_agent_spec,
 )
 from backend.ai.benchmark.suites import (
@@ -71,6 +72,7 @@ __all__ = [
     "compute_elo_ratings",
     "detect_checkpoint_kind",
     "get_pool_specs",
+    "load_pool_file",
     "pair_fingerprint",
     "parse_agent_spec",
     "play_single_game",

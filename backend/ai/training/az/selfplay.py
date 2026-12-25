@@ -201,7 +201,7 @@ def _maybe_meta_team(used: set[str], meta_frac: float | None = None,
     rnd = random if rng is None else rng
     if rnd.random() >= (_META_FRAC if meta_frac is None else meta_frac):
         return None, None
-    teams = load_meta_teams()
+    teams = load_meta_teams(split="train") or load_meta_teams()
     if not teams:
         return None, None
     pool = [

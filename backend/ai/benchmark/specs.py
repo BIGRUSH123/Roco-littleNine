@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -455,6 +456,177 @@ def get_pool_specs(pool_name: str) -> list[AgentSpec]:
     return [BUILTIN_OPPONENTS[key] for key in OPPONENT_POOLS[pool_name]]
 
 
+def _resolve_pool_ref(ref: str, pool_dir: Path) -> Path | None:
+    """解析锚点池中的检查点路径：优先按当前工作目录解析，再回退到配置文件同级目录。"""
+    raw_p = Path(ref)
+    if raw_p.exists():
+        return raw_p.resolve()
+    rel_p = (pool_dir / raw_p)
+    if rel_p.exists():
+        return rel_p.resolve()
+    return None
+
+
+def _parse_pool_entry(
+    entry: str | dict[str, Any],
+    pool_dir: Path,
+    *,
+    skip_missing_optional: bool = True,
+) -> tuple[AgentSpec | None, str | None]:
+    """解析锚点池单条配置，返回 (spec, skipped_label)。"""
+    if isinstance(entry, str):
+        text = entry.strip()
+        if not text:
+            raise ValueError("Empty opponent entry in pool file")
+        try:
+            return parse_agent_spec(text), None
+        except ValueError:
+            # 尝试按 pool_dir 相对路径解析 `alias=kind:relpath;opts` 或 `relpath`
+            head, *opts = text.split(";")
+            alias_part = ""
+            if "=" in head and not Path(head).exists():
+                cand_name, rest = head.split("=", 1)
+                if cand_name.strip() and not any(ch in cand_name for ch in ("/", "\\", ":")):
+                    alias_part = f"{cand_name.strip()}="
+                    head = rest.strip()
+            prefix = ""
+            ref_str = head
+            for pfx in ("spire:", "az_mcts:", "az:"):
+                if head.startswith(pfx):
+                    prefix = pfx
+                    ref_str = head[len(pfx):].strip()
+                    break
+            resolved = _resolve_pool_ref(ref_str, pool_dir)
+            if resolved is None:
+                raise
+            rebuilt = f"{alias_part}{prefix}{resolved}"
+            if opts:
+                rebuilt += ";" + ";".join(opts)
+            return parse_agent_spec(rebuilt), None
+
+    if not isinstance(entry, dict):
+        raise ValueError(f"Pool opponent entry must be string or object, got {type(entry).__name__}")
+
+    optional = bool(entry.get("optional", False))
+    name = str(entry.get("name", "")).strip()
+    kind = str(entry.get("kind", "")).strip()
+    ref = str(entry.get("ref", "")).strip()
+    params = dict(entry.get("params") or {})
+
+    if kind in BUILTIN_OPPONENTS and not ref:
+        base = BUILTIN_OPPONENTS[kind]
+        merged = dict(base.params)
+        merged.update(params)
+        return (
+            AgentSpec(
+                name=name or base.name,
+                kind=base.kind,
+                ref=base.ref,
+                params=merged,
+                style_tag=str(entry.get("style_tag", base.style_tag)),
+                budget_tier=str(entry.get("budget_tier", base.budget_tier)),
+            ),
+            None,
+        )
+
+    if not ref:
+        raise ValueError(f"Pool entry '{name or kind or entry}' requires 'ref' or a built-in 'kind'")
+
+    resolved = _resolve_pool_ref(ref, pool_dir)
+    if resolved is None:
+        if optional and skip_missing_optional:
+            return None, name or ref
+        raise FileNotFoundError(f"Anchor checkpoint not found for pool entry '{name or ref}': {ref}")
+
+    eff_kind = kind or detect_checkpoint_kind(resolved)
+    opts = dict(params)
+    if eff_kind == "az_mcts":
+        sims = int(opts.get("sims", 32))
+        opts.setdefault("sims", sims)
+        opts.setdefault("leaf_value_weight", 0.0)
+        default_budget = f"mcts-{sims}"
+        default_style = "neural_mcts"
+    elif eff_kind == "spire":
+        opts.setdefault("stochastic", False)
+        opts.setdefault("mask_opp_bench", False)
+        default_budget = "0-sim-neural"
+        default_style = "neural_spire"
+    elif eff_kind == "az":
+        opts.setdefault("stochastic", False)
+        default_budget = "0-sim-neural"
+        default_style = "neural_az"
+    else:
+        raise ValueError(f"Unsupported pool entry kind: '{eff_kind}'")
+
+    default_name = f"{resolved.parent.name}/{resolved.stem}" if resolved.parent.name else resolved.stem
+    return (
+        AgentSpec(
+            name=name or default_name,
+            kind=eff_kind,
+            ref=str(resolved),
+            params=opts,
+            style_tag=str(entry.get("style_tag", default_style)),
+            budget_tier=str(entry.get("budget_tier", default_budget)),
+        ),
+        None,
+    )
+
+
+def load_pool_file(
+    path: str | Path,
+    *,
+    skip_missing_optional: bool = True,
+) -> tuple[list[AgentSpec], dict[str, Any]]:
+    """从 JSON 配置文件加载可配置的神经/混合锚点对手池。"""
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Pool config file not found: {p}")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Pool file {p} must contain a JSON object")
+
+    pool_dir = p.resolve().parent
+    specs_by_name: dict[str, AgentSpec] = {}
+    ordered_specs: list[AgentSpec] = []
+
+    def _add(sp: AgentSpec) -> None:
+        if sp.name in specs_by_name:
+            if specs_by_name[sp.name] != sp:
+                raise ValueError(f"Duplicate opponent name '{sp.name}' with conflicting specs in {p}")
+            return
+        specs_by_name[sp.name] = sp
+        ordered_specs.append(sp)
+
+    base_pool = data.get("base_pool")
+    if base_pool and str(base_pool).lower() != "none":
+        for sp in get_pool_specs(str(base_pool)):
+            _add(sp)
+
+    raw_opponents = data.get("opponents") or []
+    if not isinstance(raw_opponents, list):
+        raise ValueError(f"'opponents' in {p} must be a list")
+
+    skipped_optional: list[str] = []
+    for entry in raw_opponents:
+        sp, skipped = _parse_pool_entry(
+            entry, pool_dir, skip_missing_optional=skip_missing_optional
+        )
+        if skipped is not None:
+            skipped_optional.append(skipped)
+        elif sp is not None:
+            _add(sp)
+
+    meta = {
+        "pool_name": str(data.get("pool_name", p.stem)),
+        "description": str(data.get("description", "")),
+        "source_path": str(p.resolve()),
+        "base_pool": str(base_pool) if base_pool else "none",
+        "loaded_count": len(ordered_specs),
+        "skipped_optional": skipped_optional,
+    }
+    return ordered_specs, meta
+
+
 def detect_checkpoint_kind(path: str | Path) -> str:
     """探测 .pt 检查点属于 SpireBattleNet 还是 ModularBattleNet（AZ）。"""
     import torch
@@ -793,5 +965,6 @@ __all__ = [
     "build_agent",
     "detect_checkpoint_kind",
     "get_pool_specs",
+    "load_pool_file",
     "parse_agent_spec",
 ]

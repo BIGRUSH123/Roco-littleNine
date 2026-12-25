@@ -565,6 +565,7 @@ def run_benchmark(
     suite_manifest: dict[str, Any],
     mode: str = "gauntlet",
     include_pool_matrix: bool = False,
+    include_cand_h2h: bool = False,
     pool_matrix_data: dict[str, Any] | None = None,
     baseline_name: str | None = None,
     workers: int = 1,
@@ -660,6 +661,14 @@ def run_benchmark(
             for i in range(len(opp_names_unique)):
                 for j in range(i + 1, len(opp_names_unique)):
                     n1, n2 = opp_names_unique[i], opp_names_unique[j]
+                    if (n1, n2) in cached_matrix_scores:
+                        continue
+                    _add_edge(n1, n2)
+        if include_cand_h2h:
+            cand_names_unique = list(dict.fromkeys(c.name for c in candidates))
+            for i in range(len(cand_names_unique)):
+                for j in range(i + 1, len(cand_names_unique)):
+                    n1, n2 = cand_names_unique[i], cand_names_unique[j]
                     if (n1, n2) in cached_matrix_scores:
                         continue
                     _add_edge(n1, n2)
@@ -1030,6 +1039,8 @@ def run_benchmark(
             "timeouts excluded from paired score). Action style diagnostics carry 0.0 scoring weight."
         ),
         "mode": mode,
+        "include_pool_matrix": bool(include_pool_matrix),
+        "include_cand_h2h": bool(include_cand_h2h),
         "adjudicate_cap": bool(adjudicate_cap),
         "draw_margin": float(draw_margin),
         "max_turns": int(max_turns),
@@ -1054,6 +1065,34 @@ def run_benchmark(
         "dump_losses": dump_losses_n,
     }
 
+    cand_h2h_report: dict[str, Any] | None = None
+    if mode == "gauntlet" and include_cand_h2h:
+        cand_unique = list(dict.fromkeys(c.name for c in candidates))
+        if len(cand_unique) >= 2:
+            h2h_mat = _build_matrix(cand_unique)
+            h2h_per_pair: dict[str, dict[str, Any]] = {}
+            for c1 in cand_unique:
+                for c2 in cand_unique:
+                    if c1 == c2:
+                        continue
+                    summ = pair_summaries.get(c1, {}).get(c2)
+                    if summ is not None:
+                        h2h_per_pair.setdefault(c1, {})[c2] = summ
+            h2h_nash = None
+            h2h_elo = None
+            if np.isfinite(h2h_mat).all():
+                h2h_nash = solve_symmetric_nash(cand_unique, h2h_mat)
+                h2h_elo = compute_elo_ratings(
+                    cand_unique, h2h_mat, games_per_pair=float(len(pairs) * 2)
+                )
+            cand_h2h_report = {
+                "names": cand_unique,
+                "matrix": h2h_nash["matrix"] if h2h_nash is not None else None,
+                "nash": h2h_nash,
+                "elo": h2h_elo,
+                "per_pair": h2h_per_pair,
+            }
+
     global_side_bias = summarize_side_bias(list(engine_side_groups.values()))
     typical_losses: dict[str, list[dict[str, Any]]] = {}
     if dump_losses_n > 0:
@@ -1076,6 +1115,7 @@ def run_benchmark(
         "ranking": ranking,
         "primary_metric": primary_metric,
         "candidates": candidate_reports,
+        "cand_h2h": cand_h2h_report,
         "side_bias": global_side_bias,
         "nash": nash_report,
         "elo": elo_ratings,

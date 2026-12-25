@@ -20,7 +20,13 @@ import random
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from backend.ai.datasets.meta_teams import item_from_team, load_meta_teams, spec_from_team
+from backend.ai.datasets.meta_teams import (
+    item_from_team,
+    load_meta_teams,
+    perturb_team_specs,
+    spec_from_team,
+    split_meta_teams,
+)
 from backend.ai.training.az.selfplay import _load_sprite_skills, _random_teams
 from backend.sim.player import Item
 
@@ -33,24 +39,25 @@ ALL_SUITES: tuple[str, ...] = (
     "meta_asymmetric",
     "meta_holdout",
     "meta_mirror",
+    "meta_perturbed",
     "ood_random",
 )
 
 SUITE_PRESETS: dict[str, dict[str, Any]] = {
     "smoke": {
-        "suites": ("meta_asymmetric", "meta_holdout", "meta_mirror", "ood_random"),
+        "suites": ALL_SUITES,
         "pairs_per_suite": 2,
     },
     "quick": {
-        "suites": ("meta_asymmetric", "meta_holdout", "meta_mirror", "ood_random"),
+        "suites": ALL_SUITES,
         "pairs_per_suite": 8,
     },
     "standard": {
-        "suites": ("meta_asymmetric", "meta_holdout", "meta_mirror", "ood_random"),
+        "suites": ALL_SUITES,
         "pairs_per_suite": 16,
     },
     "full": {
-        "suites": ("meta_asymmetric", "meta_holdout", "meta_mirror", "ood_random"),
+        "suites": ALL_SUITES,
         "pairs_per_suite": 32,
     },
 }
@@ -61,6 +68,7 @@ _SUITE_SEED_OFFSET: dict[str, int] = {
     "meta_holdout": 20011,
     "meta_mirror": 30013,
     "ood_random": 40009,
+    "meta_perturbed": 50021,
 }
 
 
@@ -142,10 +150,14 @@ def build_benchmark_suites(
     if len(meta_teams) < 4:
         raise ValueError(f"Expected at least 4 meta teams for V1 benchmark, got {len(meta_teams)}")
 
-    holdout_n = max(2, min(int(holdout_meta_count), len(meta_teams) - 2))
-    holdout_start = len(meta_teams) - holdout_n
-    holdout_teams = meta_teams[holdout_start:]
-    core_teams = meta_teams[:holdout_start]
+    use_explicit = int(holdout_meta_count) == DEFAULT_HOLDOUT_META_COUNT
+    core_teams, holdout_teams, holdout_indices, split_mode = split_meta_teams(
+        meta_teams,
+        fallback_holdout_count=holdout_meta_count,
+        use_explicit_split=use_explicit,
+    )
+    holdout_idx_set = set(holdout_indices)
+    core_indices = [i for i in range(len(meta_teams)) if i not in holdout_idx_set]
     sprite_skills = _load_sprite_skills()
 
     pairs: list[MatchupPair] = []
@@ -216,8 +228,8 @@ def build_benchmark_suites(
 
         elif suite == "meta_mirror":
             # 优先轮询留出队再覆盖全量队，保证每套镜像都不重复堆同一支队
-            holdout_order = list(range(holdout_start, len(meta_teams)))
-            core_order = list(range(0, holdout_start))
+            holdout_order = list(holdout_indices)
+            core_order = list(core_indices)
             s_rng.shuffle(holdout_order)
             s_rng.shuffle(core_order)
             order = holdout_order + core_order
@@ -244,6 +256,38 @@ def build_benchmark_suites(
                         item_a=item_a,
                         item_b=item_b,
                         mirror=True,
+                    )
+                )
+                global_pair_id += 1
+
+        elif suite == "meta_perturbed":
+            # 熟悉精灵 + 陌生合法配招/性格/努力值微扰动（优先覆盖留出队与全量 Meta 队）
+            idx_pairs = _asymmetric_index_pairs(len(meta_teams), pairs_per_suite, s_rng)
+            for s_idx, (ia_idx, ib_idx) in enumerate(idx_pairs):
+                p_seed = s_rng.randrange(1, 2**30)
+                b_seed = g_rng.randrange(1, 2**30)
+                prng = random.Random(p_seed)
+                raw_a, _, name_a = _build_meta_side(meta_teams[ia_idx], prng, team_size)
+                raw_b, _, name_b = _build_meta_side(meta_teams[ib_idx], prng, team_size)
+                team_a = perturb_team_specs(raw_a, sprite_skills, prng)
+                team_b = perturb_team_specs(raw_b, sprite_skills, prng)
+                item_a = item_from_team(meta_teams[ia_idx], specs=team_a) or Item.wish()
+                item_b = item_from_team(meta_teams[ib_idx], specs=team_b) or Item.wish()
+                suite_pairs.append(
+                    MatchupPair(
+                        pair_id=global_pair_id,
+                        suite=suite,
+                        suite_index=s_idx,
+                        roster_seed=p_seed,
+                        battle_seed=b_seed,
+                        lineup_hash=compute_lineup_hash(team_a, team_b, item_a, item_b),
+                        team_name_a=f"{name_a} [perturbed]" if name_a else "",
+                        team_name_b=f"{name_b} [perturbed]" if name_b else "",
+                        team_a=team_a,
+                        team_b=team_b,
+                        item_a=item_a,
+                        item_b=item_b,
+                        mirror=False,
                     )
                 )
                 global_pair_id += 1
@@ -301,7 +345,8 @@ def build_benchmark_suites(
         "roster_seed": int(roster_seed),
         "game_seed": int(game_seed),
         "team_size": team_size,
-        "holdout_meta_indices": list(range(holdout_start, len(meta_teams))),
+        "holdout_split_mode": split_mode,
+        "holdout_meta_indices": list(holdout_indices),
         "holdout_meta_names": [str(t.get("name", "")) for t in holdout_teams],
         "suite_breakdown": suite_meta,
         "suite_fingerprint_sha256": suite_fingerprint,

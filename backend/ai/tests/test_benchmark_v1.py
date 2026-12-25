@@ -689,5 +689,209 @@ def test_edge_cache_resume_and_incremental_candidate_addition(
     assert r4["manifest"]["executed_pairs"] == 3
 
 
+def test_load_pool_file_and_candidate_h2h_isolation(sim_factory: SimFactory, tmp_path: Path):
+    """验证可配置神经锚点池 JSON 加载，以及 --include-cand-h2h 不漂移主榜池锚定分。"""
+    from backend.ai.benchmark.specs import load_pool_file
+
+    spire_path = tmp_path / "anchor_spire.pt"
+    az_path = tmp_path / "anchor_az.pt"
+    SpireBattleNet(d_model=16, num_layers=1, nhead=2).save(str(spire_path))
+    ModularBattleNet(trunk_dim=32, num_blocks=1).save(str(az_path))
+
+    pool_json = tmp_path / "v2_ladder.json"
+    pool_json.write_text(
+        json.dumps(
+            {
+                "pool_name": "v2_ladder_test",
+                "base_pool": "v1_fast",
+                "opponents": [
+                    f"anchor_spire={spire_path.name}",
+                    {
+                        "name": "anchor_az_mcts",
+                        "kind": "az_mcts",
+                        "ref": az_path.name,
+                        "params": {"sims": 4, "leaf_value_weight": 0.0},
+                    },
+                    {
+                        "name": "missing_optional",
+                        "kind": "spire",
+                        "ref": "nonexistent_checkpoint.pt",
+                        "optional": True,
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    specs, meta = load_pool_file(pool_json)
+    names = [s.name for s in specs]
+    assert "max_damage" in names  # 继承自 base_pool=v1_fast
+    assert "anchor_spire" in names
+    assert "anchor_az_mcts" in names
+    assert "missing_optional" not in names
+    assert meta["skipped_optional"] == ["missing_optional"]
+    az_entry = next(s for s in specs if s.name == "anchor_az_mcts")
+    assert az_entry.params["sims"] == 4
+    assert az_entry.budget_tier == "mcts-4"
+
+    # 必需锚点缺失必须报错，禁止静默降级
+    strict_json = tmp_path / "strict_missing.json"
+    strict_json.write_text(
+        json.dumps({"opponents": [{"name": "req", "kind": "spire", "ref": "missing.pt"}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(FileNotFoundError):
+        load_pool_file(strict_json)
+
+    # 验证 --include-cand-h2h：产出候选间 H2H 矩阵/Nash/Elo，同时主榜池锚定分完全不漂移
+    pairs, suite_manifest = build_benchmark_suites(
+        sim_factory,
+        suites=("meta_mirror",),
+        pairs_per_suite=1,
+        roster_seed=717,
+        game_seed=818,
+        team_size=3,
+    )
+    cand_a = BUILTIN_OPPONENTS["max_damage"]
+    cand_b = BUILTIN_OPPONENTS["rule_v2_greedy"]
+    opps = [BUILTIN_OPPONENTS["style_ev_switch"], BUILTIN_OPPONENTS["style_adaptive_counter"]]
+    cache_dir = tmp_path / "h2h_cache"
+
+    r_no_h2h = run_benchmark(
+        candidates=[cand_a],
+        opponents=opps,
+        pairs=pairs,
+        suite_manifest=suite_manifest,
+        mode="gauntlet",
+        include_pool_matrix=True,
+        workers=1,
+        max_turns=20,
+        cache_path=cache_dir,
+        progress=False,
+    )
+    r_h2h = run_benchmark(
+        candidates=[cand_a, cand_b],
+        opponents=opps,
+        pairs=pairs,
+        suite_manifest=suite_manifest,
+        mode="gauntlet",
+        include_pool_matrix=True,
+        include_cand_h2h=True,
+        workers=1,
+        max_turns=20,
+        cache_path=cache_dir,
+        progress=False,
+    )
+    assert r_h2h["cand_h2h"] is not None
+    assert r_h2h["cand_h2h"]["names"] == ["max_damage", "rule_v2_greedy"]
+    assert r_h2h["cand_h2h"]["nash"] is not None
+    assert r_h2h["cand_h2h"]["elo"] is not None
+    assert "rule_v2_greedy" in r_h2h["cand_h2h"]["per_pair"]["max_damage"]
+    # 主榜对固定池的 Mean WR 与 Pool Nash WR 严禁因加入 cand_b / 开启 H2H 而漂移
+    assert r_h2h["candidates"]["max_damage"]["mean_score"] == pytest.approx(
+        r_no_h2h["candidates"]["max_damage"]["mean_score"]
+    )
+    assert r_h2h["candidates"]["max_damage"]["pool_nash_score"] == pytest.approx(
+        r_no_h2h["candidates"]["max_damage"]["pool_nash_score"]
+    )
+    md = render_markdown_report(r_h2h)
+    assert "Candidate Head-to-Head" in md
+    assert json.dumps(r_h2h, allow_nan=False)
+
+
+def test_meta_teams_strict_holdout_isolation_and_perturbed_suite(sim_factory: SimFactory):
+    """验证 meta_teams.json 训练/留出严格隔离，以及 meta_perturbed 合法配招扰动可真实建局对弈。"""
+    import random
+
+    from backend.ai.benchmark.runner import play_single_game
+    from backend.ai.datasets.meta_teams import (
+        load_meta_teams,
+        perturb_team_specs,
+        resolve_entry_name,
+        spec_from_team,
+        validate_meta_teams,
+    )
+    from backend.ai.training.az.selfplay import _load_sprite_skills
+
+    # 1) meta_teams.json 显式 split 严格互斥且全覆盖，且跨 split 无重名或 >=5/6 近似同队泄漏
+    all_teams = load_meta_teams()
+    train_teams = load_meta_teams(split="train")
+    holdout_teams = load_meta_teams(split="holdout")
+    assert len(all_teams) == 41
+    assert len(train_teams) == 33
+    assert len(holdout_teams) == 8
+    assert len(train_teams) + len(holdout_teams) == len(all_teams)
+    train_names = {t["name"] for t in train_teams}
+    holdout_names = {t["name"] for t in holdout_teams}
+    assert train_names.isdisjoint(holdout_names)
+    for t_tr in train_teams:
+        sp_tr = {resolve_entry_name(s["name"])[1] for s in t_tr["sprites"]}
+        for t_ho in holdout_teams:
+            sp_ho = {resolve_entry_name(s["name"])[1] for s in t_ho["sprites"]}
+            assert len(sp_tr & sp_ho) <= 4, f"Near-duplicate leak: {t_tr['name']} vs {t_ho['name']}"
+
+    sprite_skills = _load_sprite_skills()
+    assert validate_meta_teams(all_teams, sprite_skills) == []
+
+    # 2) benchmark 套件严格按 explicit_tag 切分，且 meta_asymmetric 与 meta_holdout 零重叠
+    pairs, manifest = build_benchmark_suites(
+        sim_factory,
+        suites=("meta_asymmetric", "meta_holdout", "meta_perturbed"),
+        pairs_per_suite=2,
+        roster_seed=909,
+        game_seed=1010,
+        team_size=4,
+    )
+    assert manifest["holdout_split_mode"] == "explicit_tag"
+    assert set(manifest["holdout_meta_names"]) == holdout_names
+
+    asym_pairs = [p for p in pairs if p.suite == "meta_asymmetric"]
+    hold_pairs = [p for p in pairs if p.suite == "meta_holdout"]
+    pert_pairs = [p for p in pairs if p.suite == "meta_perturbed"]
+    assert len(asym_pairs) == 2 and len(hold_pairs) == 2 and len(pert_pairs) == 2
+
+    for p in asym_pairs:
+        assert p.team_name_a in train_names and p.team_name_b in train_names
+    for p in hold_pairs:
+        assert p.team_name_a in holdout_names and p.team_name_b in holdout_names
+
+    # 3) perturb_team_specs 真实改变配招/性格/努力值，同时保持物种与血脉合法，并可跑通完整对局
+    raw_specs, _ = spec_from_team(all_teams[0], rng=random.Random(42))
+    pert_specs = perturb_team_specs(
+        raw_specs,
+        sprite_skills,
+        random.Random(42),
+        skill_swaps_per_sprite=1,
+        nature_perturb_prob=1.0,
+        iv_perturb_prob=1.0,
+    )
+    assert [s["name"] for s in pert_specs] == [s["name"] for s in raw_specs]
+    assert [s.get("bloodline") for s in pert_specs] == [s.get("bloodline") for s in raw_specs]
+    assert any(p["skills"] != r["skills"] for p, r in zip(pert_specs, raw_specs, strict=True))
+    assert any(p["nature"] != r["nature"] for p, r in zip(pert_specs, raw_specs, strict=True))
+    assert any(p["iv"] != r["iv"] for p, r in zip(pert_specs, raw_specs, strict=True))
+
+    # 4) meta_perturbed 套件产出的对位可无报错构建并完成真实对弈
+    from backend.ai.benchmark.runner import ModelCache
+
+    sample_pair = pert_pairs[0]
+    assert sample_pair.team_name_a.endswith("[perturbed]")
+    assert sample_pair.team_name_b.endswith("[perturbed]")
+    row = play_single_game(
+        BUILTIN_OPPONENTS["max_damage"],
+        BUILTIN_OPPONENTS["rule_v2_greedy"],
+        sample_pair,
+        factory=sim_factory,
+        model_cache=ModelCache(),
+        max_turns=15,
+    )
+    assert row["suite"] == "meta_perturbed"
+    assert row["score_a"] in (0.0, 0.5, 1.0)
+    assert row["score_b"] in (0.0, 0.5, 1.0)
+
+
+
+
 
 

@@ -56,8 +56,20 @@ def meta_teams_path(path: str | Path | None = None) -> Path:
     return Path(env) if env else DEFAULT_META_TEAMS_PATH
 
 
-def load_meta_teams(path: str | Path | None = None) -> list[dict]:
-    """加载 meta 队伍列表；文件不存在返回 []（训练自动退化为纯随机采样）。"""
+def load_meta_teams(
+    path: str | Path | None = None,
+    *,
+    split: str | None = None,
+) -> list[dict]:
+    """加载 meta 队伍列表；文件不存在返回 []（训练自动退化为纯随机采样）。
+
+    Args:
+        path: 可选 JSON 路径；未传时遵循 `ROCO_META_TEAMS` 环境变量或默认路径。
+        split: 可选划分过滤：
+            - `None` / `"all"`: 返回全部队伍（保持原始顺序，兼容历史下标索引）；
+            - `"train"`: 仅返回非 `"holdout"` 队伍（无 `split` 字段的队伍默认归入 train）；
+            - `"holdout"`: 仅返回显式标注 `"split": "holdout"` 的留出评测队伍。
+    """
     p = meta_teams_path(path)
     if not p.exists():
         return []
@@ -65,11 +77,54 @@ def load_meta_teams(path: str | Path | None = None) -> list[dict]:
     mtime = p.stat().st_mtime
     cached = _CACHE.get(key)
     if cached is not None and cached[0] == mtime:
-        return cached[1]
-    data = json.loads(p.read_text(encoding="utf-8"))
-    teams = data.get("teams", [])
-    _CACHE[key] = (mtime, teams)
-    return teams
+        teams = cached[1]
+    else:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        teams = data.get("teams", [])
+        _CACHE[key] = (mtime, teams)
+
+    if split is None or split == "all":
+        return list(teams)
+    if split == "train":
+        return [t for t in teams if str(t.get("split", "train")).lower() != "holdout"]
+    if split == "holdout":
+        return [t for t in teams if str(t.get("split", "")).lower() == "holdout"]
+    raise ValueError(f"Unknown meta teams split '{split}'. Expected None, 'all', 'train', or 'holdout'.")
+
+
+def split_meta_teams(
+    teams: list[dict],
+    *,
+    fallback_holdout_count: int = 8,
+    use_explicit_split: bool = True,
+) -> tuple[list[dict], list[dict], list[int], str]:
+    """将 Meta 队伍列表划分为 `(train_teams, holdout_teams, holdout_indices, split_mode)`。
+
+    优先使用 `meta_teams.json` 中的显式 `"split": "holdout"` 标注（保证训练侧
+    `load_meta_teams(split="train")` 与评测侧 `meta_holdout` 严格零泄漏）；
+    若未标注或调用方显式指定自定义 `fallback_holdout_count`（`use_explicit_split=False`），
+    回退到末尾 `fallback_holdout_count` 支队的旧切片规则。
+    """
+    n = len(teams)
+    if n < 4:
+        raise ValueError(f"Expected at least 4 meta teams to split, got {n}")
+
+    if use_explicit_split:
+        explicit_holdout_indices = [
+            i for i, t in enumerate(teams) if str(t.get("split", "")).lower() == "holdout"
+        ]
+        if 2 <= len(explicit_holdout_indices) <= n - 2:
+            holdout_set = set(explicit_holdout_indices)
+            train_teams = [t for i, t in enumerate(teams) if i not in holdout_set]
+            holdout_teams = [teams[i] for i in explicit_holdout_indices]
+            return train_teams, holdout_teams, explicit_holdout_indices, "explicit_tag"
+
+    holdout_n = min(max(2, int(fallback_holdout_count)), max(2, n // 2))
+    holdout_indices = list(range(n - holdout_n, n))
+    train_teams = list(teams[: n - holdout_n])
+    holdout_teams = list(teams[n - holdout_n :])
+    return train_teams, holdout_teams, holdout_indices, "tail_slice"
+
 
 
 def validate_meta_teams(
@@ -374,3 +429,71 @@ def _all_natures() -> list[str]:
     from backend.common.nature import NATURE_TABLE
 
     return list(NATURE_TABLE)
+
+
+def perturb_team_specs(
+    specs: list[dict],
+    sprite_skills: dict[str, list[str]],
+    rng: random.Random,
+    *,
+    skill_swaps_per_sprite: int = 1,
+    nature_perturb_prob: float = 0.5,
+    iv_perturb_prob: float = 0.5,
+) -> list[dict]:
+    """对 Meta 队伍 spec 做合法配招/性格/努力值微扰动（用于 `meta_perturbed` 基准套件）。
+
+    设计目标：保持相同精灵阵容与血脉（含「首领」血脉），仅在精灵合法技能池内
+    替换部分技能并按概率微调性格与 1 项满努力值，检验模型面对“熟面孔陌生配招”时
+    是否真正读懂状态编码与技能语义，而非死记固定 Meta 套路。
+    """
+    all_natures = _all_natures()
+    perturbed: list[dict] = []
+
+    for spec in specs:
+        new_spec = {
+            "name": spec["name"],
+            "skills": list(spec.get("skills") or []),
+            "nature": spec.get("nature", ""),
+            "iv": dict(spec.get("iv") or {}),
+        }
+        bloodline = str(spec.get("bloodline", "") or "")
+        if bloodline:
+            new_spec["bloodline"] = bloodline
+
+        spec_name = str(spec["name"])
+        _disp, engine_name, _rewritten = resolve_entry_name(spec_name)
+
+        # 1) 合法技能替换（精灵技能池 ∪ 当前血脉技能）
+        base_pool = sprite_skills.get(spec_name) or sprite_skills.get(engine_name) or []
+        legal_pool = set(base_pool) | _bloodline_skill_names(engine_name, bloodline)
+        cur_skills = new_spec["skills"]
+        unused_skills = sorted(legal_pool - set(cur_skills))
+        swaps = min(max(0, int(skill_swaps_per_sprite)), len(cur_skills), len(unused_skills))
+        if swaps > 0:
+            slot_indices = rng.sample(range(len(cur_skills)), swaps)
+            replacements = rng.sample(unused_skills, swaps)
+            for idx, repl in zip(slot_indices, replacements, strict=True):
+                cur_skills[idx] = repl
+
+        # 2) 性格微扰动
+        cur_nature = new_spec["nature"]
+        if all_natures and rng.random() < float(nature_perturb_prob):
+            alt_natures = [n for n in all_natures if n != cur_nature]
+            if alt_natures:
+                new_spec["nature"] = rng.choice(alt_natures)
+
+        # 3) 努力值（IV）微扰动：将 1 项拉满属性置 0，并将 1 项 0 属性拉满
+        iv_map = new_spec["iv"]
+        if iv_map and rng.random() < float(iv_perturb_prob):
+            high_keys = sorted(k for k, v in iv_map.items() if int(v) > 0)
+            low_keys = sorted(k for k, v in iv_map.items() if int(v) == 0)
+            if high_keys and low_keys:
+                drop_k = rng.choice(high_keys)
+                add_k = rng.choice(low_keys)
+                iv_map[add_k] = iv_map[drop_k]
+                iv_map[drop_k] = 0
+
+        perturbed.append(new_spec)
+
+    return perturbed
+

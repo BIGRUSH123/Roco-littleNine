@@ -42,6 +42,7 @@ from backend.ai.benchmark.specs import (
     BUILTIN_OPPONENTS,
     OPPONENT_POOLS,
     get_pool_specs,
+    load_pool_file,
     parse_agent_spec,
 )
 from backend.ai.benchmark.suites import (
@@ -245,6 +246,44 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             )
         lines.append("")
 
+    # ── 4.5 Candidate Head-to-Head (--include-cand-h2h) ──
+    cand_h2h = result.get("cand_h2h")
+    if cand_h2h is not None:
+        h_names: list[str] = cand_h2h["names"]
+        h_per_pair: dict[str, dict[str, Any]] = cand_h2h.get("per_pair", {})
+        h_nash = cand_h2h.get("nash")
+        h_elo = cand_h2h.get("elo")
+        lines.append("## 4.5 Candidate Head-to-Head (`--include-cand-h2h`)")
+        lines.append("")
+        lines.append(
+            "> 主榜 `Mean WR` / `Pool Nash WR` 仍严格锚定于固定对手池，不受同批候选影响；"
+            "本节专门展示候选之间的直接强强交手结果。"
+        )
+        lines.append("")
+        lines.append("| Candidate A | vs Candidate B | A Score | Pair-Bootstrap 95% CI | W/D/L | Pairs | AvgT |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- |")
+        for i in range(len(h_names)):
+            for j in range(i + 1, len(h_names)):
+                c1, c2 = h_names[i], h_names[j]
+                s = h_per_pair.get(c1, {}).get(c2)
+                if s is None:
+                    continue
+                wdl = f"{s['wins']}/{s['draws']}/{s['losses']}"
+                lines.append(
+                    f"| `{c1}` | `{c2}` | {_fmt_pct(s['score'])} | {_fmt_ci(s['ci95'])} | "
+                    f"{wdl} | {s['complete_pairs']} | {s['avg_turns']:.1f} |"
+                )
+        lines.append("")
+        if h_nash is not None and h_elo is not None:
+            lines.append("| Candidate | H2H Nash WR | H2H Nash Wt | H2H Elo |")
+            lines.append("| --- | --- | --- | --- |")
+            for cn in sorted(h_names, key=lambda x: (-h_nash["nash_scores"][x], -h_elo[x], x)):
+                lines.append(
+                    f"| `{cn}` | {_fmt_pct(h_nash['nash_scores'][cn])} | "
+                    f"{h_nash['nash_weights'][cn] * 100:.1f}% | {h_elo[cn]:.0f} |"
+                )
+            lines.append("")
+
     # ── 5. Cross-Table & Nash Equilibrium ──
     if nash is not None:
         m_names: list[str] = nash["names"]
@@ -365,9 +404,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--pool",
-        default="v1_default",
+        default=None,
         choices=(*sorted(OPPONENT_POOLS), "none"),
-        help="Frozen built-in opponent pool (default: v1_default; use 'none' for custom-only).",
+        help="Frozen built-in opponent pool (default: v1_default when --pool-file is unset; use 'none' for custom-only).",
+    )
+    ap.add_argument(
+        "--pool-file",
+        type=Path,
+        default=None,
+        help="JSON config file defining a frozen neural/mixed anchor opponent pool.",
     )
     ap.add_argument(
         "--add-opponent",
@@ -384,6 +429,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--include-pool-matrix",
         action="store_true",
         help="In gauntlet mode, also run pool-vs-pool pairs so Nash Average & Elo are computed.",
+    )
+    ap.add_argument(
+        "--include-cand-h2h",
+        action="store_true",
+        help="In gauntlet mode, also run pairwise candidate-vs-candidate matches and report H2H matrix/Nash/Elo.",
     )
     ap.add_argument(
         "--pool-matrix",
@@ -466,8 +516,31 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     cand_specs = [parse_agent_spec(raw) for raw in (args.candidates or [])]
-    opp_specs = [] if args.pool == "none" else get_pool_specs(args.pool)
-    opp_specs.extend(parse_agent_spec(raw) for raw in (args.add_opponent or []))
+    opp_specs = []
+    seen_opp: dict[str, Any] = {}
+
+    def _append_opp(sp) -> None:
+        if sp.name in seen_opp:
+            if seen_opp[sp.name] != sp:
+                parser.error(f"Duplicate opponent name '{sp.name}' with conflicting specs")
+            return
+        seen_opp[sp.name] = sp
+        opp_specs.append(sp)
+
+    eff_pool = args.pool if args.pool is not None else ("none" if args.pool_file is not None else "v1_default")
+    if eff_pool != "none":
+        for sp in get_pool_specs(eff_pool):
+            _append_opp(sp)
+    if args.pool_file is not None:
+        file_specs, pool_meta = load_pool_file(args.pool_file)
+        for sp in file_specs:
+            _append_opp(sp)
+        if pool_meta.get("skipped_optional") and not args.quiet:
+            safe_print(
+                f"[pool-file] Skipped missing optional anchors: {', '.join(pool_meta['skipped_optional'])}"
+            )
+    for raw in (args.add_opponent or []):
+        _append_opp(parse_agent_spec(raw))
 
     if args.mode == "gauntlet" and not cand_specs:
         parser.error("gauntlet mode requires at least one --candidates spec (or use --mode round_robin)")
@@ -515,6 +588,7 @@ def main(argv: list[str] | None = None) -> int:
         suite_manifest=suite_manifest,
         mode=args.mode,
         include_pool_matrix=bool(args.include_pool_matrix),
+        include_cand_h2h=bool(args.include_cand_h2h),
         pool_matrix_data=pool_matrix_data,
         baseline_name=baseline_name,
         workers=args.workers,

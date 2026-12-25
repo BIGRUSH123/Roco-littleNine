@@ -277,7 +277,7 @@ def build_roster_pool(
     team_size = max(1, min(6, int(team_size)))
 
     if roster_mode in ("meta_mirror", "meta_cross", "mixed"):
-        meta = load_meta_teams()
+        meta = load_meta_teams(split="train") or load_meta_teams()
         min_holdout = 6 if roster_mode == "mixed" else 2
         if len(meta) < min_holdout + 2:
             raise ValueError(f"meta_teams 只有 {len(meta)} 支队，不足以切分训练与留出集")
