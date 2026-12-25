@@ -54,6 +54,22 @@ DEFAULT_VALUE_SIGMA_RATIO = 0.75
 NUM_OPP_ACTIONS = 16  # 对手技能 0..9 + 对手换宠 10..14 + 对手聚能 15
 DEFAULT_SECOND_PASS_LAYERS = 1
 
+POLICY_HEAD_LEGACY = "legacy"
+POLICY_HEAD_UNIFIED = "unified_pointer"
+SUPPORTED_POLICY_HEADS = (POLICY_HEAD_LEGACY, POLICY_HEAD_UNIFIED)
+
+# SpireNet 风格统一候选动作类型枚举（0 = PAD，兼容变长/固定上限 Padding 候选表）
+CAND_TYPE_PAD = 0
+CAND_TYPE_SKILL = 1
+CAND_TYPE_VOLUNTARY_SWITCH = 2
+CAND_TYPE_REPLACEMENT_SWITCH = 3
+CAND_TYPE_GATHER = 4
+CAND_TYPE_WISH = 5
+CAND_TYPE_LEADER_FORM = 6
+CAND_TYPE_LEAD_SELECT = 7
+NUM_CAND_TYPES = 8
+CAND_FEAT_DIM = 6
+
 
 def symlog(x: torch.Tensor) -> torch.Tensor:
     """对称对数缩放：sign(x) * ln(1 + |x|)。"""
@@ -206,6 +222,57 @@ class ZeroInitRefinementLayer(nn.Module):
         return x
 
 
+class UnifiedPointerHead(nn.Module):
+    """SpireNet 风格统一候选动作指针打分头：按 (type, src, tgt, src⊙tgt, ctx, feat) 统一打分。"""
+
+    def __init__(
+        self,
+        d_model: int,
+        *,
+        num_types: int = NUM_CAND_TYPES,
+        cand_feat_dim: int = CAND_FEAT_DIM,
+    ):
+        super().__init__()
+        d_type = max(16, d_model // 4)
+        self.type_emb = nn.Embedding(num_types, d_type, padding_idx=0)
+        self.feat_proj = nn.Linear(cand_feat_dim, d_type)
+        in_dim = d_model * 4 + d_type * 2
+        mid_dim = max(32, d_model // 2)
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, d_model),
+            nn.LayerNorm(d_model),
+            nn.GELU(),
+            nn.Linear(d_model, mid_dim),
+            nn.LayerNorm(mid_dim),
+            nn.GELU(),
+            nn.Linear(mid_dim, 1),
+        )
+
+    def forward(
+        self,
+        h: torch.Tensor,
+        ctx: torch.Tensor,
+        cand_type: torch.Tensor,
+        cand_src: torch.Tensor,
+        cand_tgt: torch.Tensor,
+        cand_feat: torch.Tensor,
+    ) -> torch.Tensor:
+        """对 (B, M) 候选动作表输出标量打分 (B, M)。"""
+        d_model = h.shape[-1]
+        num_cands = cand_type.shape[1]
+        max_tok = h.shape[1] - 1
+        src_idx = cand_src.long().clamp(0, max_tok).unsqueeze(-1).expand(-1, -1, d_model)
+        tgt_idx = cand_tgt.long().clamp(0, max_tok).unsqueeze(-1).expand(-1, -1, d_model)
+        h_src = h.gather(1, src_idx)
+        h_tgt = h.gather(1, tgt_idx)
+        h_inter = h_src * h_tgt
+        ctx_exp = ctx.unsqueeze(1).expand(-1, num_cands, -1)
+        t_emb = self.type_emb(cand_type.long().clamp(0, self.type_emb.num_embeddings - 1)).to(h.dtype)
+        f_emb = self.feat_proj(cand_feat.to(h.dtype))
+        x = torch.cat([h_src, h_tgt, h_inter, ctx_exp, t_emb, f_emb], dim=-1)
+        return self.net(x).squeeze(-1)
+
+
 class SpireBattleNet(nn.Module):
     """Entity Transformer + Pointer Action Head + Value/WinProb + 同步回合对手预测二次前向 + 稠密短视距辅助头。"""
 
@@ -234,6 +301,7 @@ class SpireBattleNet(nn.Module):
         second_pass_layers: int = DEFAULT_SECOND_PASS_LAYERS,
         use_dense_aux: bool = False,
         dense_aux_from_h1: bool = True,
+        policy_head: str = POLICY_HEAD_LEGACY,
     ):
         super().__init__()
         if species_vocab_size is None or skill_vocab_size is None or trait_vocab_size is None:
@@ -254,6 +322,11 @@ class SpireBattleNet(nn.Module):
                 raise ValueError(
                     f"value_sigma_ratio must be > 0, got {value_sigma_ratio}"
                 )
+
+        if policy_head not in SUPPORTED_POLICY_HEADS:
+            raise ValueError(
+                f"policy_head must be one of {SUPPORTED_POLICY_HEADS}, got {policy_head!r}"
+            )
 
         self.d_model = int(d_model)
         self.num_layers = int(num_layers)
@@ -276,6 +349,7 @@ class SpireBattleNet(nn.Module):
         self.second_pass_layers = max(0, int(second_pass_layers))
         self.use_dense_aux = bool(use_dense_aux)
         self.dense_aux_from_h1 = bool(dense_aux_from_h1)
+        self.policy_head = str(policy_head)
         # 兼容外部检查点/训练器字段探测
         self.history = 0
 
@@ -397,38 +471,93 @@ class SpireBattleNet(nn.Module):
             nn.GELU(),
         )
 
-        # ── SpireNet 风格 Pointer 共享打分头 ──
-        # 每个候选实体 token 与全局上下文拼接，经共享打分器输出标量 logit
-        self.skill_pointer = nn.Sequential(
-            nn.Linear(self.d_model * 2, self.d_model),
-            nn.LayerNorm(self.d_model),
-            nn.GELU(),
-            nn.Linear(self.d_model, 1),
-        )
-        self.switch_pointer = nn.Sequential(
-            nn.Linear(self.d_model * 2, self.d_model),
-            nn.LayerNorm(self.d_model),
-            nn.GELU(),
-            nn.Linear(self.d_model, 1),
-        )
-        self.form_pointer = nn.Sequential(
-            nn.Linear(self.d_model * 2, self.d_model),
-            nn.LayerNorm(self.d_model),
-            nn.GELU(),
-            nn.Linear(self.d_model, 1),
-        )
-        self.gather_head = nn.Sequential(
-            nn.Linear(self.d_model, self.d_model // 2),
-            nn.LayerNorm(self.d_model // 2),
-            nn.GELU(),
-            nn.Linear(self.d_model // 2, 1),
-        )
-        self.wish_head = nn.Sequential(
-            nn.Linear(self.d_model, self.d_model // 2),
-            nn.LayerNorm(self.d_model // 2),
-            nn.GELU(),
-            nn.Linear(self.d_model // 2, 1),
-        )
+        # ── 策略头：legacy（5 组分离头）或 unified_pointer（SpireNet 风格统一候选指针头）──
+        if self.policy_head == POLICY_HEAD_UNIFIED:
+            self.unified_pointer: UnifiedPointerHead | None = UnifiedPointerHead(
+                self.d_model, num_types=NUM_CAND_TYPES, cand_feat_dim=CAND_FEAT_DIM
+            )
+            self.skill_pointer: nn.Sequential | None = None
+            self.switch_pointer: nn.Sequential | None = None
+            self.form_pointer: nn.Sequential | None = None
+            self.gather_head: nn.Sequential | None = None
+            self.wish_head: nn.Sequential | None = None
+            # 标准 22 动作到 38 实体 token 的静态路由表（CUDA Graph 捕获友好）
+            self.register_buffer(
+                "_cand_src_22",
+                torch.tensor(
+                    list(range(13, 23)) + list(range(2, 7)) + [1, 1] + list(range(33, 38)),
+                    dtype=torch.long,
+                ).unsqueeze(0),
+                persistent=False,
+            )
+            self.register_buffer(
+                "_cand_tgt_22",
+                torch.tensor(
+                    [7] * 10 + [7] * 5 + [0, 13] + [1] * 5,
+                    dtype=torch.long,
+                ).unsqueeze(0),
+                persistent=False,
+            )
+            self.register_buffer(
+                "_cand_type_normal_22",
+                torch.tensor(
+                    [CAND_TYPE_SKILL] * 10
+                    + [CAND_TYPE_VOLUNTARY_SWITCH] * 5
+                    + [CAND_TYPE_GATHER, CAND_TYPE_WISH]
+                    + [CAND_TYPE_LEADER_FORM] * 5,
+                    dtype=torch.long,
+                ).unsqueeze(0),
+                persistent=False,
+            )
+            self.register_buffer(
+                "_cand_type_repl_22",
+                torch.tensor(
+                    [CAND_TYPE_SKILL] * 10
+                    + [CAND_TYPE_REPLACEMENT_SWITCH] * 5
+                    + [CAND_TYPE_GATHER, CAND_TYPE_WISH]
+                    + [CAND_TYPE_LEADER_FORM] * 5,
+                    dtype=torch.long,
+                ).unsqueeze(0),
+                persistent=False,
+            )
+            self.register_buffer(
+                "_cand_is_free_22",
+                torch.tensor([0.0] * 16 + [1.0] * 6, dtype=torch.float32).unsqueeze(0),
+                persistent=False,
+            )
+        else:
+            self.unified_pointer = None
+            # 每个候选实体 token 与全局上下文拼接，经共享打分器输出标量 logit
+            self.skill_pointer = nn.Sequential(
+                nn.Linear(self.d_model * 2, self.d_model),
+                nn.LayerNorm(self.d_model),
+                nn.GELU(),
+                nn.Linear(self.d_model, 1),
+            )
+            self.switch_pointer = nn.Sequential(
+                nn.Linear(self.d_model * 2, self.d_model),
+                nn.LayerNorm(self.d_model),
+                nn.GELU(),
+                nn.Linear(self.d_model, 1),
+            )
+            self.form_pointer = nn.Sequential(
+                nn.Linear(self.d_model * 2, self.d_model),
+                nn.LayerNorm(self.d_model),
+                nn.GELU(),
+                nn.Linear(self.d_model, 1),
+            )
+            self.gather_head = nn.Sequential(
+                nn.Linear(self.d_model, self.d_model // 2),
+                nn.LayerNorm(self.d_model // 2),
+                nn.GELU(),
+                nn.Linear(self.d_model // 2, 1),
+            )
+            self.wish_head = nn.Sequential(
+                nn.Linear(self.d_model, self.d_model // 2),
+                nn.LayerNorm(self.d_model // 2),
+                nn.GELU(),
+                nn.Linear(self.d_model // 2, 1),
+            )
 
         # ── 同步回合：对手动作预测辅助头（16 维）+ 零初始化二次前向精炼模块 ──
         if self.second_pass_layers > 0:
@@ -451,13 +580,16 @@ class SpireBattleNet(nn.Module):
                 nn.Linear(self.d_model // 2, 1),
             )
             fb_hidden = max(32, self.d_model // 2)
+            # unified_pointer 通过 scatter_add 回注 6 维 [turn_src(2), free_src(2), free_tgt(2)]；
+            # legacy 保持 2 维逐槽回注与旧检查点逐位兼容。
+            own_fb_in = 6 if self.policy_head == POLICY_HEAD_UNIFIED else 2
             self.own_act_feedback: ZeroInitActionFeedback | None = ZeroInitActionFeedback(
-                2, fb_hidden, self.d_model
+                own_fb_in, fb_hidden, self.d_model
             )
             self.opp_act_feedback: ZeroInitActionFeedback | None = ZeroInitActionFeedback(
                 2, fb_hidden, self.d_model
             )
-            # 全局汇总 8 维：[own_gather, own_wish, own_sw_sum, opp_atk, opp_def, opp_sta, opp_sw, opp_gather]
+            # 全局汇总 8 维：[own_gather, own_free_item, own_sw_sum, opp_atk, opp_def, opp_sta, opp_sw, opp_gather]
             self.global_act_feedback: ZeroInitActionFeedback | None = ZeroInitActionFeedback(
                 8, fb_hidden, self.d_model
             )
@@ -552,8 +684,11 @@ class SpireBattleNet(nn.Module):
                         module.weight[module.padding_idx].zero_()
         # PPO 最佳实践：策略输出层小初始化（初始近均匀），价值头 gain=1.0（保证 51 桶首步即具备全幅梯度流，
         # 且 51 桶对称支撑下初始期望值仍自然落在 0 附近）。
+        if self.unified_pointer is not None:
+            _init_linear(self.unified_pointer.net[-1], gain=0.01)
         for head in (self.skill_pointer, self.switch_pointer, self.form_pointer, self.gather_head, self.wish_head):
-            _init_linear(head[-1], gain=0.01)
+            if head is not None:
+                _init_linear(head[-1], gain=0.01)
         for opp_head in (self.opp_skill_pointer, self.opp_switch_pointer, self.opp_gather_head):
             if opp_head is not None:
                 _init_linear(opp_head[-1], gain=0.01)
@@ -607,18 +742,94 @@ class SpireBattleNet(nn.Module):
             apply_symlog=True,
         )
 
+    @property
+    def is_unified_pointer(self) -> bool:
+        return self.policy_head == POLICY_HEAD_UNIFIED
+
+    def _compute_ctx(self, h: torch.Tensor) -> torch.Tensor:
+        return self.ctx_proj(torch.cat([h[:, 0, :], h[:, 1, :], h[:, 7, :]], dim=-1))
+
+    def _build_combat_candidates(
+        self,
+        g_feats_raw: torch.Tensor,
+        sk_feats_raw: torch.Tensor,
+        bench_c_raw: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """构造标准 22 动作的统一候选表 (cand_type, cand_src, cand_tgt, cand_feat)，纯张量零同步。"""
+        B = g_feats_raw.shape[0]
+        device = g_feats_raw.device
+        is_repl = g_feats_raw[:, 25:26] > 0.5  # (B, 1) active 力竭 → 阵亡补位阶段
+        cand_type = torch.where(
+            is_repl,
+            self._cand_type_repl_22.expand(B, -1),
+            self._cand_type_normal_22.expand(B, -1),
+        )
+        cand_src = self._cand_src_22.expand(B, -1)
+        cand_tgt = self._cand_tgt_22.expand(B, -1)
+
+        # cand_feat (B, 22, 6):
+        #   0: is_free_action (愿力/首领形态不消耗回合)
+        #   1: is_same_turn_followup (本回合已用过道具后的第 2 步真正出招)
+        #   2: is_replacement_phase (阵亡免费补位标志，仅置位于换宠槽)
+        #   3: is_ping_pong_target (仅主动换宠槽，阵亡补位恒为 0)
+        #   4: is_streak_risk (连续主动换宠 >= 2 风险，仅主动换宠槽)
+        #   5: is_noop_or_hazard (满能聚能空过 / 技能将蓄力 / 换宠进场致死)
+        is_free = self._cand_is_free_22.expand(B, -1)
+        same_turn_item = (
+            (g_feats_raw[:, 33:34] > 0.5).float()
+            if g_feats_raw.shape[1] > 33
+            else torch.zeros((B, 1), dtype=torch.float32, device=device)
+        )
+        not_repl_f = (~is_repl).float()
+        f_followup = same_turn_item * (1.0 - is_free) * not_repl_f
+
+        f_repl = torch.zeros((B, 22), dtype=torch.float32, device=device)
+        f_repl[:, 10:15] = is_repl.float()
+
+        f_pp = torch.zeros((B, 22), dtype=torch.float32, device=device)
+        f_pp[:, 10:15] = bench_c_raw[:, :, 10].float() * not_repl_f
+
+        streak_flag = (g_feats_raw[:, 31:32] >= 0.49).float() * not_repl_f
+        f_streak = torch.zeros((B, 22), dtype=torch.float32, device=device)
+        f_streak[:, 10:15] = streak_flag
+
+        f_warn = torch.zeros((B, 22), dtype=torch.float32, device=device)
+        f_warn[:, :10] = sk_feats_raw[:, :, 24].float()
+        f_warn[:, 10:15] = bench_c_raw[:, :, 2].float()
+        f_warn[:, 15] = g_feats_raw[:, 24].float()
+
+        cand_feat = torch.stack([is_free, f_followup, f_repl, f_pp, f_streak, f_warn], dim=-1)
+        return cand_type, cand_src, cand_tgt, cand_feat
+
+    def _score_own_policy_unified(
+        self,
+        h: torch.Tensor,
+        cand_type: torch.Tensor,
+        cand_src: torch.Tensor,
+        cand_tgt: torch.Tensor,
+        cand_feat: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        assert self.unified_pointer is not None
+        ctx = self._compute_ctx(h)
+        logits = self.unified_pointer(h, ctx, cand_type, cand_src, cand_tgt, cand_feat)
+        return ctx, logits
+
     def _score_own_policy(
         self, h: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """由 38 个上下文 token 计算 (ctx (B,D), own_policy_logits (B,22))。"""
-        h_global = h[:, 0, :]
-        h_own_active = h[:, 1, :]
+        assert (
+            self.skill_pointer is not None
+            and self.switch_pointer is not None
+            and self.form_pointer is not None
+            and self.gather_head is not None
+            and self.wish_head is not None
+        )
         h_own_bench = h[:, 2:7, :]      # (B, 5, D)
-        h_opp_active = h[:, 7, :]
         h_own_skills = h[:, 13:23, :]   # (B, 10, D)
         h_forms = h[:, 33:38, :]        # (B, 5, D)
 
-        ctx = self.ctx_proj(torch.cat([h_global, h_own_active, h_opp_active], dim=-1))  # (B, D)
+        ctx = self._compute_ctx(h)      # (B, D)
         ctx_sk = ctx.unsqueeze(1).expand(-1, 10, -1)
         ctx_5 = ctx.unsqueeze(1).expand(-1, 5, -1)
 
@@ -651,9 +862,13 @@ class SpireBattleNet(nn.Module):
         return torch.cat([opp_sk_logits, opp_sw_logits, opp_ga_logit], dim=-1)
 
     def _encode_trunk(
-        self, state: dict[str, torch.Tensor], *, need_h1_summary: bool = False
+        self,
+        state: dict[str, torch.Tensor],
+        *,
+        need_h1_summary: bool = False,
+        candidates: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """共享主干前向：返回 (ctx (B,D), policy_logits (B,22), opp_logits (B,16)|None, h1_summary (B,3D)|None)。"""
+        """共享主干前向：返回 (ctx (B,D), policy_logits (B,M), opp_logits (B,16)|None, h1_summary (B,3D)|None)。"""
         sp_ids = state["sprite_ids"].long().clamp(0, self.species_vocab_size - 1)       # (B, 12)
         tr_ids = state["trait_ids"].long().clamp(0, self.trait_vocab_size - 1)          # (B, 12)
         sp_elems = state["sprite_elements"].long().clamp(0, 18)                         # (B, 12, 2)
@@ -754,7 +969,21 @@ class SpireBattleNet(nn.Module):
             if need_h1_summary
             else None
         )
-        ctx, logits = self._score_own_policy(h)
+        use_unified = self.policy_head == POLICY_HEAD_UNIFIED
+        cand_tuple: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+        ext_cand_mask: torch.Tensor | None = None
+        if use_unified:
+            if candidates is not None:
+                c_type, c_src, c_tgt, c_feat, c_mask = candidates
+                cand_tuple = (c_type, c_src, c_tgt, c_feat)
+                ext_cand_mask = c_mask
+            else:
+                cand_tuple = self._build_combat_candidates(g_feats_raw, sk_feats_raw, bench_c_raw)
+            ctx, logits = self._score_own_policy_unified(h, *cand_tuple)
+        else:
+            if candidates is not None:
+                raise ValueError("Custom candidates require policy_head='unified_pointer'")
+            ctx, logits = self._score_own_policy(h)
         opp_logits: torch.Tensor | None = None
 
         # ── 7. 同步回合二次前向：显式预测对手动作 + 零初始化回注 + 轻量注意力精炼 ──
@@ -773,63 +1002,169 @@ class SpireBattleNet(nn.Module):
             opp_logits = raw_opp_logits.float().masked_fill(~opp_valid_mask, -1e9)
             opp_probs = fn.softmax(opp_logits, dim=-1).detach()                         # (B, 16)
 
-            own_sk_valid = (~pad_own_sk) & (sk_feats_raw[:, :, 11] > 0.5)               # (B, 10)
-            own_bn_valid = (
-                (~pad_sprites[:, 1:6])
-                & (sp_states_raw[:, 1:6, 1] < 0.5)
-                & (bench_c_raw[:, :, 0] > 0.5)
-            )                                                                           # (B, 5)
-            own_ga_valid = torch.ones((B, 1), dtype=torch.bool, device=device)          # (B, 1)
-            has_form_avail = f_avail.sum(dim=-1, keepdim=True) > 0.5
-            own_wish_valid = (
-                (g_feats_raw[:, 8:9] > 0.5)
-                & (g_feats_raw[:, 10:11] < 0.5)
-                & (~has_form_avail)
-            )                                                                           # (B, 1)
-            own_form_valid = f_avail > 0.5                                              # (B, 5)
-            own_valid_mask = torch.cat(
-                [own_sk_valid, own_bn_valid, own_ga_valid, own_wish_valid, own_form_valid],
-                dim=-1,
-            )                                                                           # (B, 22)
-            own_probs = fn.softmax(
-                logits.float().masked_fill(~own_valid_mask, -1e9), dim=-1
-            ).detach()                                                                  # (B, 22)
-
-            # 全局应对三角汇总（攻 / 防 / 态 / 换 / 聚）
             opp_is_atk = osk_feats_raw[:, :, 4:7].sum(dim=-1).clamp(0.0, 1.0)           # (B, 10)
             opp_is_def = osk_feats_raw[:, :, 7].clamp(0.0, 1.0)                         # (B, 10)
             opp_is_sta = osk_feats_raw[:, :, 8].clamp(0.0, 1.0)                         # (B, 10)
             opp_sk_p = opp_probs[:, :10]
-            global_prob_summary = torch.stack(
-                [
-                    own_probs[:, 15],
-                    own_probs[:, 16],
-                    own_probs[:, 10:15].sum(dim=-1),
-                    (opp_sk_p * opp_is_atk).sum(dim=-1),
-                    (opp_sk_p * opp_is_def).sum(dim=-1),
-                    (opp_sk_p * opp_is_sta).sum(dim=-1),
-                    opp_probs[:, 10:15].sum(dim=-1),
-                    opp_probs[:, 15],
-                ],
-                dim=-1,
-            )                                                                           # (B, 8)
 
-            fb_global = self.global_act_feedback(global_prob_summary).unsqueeze(1)      # (B, 1, D)
-            fb_zero_1 = torch.zeros((B, 1, self.d_model), device=device, dtype=fb_global.dtype)
-            fb_own_bn = self.own_act_feedback(_prob_to_2d(own_probs[:, 10:15]), own_bn_valid)
-            fb_opp_bn = self.opp_act_feedback(_prob_to_2d(opp_probs[:, 10:15]), opp_bn_valid)
-            fb_own_sk = self.own_act_feedback(_prob_to_2d(own_probs[:, :10]), own_sk_valid)
-            fb_opp_sk = self.opp_act_feedback(_prob_to_2d(opp_probs[:, :10]), opp_sk_valid)
-            fb_forms = self.own_act_feedback(_prob_to_2d(own_probs[:, 17:22]), own_form_valid)
+            if use_unified and cand_tuple is not None:
+                c_type, c_src, c_tgt, c_feat = cand_tuple
+                if ext_cand_mask is not None:
+                    own_valid_mask = ext_cand_mask > 0.5
+                    any_ok = own_valid_mask.any(dim=-1, keepdim=True)
+                    fallback = torch.zeros_like(own_valid_mask)
+                    fallback[:, 0] = True
+                    own_valid_mask = torch.where(any_ok, own_valid_mask, fallback)
+                else:
+                    is_repl = g_feats_raw[:, 25:26] > 0.5
+                    same_turn_item = (
+                        (g_feats_raw[:, 33:34] > 0.5)
+                        if g_feats_raw.shape[1] > 33
+                        else torch.zeros_like(is_repl)
+                    )
+                    own_sk_valid = (~pad_own_sk) & (sk_feats_raw[:, :, 11] > 0.5) & (~is_repl)
+                    own_bn_valid = (
+                        (~pad_sprites[:, 1:6])
+                        & (sp_states_raw[:, 1:6, 1] < 0.5)
+                        & (bench_c_raw[:, :, 0] > 0.5)
+                    )
+                    own_ga_valid = ~is_repl
+                    has_form_avail = f_avail.sum(dim=-1, keepdim=True) > 0.5
+                    own_wish_valid = (
+                        (g_feats_raw[:, 8:9] > 0.5)
+                        & (g_feats_raw[:, 10:11] < 0.5)
+                        & (~has_form_avail)
+                        & (~is_repl)
+                        & (~same_turn_item)
+                    )
+                    own_form_valid = (f_avail > 0.5) & (~is_repl)
+                    own_valid_mask = torch.cat(
+                        [own_sk_valid, own_bn_valid, own_ga_valid, own_wish_valid, own_form_valid],
+                        dim=-1,
+                    )
+                    any_ok = own_valid_mask.any(dim=-1, keepdim=True)
+                    fallback = torch.zeros_like(own_valid_mask)
+                    fallback[:, 15] = True
+                    own_valid_mask = torch.where(any_ok, own_valid_mask, fallback)
 
-            fb_all = torch.cat(
-                [fb_global, fb_zero_1, fb_own_bn, fb_zero_1, fb_opp_bn, fb_own_sk, fb_opp_sk, fb_forms],
-                dim=1,
-            ).to(h.dtype)
-            h2 = h + fb_all
-            for refine_layer in self.refine_layers:
-                h2 = refine_layer(h2, pad_mask)
-            ctx, logits = self._score_own_policy(h2)
+                own_probs = fn.softmax(
+                    logits.float().masked_fill(~own_valid_mask, -1e9), dim=-1
+                ).detach()
+
+                # 统一候选表按 src / tgt 聚合回注至 38 实体 token（区分回合终结动作 vs 免费子步）
+                is_free = c_feat[:, :, 0].float().clamp(0.0, 1.0)
+                p_free = own_probs * is_free
+                p_turn = own_probs * (1.0 - is_free)
+                src_idx = c_src.long().clamp(0, 37)
+                tgt_idx = c_tgt.long().clamp(0, 37)
+                tok_p_turn = torch.zeros((B, 38), dtype=torch.float32, device=device).scatter_add_(
+                    1, src_idx, p_turn
+                )
+                tok_p_free = torch.zeros((B, 38), dtype=torch.float32, device=device).scatter_add_(
+                    1, src_idx, p_free
+                )
+                tok_p_free_tgt = torch.zeros((B, 38), dtype=torch.float32, device=device).scatter_add_(
+                    1, tgt_idx, p_free
+                )
+                own_tok_feat = torch.cat(
+                    [
+                        _prob_to_2d(tok_p_turn),
+                        _prob_to_2d(tok_p_free),
+                        _prob_to_2d(tok_p_free_tgt),
+                    ],
+                    dim=-1,
+                )                                                                       # (B, 38, 6)
+                fb_own_all = self.own_act_feedback(own_tok_feat, ~pad_mask)             # (B, 38, D)
+
+                p_gather = (own_probs * (c_type == CAND_TYPE_GATHER).float()).sum(dim=-1)
+                p_free_sum = p_free.sum(dim=-1)
+                p_sw_sum = (
+                    own_probs
+                    * (
+                        (c_type == CAND_TYPE_VOLUNTARY_SWITCH)
+                        | (c_type == CAND_TYPE_REPLACEMENT_SWITCH)
+                    ).float()
+                ).sum(dim=-1)
+                global_prob_summary = torch.stack(
+                    [
+                        p_gather,
+                        p_free_sum,
+                        p_sw_sum,
+                        (opp_sk_p * opp_is_atk).sum(dim=-1),
+                        (opp_sk_p * opp_is_def).sum(dim=-1),
+                        (opp_sk_p * opp_is_sta).sum(dim=-1),
+                        opp_probs[:, 10:15].sum(dim=-1),
+                        opp_probs[:, 15],
+                    ],
+                    dim=-1,
+                )                                                                       # (B, 8)
+                fb_global = self.global_act_feedback(global_prob_summary).unsqueeze(1)  # (B, 1, D)
+                fb_opp_bn = self.opp_act_feedback(_prob_to_2d(opp_probs[:, 10:15]), opp_bn_valid)
+                fb_opp_sk = self.opp_act_feedback(_prob_to_2d(opp_probs[:, :10]), opp_sk_valid)
+                fb_z7 = torch.zeros((B, 7, self.d_model), device=device, dtype=fb_global.dtype)
+                fb_z10 = torch.zeros((B, 10, self.d_model), device=device, dtype=fb_global.dtype)
+                fb_z5 = torch.zeros((B, 5, self.d_model), device=device, dtype=fb_global.dtype)
+                fb_opp_all = torch.cat(
+                    [fb_global, fb_z7, fb_opp_bn, fb_z10, fb_opp_sk, fb_z5], dim=1
+                )
+                h2 = h + (fb_own_all + fb_opp_all).to(h.dtype)
+                for refine_layer in self.refine_layers:
+                    h2 = refine_layer(h2, pad_mask)
+                ctx, logits = self._score_own_policy_unified(h2, *cand_tuple)
+            else:
+                own_sk_valid = (~pad_own_sk) & (sk_feats_raw[:, :, 11] > 0.5)               # (B, 10)
+                own_bn_valid = (
+                    (~pad_sprites[:, 1:6])
+                    & (sp_states_raw[:, 1:6, 1] < 0.5)
+                    & (bench_c_raw[:, :, 0] > 0.5)
+                )                                                                           # (B, 5)
+                own_ga_valid = torch.ones((B, 1), dtype=torch.bool, device=device)          # (B, 1)
+                has_form_avail = f_avail.sum(dim=-1, keepdim=True) > 0.5
+                own_wish_valid = (
+                    (g_feats_raw[:, 8:9] > 0.5)
+                    & (g_feats_raw[:, 10:11] < 0.5)
+                    & (~has_form_avail)
+                )                                                                           # (B, 1)
+                own_form_valid = f_avail > 0.5                                              # (B, 5)
+                own_valid_mask = torch.cat(
+                    [own_sk_valid, own_bn_valid, own_ga_valid, own_wish_valid, own_form_valid],
+                    dim=-1,
+                )                                                                           # (B, 22)
+                own_probs = fn.softmax(
+                    logits.float().masked_fill(~own_valid_mask, -1e9), dim=-1
+                ).detach()                                                                  # (B, 22)
+
+                # 全局应对三角汇总（攻 / 防 / 态 / 换 / 聚）
+                global_prob_summary = torch.stack(
+                    [
+                        own_probs[:, 15],
+                        own_probs[:, 16],
+                        own_probs[:, 10:15].sum(dim=-1),
+                        (opp_sk_p * opp_is_atk).sum(dim=-1),
+                        (opp_sk_p * opp_is_def).sum(dim=-1),
+                        (opp_sk_p * opp_is_sta).sum(dim=-1),
+                        opp_probs[:, 10:15].sum(dim=-1),
+                        opp_probs[:, 15],
+                    ],
+                    dim=-1,
+                )                                                                           # (B, 8)
+
+                fb_global = self.global_act_feedback(global_prob_summary).unsqueeze(1)      # (B, 1, D)
+                fb_zero_1 = torch.zeros((B, 1, self.d_model), device=device, dtype=fb_global.dtype)
+                fb_own_bn = self.own_act_feedback(_prob_to_2d(own_probs[:, 10:15]), own_bn_valid)
+                fb_opp_bn = self.opp_act_feedback(_prob_to_2d(opp_probs[:, 10:15]), opp_bn_valid)
+                fb_own_sk = self.own_act_feedback(_prob_to_2d(own_probs[:, :10]), own_sk_valid)
+                fb_opp_sk = self.opp_act_feedback(_prob_to_2d(opp_probs[:, :10]), opp_sk_valid)
+                fb_forms = self.own_act_feedback(_prob_to_2d(own_probs[:, 17:22]), own_form_valid)
+
+                fb_all = torch.cat(
+                    [fb_global, fb_zero_1, fb_own_bn, fb_zero_1, fb_opp_bn, fb_own_sk, fb_opp_sk, fb_forms],
+                    dim=1,
+                ).to(h.dtype)
+                h2 = h + fb_all
+                for refine_layer in self.refine_layers:
+                    h2 = refine_layer(h2, pad_mask)
+                ctx, logits = self._score_own_policy(h2)
 
         return ctx, logits, opp_logits, h1_summary
 
@@ -905,6 +1240,29 @@ class SpireBattleNet(nn.Module):
         probs = probs * mask
         return value.float(), probs
 
+    def forward_candidates(
+        self,
+        state: dict[str, torch.Tensor],
+        cand_type: torch.Tensor,
+        cand_src: torch.Tensor,
+        cand_tgt: torch.Tensor,
+        cand_feat: torch.Tensor,
+        cand_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """SpireNet 风格任意候选表前向（支持选首发、多变体道具及任意固定上限 Padding 候选表）。
+
+        返回 (value (B,1), cand_logits (B,M), cand_probs (B,M))，完整经过二次前向精炼。
+        """
+        ctx, logits, _, _ = self._encode_trunk(
+            state,
+            candidates=(cand_type, cand_src, cand_tgt, cand_feat, cand_mask),
+        )
+        value_logits = self.value_head(ctx)
+        value = self.value_from_logits(value_logits)
+        masked_logits = logits.float().masked_fill(cand_mask < 0.5, -1e9)
+        probs = fn.softmax(masked_logits, dim=-1) * cand_mask
+        return value.float(), logits.float(), probs
+
     @property
     def num_params(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
@@ -938,6 +1296,7 @@ class SpireBattleNet(nn.Module):
             second_pass_layers=self.second_pass_layers,
             use_dense_aux=self.use_dense_aux,
             dense_aux_from_h1=self.dense_aux_from_h1,
+            policy_head=self.policy_head,
         ).to(device)
         src_sd = copy.deepcopy(self.state_dict())
         dst_sd = migrated.state_dict()
@@ -969,6 +1328,7 @@ class SpireBattleNet(nn.Module):
             second_pass_layers=self.second_pass_layers,
             use_dense_aux=self.use_dense_aux,
             dense_aux_from_h1=self.dense_aux_from_h1,
+            policy_head=self.policy_head,
         ).to(device)
         src_sd = copy.deepcopy(self.state_dict())
         dst_sd = upgraded.state_dict()
@@ -1003,6 +1363,7 @@ class SpireBattleNet(nn.Module):
             second_pass_layers=n_layers,
             use_dense_aux=self.use_dense_aux,
             dense_aux_from_h1=self.dense_aux_from_h1,
+            policy_head=self.policy_head,
         ).to(device)
         src_sd = copy.deepcopy(self.state_dict())
         dst_sd = upgraded.state_dict()
@@ -1034,6 +1395,7 @@ class SpireBattleNet(nn.Module):
             second_pass_layers=self.second_pass_layers,
             use_dense_aux=True,
             dense_aux_from_h1=True,
+            policy_head=self.policy_head,
         ).to(device)
         src_sd = copy.deepcopy(self.state_dict())
         dst_sd = upgraded.state_dict()
@@ -1065,6 +1427,7 @@ class SpireBattleNet(nn.Module):
                 "second_pass_layers": self.second_pass_layers,
                 "use_dense_aux": self.use_dense_aux,
                 "dense_aux_from_h1": self.dense_aux_from_h1,
+                "policy_head": self.policy_head,
             },
             path,
         )
@@ -1102,6 +1465,14 @@ class SpireBattleNet(nn.Module):
             dense_aux_from_h1 = int(state_dict["short_horizon_head.0.weight"].shape[1]) == d_model * 3
         else:
             dense_aux_from_h1 = True
+        policy_head = str(
+            data.get(
+                "policy_head",
+                POLICY_HEAD_UNIFIED
+                if "unified_pointer.net.0.weight" in state_dict
+                else POLICY_HEAD_LEGACY,
+            )
+        )
         model = cls(
             d_model=d_model,
             num_layers=int(data.get("num_layers", 3)),
@@ -1119,8 +1490,65 @@ class SpireBattleNet(nn.Module):
             second_pass_layers=second_pass_layers,
             use_dense_aux=use_dense_aux,
             dense_aux_from_h1=dense_aux_from_h1,
+            policy_head=policy_head,
         )
+        state_dict = cls._expand_legacy_input_proj(state_dict, model)
         model.load_state_dict(state_dict)
         model.to(device)
         model.eval()
         return model
+
+    @staticmethod
+    def _expand_legacy_input_proj(
+        state_dict: dict[str, torch.Tensor],
+        model: SpireBattleNet,
+    ) -> dict[str, torch.Tensor]:
+        """将旧版特征维度的输入首层权重零列扩维到当前尺寸（第 0 步输出 bit-for-bit 不变）。
+
+        - `sprite_proj.0.weight`: `bench_pad` 拼接在最末尾，直接右侧零列补齐。
+        - `global_proj.0.weight`: 输入顺序为 `[g_feats, weather_emb(emb_wt)]`，
+          新增的 `global_features` 零列必须插在 `g_feats` 与 `weather_emb` 之间。
+        """
+        sp_key = "sprite_proj.0.weight"
+        gl_key = "global_proj.0.weight"
+        need_sp = (
+            sp_key in state_dict
+            and state_dict[sp_key].shape[0] == model.sprite_proj[0].weight.shape[0]
+            and state_dict[sp_key].shape[1] < model.sprite_proj[0].weight.shape[1]
+        )
+        need_gl = (
+            gl_key in state_dict
+            and state_dict[gl_key].shape[0] == model.global_proj[0].weight.shape[0]
+            and state_dict[gl_key].shape[1] < model.global_proj[0].weight.shape[1]
+        )
+        if not (need_sp or need_gl):
+            return state_dict
+
+        out = dict(state_dict)
+        if need_sp:
+            old_w = out[sp_key]
+            target_in = int(model.sprite_proj[0].weight.shape[1])
+            new_w = torch.zeros(
+                (old_w.shape[0], target_in), dtype=old_w.dtype, device=old_w.device
+            )
+            new_w[:, : old_w.shape[1]] = old_w
+            out[sp_key] = new_w
+
+        if need_gl:
+            old_w = out[gl_key]
+            target_in = int(model.global_proj[0].weight.shape[1])
+            emb_wt = int(model.weather_emb.embedding_dim)
+            old_g_dim = int(old_w.shape[1]) - emb_wt
+            delta_g = target_in - int(old_w.shape[1])
+            if old_g_dim < 0:
+                raise ValueError(
+                    f"Unexpected legacy global_proj.0.weight width {old_w.shape[1]} < emb_wt {emb_wt}"
+                )
+            new_w = torch.zeros(
+                (old_w.shape[0], target_in), dtype=old_w.dtype, device=old_w.device
+            )
+            new_w[:, :old_g_dim] = old_w[:, :old_g_dim]
+            new_w[:, old_g_dim + delta_g :] = old_w[:, old_g_dim:]
+            out[gl_key] = new_w
+
+        return out

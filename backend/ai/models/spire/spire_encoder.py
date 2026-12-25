@@ -69,8 +69,8 @@ SPRITE_STATS_DIM = 7
 SPRITE_BASE_STATES_DIM = 25
 OWN_SKILL_FEAT_DIM = 25
 OPP_SKILL_FEAT_DIM = 14
-BENCH_CONSEQ_DIM = 10
-GLOBAL_FEAT_DIM = 31
+BENCH_CONSEQ_DIM = 11
+GLOBAL_FEAT_DIM = 34
 
 # 稠密短视距辅助监督契约（纯 Python 常量，供编码/采样/模型共享，不引入 torch 依赖）
 # 8 维：[Δown_hp_1, Δopp_hp_1, Δown_alive_1, Δopp_alive_1, Δown_hp_2, Δopp_hp_2, Δown_alive_2, Δopp_alive_2]
@@ -1079,6 +1079,7 @@ def encode_spire_state(
             and getattr(own_active, "locked_turns", 0) <= 0
         )
 
+    own_last_sw_out = int(getattr(own, "last_switched_out_index", -1))
     for b_slot, _team_idx, sp in own_bench_sprites:
         if sp.is_fainted:
             continue
@@ -1136,6 +1137,7 @@ def encode_spire_state(
         row[8] = v if 0.0 <= v <= 1.0 else (1.0 if v > 1.0 else 0.0)
         v = float(sp.energy) / max(float(sp.max_energy), 1.0)
         row[9] = v if 0.0 <= v <= 2.0 else (2.0 if v > 2.0 else 0.0)
+        row[10] = 1.0 if _team_idx == own_last_sw_out else 0.0
 
     # ── 6. 首领形态候选块 (动作 17-21) ──
     form_elements = np.zeros((ITEM_VARIANT_SLOTS, 2), dtype=np.int32)
@@ -1274,6 +1276,21 @@ def encode_spire_state(
     global_features[30] = (
         _safe_clip(float(own_active.energy) / max(float(own_active.max_energy), 1.0), 0.0, 2.0)
         if own_active else 0.0
+    )
+    global_features[31] = _safe_clip(
+        float(getattr(own, "consec_voluntary_switches", 0)) / 4.0, 0.0, 2.0
+    )
+    global_features[32] = _safe_clip(
+        float(getattr(opp, "consec_voluntary_switches", 0)) / 4.0, 0.0, 2.0
+    )
+    global_features[33] = (
+        1.0
+        if (
+            item_own is not None
+            and item_own.uses > 0
+            and int(getattr(item_own, "last_use_turn", 0)) == int(battle.turn)
+        )
+        else 0.0
     )
 
     global_elements[0] = _WEATHER_TO_ID.get(g.weather or "none", 0)

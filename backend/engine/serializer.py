@@ -441,6 +441,8 @@ def player_to_dict(player) -> dict:
         "lives": player.lives,
         "active_index": player.active_index,
         "devotion": dict(player.devotion),
+        "consec_voluntary_switches": int(getattr(player, "consec_voluntary_switches", 0)),
+        "last_switched_out_index": int(getattr(player, "last_switched_out_index", -1)),
         "team": [sprite_to_dict(s) for s in player.team],
         "item": {
             "name": player.item.name,
@@ -470,6 +472,8 @@ def player_from_dict(d: dict, species_db, skill_loader) -> Any:
         name=d["name"], team=team, style=PlayStyle(),
         lives=d.get("lives", DEFAULT_LIVES), active_index=d.get("active_index", 0),
         item=item, devotion=dict(d.get("devotion", {})),
+        consec_voluntary_switches=int(d.get("consec_voluntary_switches", 0)),
+        last_switched_out_index=int(d.get("last_switched_out_index", -1)),
     )
 
 

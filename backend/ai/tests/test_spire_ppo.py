@@ -1388,3 +1388,807 @@ def test_dense_short_horizon_aux_heads_labeling_warmstart_and_ppo_convergence(tm
         al = loaded.forward_train_aux(batch)
     for key in ("value", "policy_logits", "opp_logits", "short_horizon", "turns_left_logits"):
         assert torch.allclose(af[key], al[key], atol=1e-5)
+
+
+def test_pfsp_diverse_and_multi_style_eval(tmp_path):
+    """验证多风格 PFSP 对手池（adaptive_counter / turtle_counter / rule_v2_plan）与多风格选模评估。"""
+    import random
+
+    from backend.ai.training.ppo.core import (
+        MULTI_STYLE_EVAL_OPPONENTS,
+        PFSPPool,
+        evaluate_suite,
+        parse_rule_opponent_list,
+    )
+    from backend.ai.training.ppo.workers import _make_opponent, _run_one_game_core
+
+    # 1) 解析预设与别名
+    assert parse_rule_opponent_list("multi_style") == MULTI_STYLE_EVAL_OPPONENTS
+    assert parse_rule_opponent_list("style_adaptive_counter, style_turtle_counter, rule_v2_plan") == (
+        "adaptive_counter",
+        "turtle_counter",
+        "rule_v2_plan",
+    )
+    with pytest.raises(ValueError):
+        parse_rule_opponent_list("unknown_opp")
+
+    # 2) PFSPPool 多风格慢规则配额封顶与自适应采样
+    pool = PFSPPool(rule_kinds=MULTI_STYLE_EVAL_OPPONENTS)
+    pool.add_checkpoint("snap_1")
+    pool.win_ema["rule_v2_plan:default"] = 0.0
+    pool.win_ema["turtle_counter:default"] = 0.0
+    pool.win_ema["rule_fast:default"] = 1.0
+    pool.win_ema["adaptive_counter:default"] = 1.0
+    rng = random.Random(123)
+    for _ in range(20):
+        plan = pool.sample_update_plan(20, rng, slow_rule_cap_frac=0.35)
+        rule_opp, rule_cnt = plan[0]
+        if rule_opp[0] in ("rule_v2_plan", "turtle_counter"):
+            assert rule_cnt <= 7
+
+    # 3) 三种新对手可在 _run_one_game_core 中正常跑通，且 adaptive_counter 收到在线因果观测
+    factory = SimFactory()
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=2, seed=7, team_size=3)
+    net = SpireBattleNet(d_model=32, num_layers=1, nhead=2).eval()
+    ev = TorchEvaluator(net, "cpu")
+    for kind in ("rule_v2_plan", "turtle_counter", "adaptive_counter"):
+        task = {
+            "model_path": "live",
+            "pair": 0,
+            "side": "A",
+            "roster_idx": 0,
+            "matchup": rosters[0],
+            "lineup_hash": "h0",
+            "battle_seed": 2026,
+            "policy_seed": 999,
+            "max_turns": 10,
+            "stochastic": False,
+            "record": False,
+            "opp_spec": (kind, "default"),
+            "gamma": 0.99,
+            "gae_lambda": 0.95,
+            "pbrs_scale": 1.0,
+            "lives_weight": 0.4,
+            "hp_weight": 0.2,
+            "fog_of_war": False,
+            "restart": None,
+            "collect_restart": False,
+        }
+        row, _, _ = _run_one_game_core(task, factory, lambda _ref: ev)
+        assert row["opp_key"] == f"{kind}:default"
+        assert row["turns"] >= 1
+
+    # 4) evaluate_suite 多风格分层验证返回 per_opponent、worst_opponent_score 与等权总分
+    class _InlinePool:
+        def map(self, _fn, tasks):
+            return [_run_one_game_core(t, factory, lambda _ref: ev) for t in tasks]
+
+    eval_seeds = [(0, 100 + i, 200 + i) for i in range(4)]
+    opp_specs = [(k, "default") for k in MULTI_STYLE_EVAL_OPPONENTS]
+    rows, summary = evaluate_suite(
+        _InlinePool(),
+        "live",
+        rosters,
+        ["h0", "h1"],
+        eval_seeds,
+        opp_specs=opp_specs,
+        stochastic=False,
+        max_turns=8,
+        gamma=0.99,
+        gae_lambda=0.95,
+        pbrs_scale=1.0,
+        lives_weight=0.4,
+        hp_weight=0.2,
+    )
+    assert len(rows) == 8
+    assert set(summary["per_opponent"].keys()) == set(MULTI_STYLE_EVAL_OPPONENTS)
+    assert summary["score"] == pytest.approx(float(np.mean(list(summary["per_opponent"].values()))))
+    assert summary["worst_opponent_score"] == pytest.approx(min(summary["per_opponent"].values()))
+
+    # 5) 慢规则权重切分覆盖 rule_v2_plan / turtle_counter，且 adaptive_counter 在线观测计数 > 0
+    from backend.ai.training.ppo.workers import SpireVecWorkerPool, _ScenarioObserver
+
+    dummy_tasks = [
+        {"opp_spec": ("rule_v2_plan", "default")},
+        {"opp_spec": ("turtle_counter", "default")},
+        {"opp_spec": ("adaptive_counter", "default")},
+        {"opp_spec": ("rule_fast", "default")},
+    ]
+    chunks = SpireVecWorkerPool._partition_weighted_chunks(dummy_tasks, 2)
+    assert sum(len(c) for c in chunks) == 4
+
+    b = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=rosters[0][2]),
+        factory.build_player("B", rosters[0][1], item=rosters[0][3]),
+    )
+    opp_adap = _make_opponent(("adaptive_counter", "default"), "B", b.player_b, 123, lambda _r: ev)
+    learner_a = SpirePolicyAgent("A", b.player_a, ev, stochastic=False, record=False)
+    obs_a = _ScenarioObserver(learner_a, b.player_a)
+    for _ in range(3):
+        if b.is_finished:
+            break
+        b.execute_turn_headless(obs_a, opp_adap)
+        if obs_a.last_turn_scenario:
+            opp_adap.on_turn_observed(int(b.turn), obs_a.last_turn_scenario)
+    assert opp_adap._total_obs >= 1
+
+
+def test_switch_history_encoding_and_serializer():
+    """验证主动换宠历史跟踪、Spire 编码器新维度及序列化往返兼容。"""
+    from backend.ai.models.spire.spire_encoder import (
+        BENCH_CONSEQ_DIM,
+        GLOBAL_FEAT_DIM,
+        encode_spire_state,
+    )
+    from backend.engine.serializer import player_from_dict, player_to_dict
+    from backend.sim.action import Action
+    from backend.sim.agent import RuleAgent
+    from backend.sim.factory import SimFactory
+
+    factory = SimFactory()
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=1, seed=101, team_size=6)
+    battle = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=rosters[0][2]),
+        factory.build_player("B", rosters[0][1], item=rosters[0][3]),
+    )
+    dummy_a = RuleAgent("A", battle.player_a)
+    dummy_b = RuleAgent("B", battle.player_b)
+
+    assert battle.player_a.consec_voluntary_switches == 0
+    assert battle.player_a.last_switched_out_index == -1
+
+    # Turn 1: A 主动从 0 换到 1，B 聚能
+    battle.execute_turn_headless(
+        dummy_a,
+        dummy_b,
+        fixed_action_a=Action(kind="switch", switch_index=1),
+        fixed_action_b=Action(kind="gather"),
+    )
+    assert battle.player_a.active_index == 1
+    assert battle.player_a.consec_voluntary_switches == 1
+    assert battle.player_a.last_switched_out_index == 0
+    assert battle.player_b.consec_voluntary_switches == 0
+    assert battle.player_b.last_switched_out_index == -1
+
+    # 编码验证：global_features[31]=1/4, [32]=0, 且板凳中 team_idx==0 的槽位 row[10]==1.0
+    st = encode_spire_state(battle, perspective="A")
+    assert st["global_features"].shape == (GLOBAL_FEAT_DIM,)
+    assert st["bench_conseq"].shape == (5, BENCH_CONSEQ_DIM)
+    assert st["global_features"][31] == pytest.approx(0.25)
+    assert st["global_features"][32] == pytest.approx(0.0)
+    # 活跃为 team_idx=1，板凳顺序为 [0, 2, 3, 4, 5] -> b_slot=0 对应 team_idx=0
+    assert st["bench_conseq"][0, 10] == pytest.approx(1.0)
+    assert float(st["bench_conseq"][1:, 10].sum()) == pytest.approx(0.0)
+
+    # 序列化往返 + 旧字典缺省字段兼容
+    ser = player_to_dict(battle.player_a)
+    assert ser["consec_voluntary_switches"] == 1
+    assert ser["last_switched_out_index"] == 0
+    ser_min = {**ser, "team": []}
+    restored = player_from_dict(ser_min, lambda _k: None, lambda _k: None)
+    assert restored.consec_voluntary_switches == 1
+    assert restored.last_switched_out_index == 0
+
+    legacy_ser = dict(ser_min)
+    legacy_ser.pop("consec_voluntary_switches")
+    legacy_ser.pop("last_switched_out_index")
+    restored_legacy = player_from_dict(legacy_ser, lambda _k: None, lambda _k: None)
+    assert restored_legacy.consec_voluntary_switches == 0
+    assert restored_legacy.last_switched_out_index == -1
+
+    # 快照回滚（1-ply 规划/MCTS 仿真）必须保存并还原双方切换历史，防止规划模拟写坏真实局面
+    snap = battle.save_mutable_state()
+    battle.execute_turn_headless(
+        dummy_a,
+        dummy_b,
+        fixed_action_a=Action(kind="gather"),
+        fixed_action_b=Action(kind="switch", switch_index=2),
+    )
+    assert battle.player_a.consec_voluntary_switches == 0
+    assert battle.player_b.consec_voluntary_switches == 1
+    battle.restore_mutable_state(snap)
+    assert battle.player_a.consec_voluntary_switches == 1
+    assert battle.player_a.last_switched_out_index == 0
+    assert battle.player_b.consec_voluntary_switches == 0
+    assert battle.player_b.last_switched_out_index == -1
+
+    # Turn 2: A 聚能（非换宠）应重置连续换宠计数和上回合换下索引
+    battle.execute_turn_headless(
+        dummy_a,
+        dummy_b,
+        fixed_action_a=Action(kind="gather"),
+        fixed_action_b=Action(kind="gather"),
+    )
+    assert battle.player_a.consec_voluntary_switches == 0
+    assert battle.player_a.last_switched_out_index == -1
+
+
+def test_legacy_checkpoint_zero_pad_invariance(tmp_path):
+    """验证旧版 31/10 维权重加载时天气列不移位、新增列全零且第 0 步输出严格不变。"""
+    from backend.ai.models.spire.spire_encoder import (
+        BENCH_CONSEQ_DIM,
+        GLOBAL_FEAT_DIM,
+        encode_spire_state,
+    )
+    from backend.ai.models.spire.spire_model import SpireBattleNet
+    from backend.sim.factory import SimFactory
+
+    torch.manual_seed(42)
+    net = SpireBattleNet(d_model=64, num_layers=1, nhead=4, value_bins=11, second_pass_layers=1)
+    ckpt_path = tmp_path / "legacy_spire.pt"
+    net.save(str(ckpt_path))
+
+    # 手工裁回旧版维度：sprite_proj.0.weight 少 1 列 (bench_conseq 10)，global_proj.0.weight 少 3 列 (global 31 + weather 8)
+    raw = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+    sd = raw["state_dict"]
+    emb_wt = int(net.weather_emb.embedding_dim)
+    old_sp_w = sd["sprite_proj.0.weight"][:, :-1].clone()
+    old_gl_full = sd["global_proj.0.weight"].clone()
+    old_g_dim = GLOBAL_FEAT_DIM - 3
+    old_gl_w = torch.cat([old_gl_full[:, :old_g_dim], old_gl_full[:, GLOBAL_FEAT_DIM:]], dim=1)
+    sd["sprite_proj.0.weight"] = old_sp_w
+    sd["global_proj.0.weight"] = old_gl_w
+    torch.save(raw, str(ckpt_path))
+
+    loaded = SpireBattleNet.load(str(ckpt_path), device="cpu")
+    w_sp = loaded.sprite_proj[0].weight.detach()
+    w_gl = loaded.global_proj[0].weight.detach()
+
+    # 1) 旧列与 weather_emb 列严格保位，新增列严格全零
+    assert torch.equal(w_sp[:, :-1], old_sp_w)
+    assert torch.equal(w_sp[:, -1:], torch.zeros_like(w_sp[:, -1:]))
+    assert torch.equal(w_gl[:, :old_g_dim], old_gl_w[:, :old_g_dim])
+    assert torch.equal(w_gl[:, old_g_dim:GLOBAL_FEAT_DIM], torch.zeros(w_gl.shape[0], 3))
+    assert torch.equal(w_gl[:, GLOBAL_FEAT_DIM:], old_gl_w[:, old_g_dim:])
+    assert w_gl.shape[1] == GLOBAL_FEAT_DIM + emb_wt
+
+    # 2) 改动新特征维度对旧权重前向输出严格 bit-for-bit 无影响
+    factory = SimFactory()
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=1, seed=201, team_size=6)
+    b = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=rosters[0][2]),
+        factory.build_player("B", rosters[0][1], item=rosters[0][3]),
+    )
+    st0 = encode_spire_state(b, perspective="A")
+    st1 = {k: v.copy() for k, v in st0.items()}
+    st1["global_features"][31] = 1.75
+    st1["global_features"][32] = 1.25
+    st1["global_features"][33] = 1.0
+    st1["bench_conseq"][:, BENCH_CONSEQ_DIM - 1] = 1.0
+
+    def _to_batch(st):
+        return {k: torch.from_numpy(v).unsqueeze(0) for k, v in st.items()}
+
+    with torch.no_grad():
+        v0, p0, _ = loaded.forward_full(_to_batch(st0))
+        v1, p1, _ = loaded.forward_full(_to_batch(st1))
+    assert torch.equal(v0, v1)
+    assert torch.equal(p0, p1)
+
+
+def test_switch_ping_pong_penalty_gae_and_agent():
+    """验证 A->B->A 往返乒乓标记与 GAE 轻度惩罚仅作用于往返步、不改 win_target。"""
+    from backend.ai.training.ppo.agents import (
+        SpirePolicyAgent,
+        compute_episode_gae,
+        recompute_batch_gae_with_values,
+    )
+    from backend.sim.factory import SimFactory
+
+    # 1) GAE 计算：仅 is_switch_ping_pong=True 的步骤扣罚，单次换宠与非换宠零惩罚
+    def _make_recs():
+        return [
+            {"value": 0.1, "potential": 0.0, "is_switch_ping_pong": False},
+            {"value": 0.1, "potential": 0.0, "is_switch_ping_pong": True},
+            {"value": 0.1, "potential": 0.0, "is_switch_ping_pong": False},
+        ]
+
+    r_base = _make_recs()
+    r_pen = _make_recs()
+    compute_episode_gae(r_base, 1.0, gamma=0.99, gae_lambda=0.95, pbrs_scale=1.0, switch_ping_pong_penalty=0.0)
+    compute_episode_gae(r_pen, 1.0, gamma=0.99, gae_lambda=0.95, pbrs_scale=1.0, switch_ping_pong_penalty=0.02)
+
+    assert r_pen[0]["reward"] == pytest.approx(r_base[0]["reward"])
+    assert r_pen[1]["reward"] == pytest.approx(r_base[1]["reward"] - 0.02)
+    assert r_pen[2]["reward"] == pytest.approx(r_base[2]["reward"])
+    assert all(r_pen[i]["win_target"] == pytest.approx(1.0) for i in range(3))
+    assert r_pen[1]["advantage"] < r_base[1]["advantage"]
+
+    # Asymmetric Critic 重算同样遵守乒乓惩罚
+    recompute_batch_gae_with_values(
+        r_pen,
+        np.array([0.1, 0.1, 0.1], dtype=np.float32),
+        gamma=0.99,
+        gae_lambda=0.95,
+        pbrs_scale=1.0,
+        switch_ping_pong_penalty=0.02,
+    )
+    assert r_pen[1]["reward"] == pytest.approx(r_base[1]["reward"] - 0.02)
+    assert r_pen[0]["reward"] == pytest.approx(r_base[0]["reward"])
+
+    # 2) SpirePolicyAgent 仅当主动切回 last_switched_out_index 时标 True
+    class _FixedSwitchEval:
+        def __init__(self, target_action_idx: int):
+            self.target = target_action_idx
+
+        def evaluate(self, state, mask):
+            probs = np.zeros_like(mask, dtype=np.float64)
+            probs[self.target] = 1.0
+            return 0.0, probs
+
+    factory = SimFactory()
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=1, seed=301, team_size=6)
+    b = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=rosters[0][2]),
+        factory.build_player("B", rosters[0][1], item=rosters[0][3]),
+    )
+    # 设当前活跃为 1，上回合刚换下 0（板凳 slot 0 -> action idx 10）
+    b.player_a.active_index = 1
+    b.player_a.last_switched_out_index = 0
+    ag_pp = SpirePolicyAgent("A", b.player_a, _FixedSwitchEval(10), stochastic=False, record=True)
+    act1 = ag_pp.choose_action(b)
+    assert act1.kind == "switch" and act1.switch_index == 0
+    assert ag_pp.records[-1]["is_switch_ping_pong"] is True
+
+    # 切到其他板凳宠（slot 1 -> team_idx 2 != 0）不应标乒乓
+    ag_other = SpirePolicyAgent("A", b.player_a, _FixedSwitchEval(11), stochastic=False, record=True)
+    act2 = ag_other.choose_action(b)
+    assert act2.kind == "switch" and act2.switch_index == 2
+    assert ag_other.records[-1]["is_switch_ping_pong"] is False
+    assert ag_other.records[-1]["is_switch_streak"] is False
+    assert ag_other.records[-1]["is_voluntary_switch"] is True
+
+
+def test_turn_cap_truncation_bootstrap_and_win_mask():
+    """验证 turn_cap 截断用 Critic bootstrap 消除 ±Φ 悬崖奖励，并跳过 win_prob_head 监督。"""
+    from backend.ai.training.ppo.agents import (
+        compute_episode_gae,
+        recompute_batch_gae_with_values,
+    )
+    from backend.ai.training.ppo.core import spire_ppo_loss
+    from backend.ai.training.ppo.workers import _run_one_game_core
+    from backend.sim.factory import SimFactory
+
+    # 1) 劣势截断局（Φ=-0.45, V(s_T)=-0.40）：旧硬终局给 +0.45 悬崖，新 bootstrap 保持真实负回报
+    recs_hard = [
+        {"value": -0.40, "potential": -0.45},
+        {"value": -0.40, "potential": -0.45},
+    ]
+    recs_trunc = [
+        {"value": -0.40, "potential": -0.45},
+        {"value": -0.40, "potential": -0.45},
+    ]
+    compute_episode_gae(recs_hard, 0.0, gamma=0.99, gae_lambda=0.95, pbrs_scale=1.0, truncated=False)
+    compute_episode_gae(
+        recs_trunc,
+        0.0,
+        gamma=0.99,
+        gae_lambda=0.95,
+        pbrs_scale=1.0,
+        truncated=True,
+        bootstrap_value=-0.40,
+        final_potential=-0.45,
+    )
+    assert recs_hard[-1]["reward"] == pytest.approx(+0.45)  # 旧硬终局悬崖
+    expected_r_last = 1.0 * (0.99 * (-0.45) - (-0.45))
+    assert recs_trunc[-1]["reward"] == pytest.approx(expected_r_last)
+    assert recs_trunc[-1]["return"] == pytest.approx(expected_r_last + 0.99 * (-0.40))
+    assert recs_trunc[-1]["return"] < -0.35
+    assert all(r["win_valid"] is False and r["truncated"] is True for r in recs_trunc)
+
+    # Asymmetric Critic 重算同样遵守 bootstrap_values
+    recompute_batch_gae_with_values(
+        recs_trunc,
+        np.array([-0.38, -0.38], dtype=np.float32),
+        gamma=0.99,
+        gae_lambda=0.95,
+        pbrs_scale=1.0,
+        bootstrap_values={1: -0.42},
+    )
+    assert recs_trunc[-1]["return"] == pytest.approx(expected_r_last + 0.99 * (-0.42))
+
+    # 2) spire_ppo_loss 在 win_valid 全 False 时 win_loss=0 且 win_logits 梯度严格为 0
+    B, A = 4, 22
+    logits = torch.zeros(B, A, requires_grad=True)
+    values = torch.zeros(B, 1, requires_grad=True)
+    win_logits = torch.full((B, 1), 2.5, requires_grad=True)
+    mask = torch.ones(B, A)
+    actions = torch.zeros(B, dtype=torch.long)
+    old_logp = torch.full((B,), -float(np.log(A)))
+    adv = torch.zeros(B)
+    ret = torch.zeros(B)
+    win_t = torch.full((B,), 0.5)
+    loss, m = spire_ppo_loss(
+        logits, values, win_logits, mask, actions, old_logp, adv, ret, win_t,
+        win_valid=torch.zeros(B, dtype=torch.bool),
+    )
+    assert m["win_loss"] == pytest.approx(0.0)
+    assert m["win_acc"] == pytest.approx(0.0)
+    loss.backward()
+    assert win_logits.grad is None or float(win_logits.grad.abs().max().item()) == 0.0
+
+    # 3) 端到端 _run_one_game_core 在 max_turns=2 强制截断时自动写入 truncated/win_valid=False
+    factory = SimFactory()
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=1, seed=401, team_size=6)
+    net = SpireBattleNet(d_model=32, num_layers=1, nhead=2).eval()
+    ev = TorchEvaluator(net, "cpu")
+    task = {
+        "model_path": "live",
+        "pair": 0,
+        "side": "A",
+        "roster_idx": 0,
+        "matchup": rosters[0],
+        "lineup_hash": "h0",
+        "battle_seed": 2026,
+        "policy_seed": 77,
+        "max_turns": 2,
+        "stochastic": False,
+        "record": True,
+        "opp_spec": ("rule_fast", "default"),
+        "gamma": 0.99,
+        "gae_lambda": 0.95,
+        "pbrs_scale": 1.0,
+        "switch_ping_pong_penalty": 0.02,
+        "switch_streak_penalty": 0.015,
+        "switch_penalty_cap": 0.5,
+        "lives_weight": 0.4,
+        "hp_weight": 0.2,
+        "fog_of_war": False,
+        "record_full_state": True,
+        "restart": None,
+        "collect_restart": False,
+    }
+    row, recs, _ = _run_one_game_core(task, factory, lambda _ref: ev)
+    if row["reason"] == "turn_cap":
+        assert recs[-1]["truncated"] is True
+        assert recs[-1]["win_valid"] is False
+        assert "final_potential" in recs[-1]
+        assert "final_full_state" in recs[-1]
+        assert np.isfinite(recs[-1]["return"])
+
+
+def test_switch_streak_penalty_cap_and_turn_end_bounce_guard():
+    """验证 3 宠连续换宠惩罚、单局惩罚封顶及回合末弹回/阵亡时的切换历史保护。"""
+    from backend.ai.training.ppo.agents import SpirePolicyAgent, compute_episode_gae
+    from backend.sim.action import Action
+    from backend.sim.agent import RuleAgent
+    from backend.sim.factory import SimFactory
+
+    # 1) 3 宠轮转 (consec>=2 -> is_switch_streak=True) 触发 0.75*pp_pen，且 pp+streak 取 max 不双扣，并遵守 cap
+    recs = [
+        {"value": 0.0, "potential": 0.0, "is_switch_ping_pong": False, "is_switch_streak": False},
+        {"value": 0.0, "potential": 0.0, "is_switch_ping_pong": True, "is_switch_streak": False},   # 0.02
+        {"value": 0.0, "potential": 0.0, "is_switch_ping_pong": False, "is_switch_streak": True},   # 0.015
+        {"value": 0.0, "potential": 0.0, "is_switch_ping_pong": True, "is_switch_streak": True},    # max=0.02 -> capped to 0.015
+        {"value": 0.0, "potential": 0.0, "is_switch_ping_pong": True, "is_switch_streak": True},    # capped to 0.0
+    ]
+    compute_episode_gae(
+        recs,
+        1.0,
+        gamma=0.99,
+        gae_lambda=0.95,
+        pbrs_scale=0.0,
+        switch_ping_pong_penalty=0.02,
+        switch_streak_penalty=None,
+        switch_penalty_cap=0.05,
+    )
+    assert recs[0]["switch_penalty"] == pytest.approx(0.0)
+    assert recs[1]["switch_penalty"] == pytest.approx(0.02)
+    assert recs[2]["switch_penalty"] == pytest.approx(0.015)
+    assert recs[3]["switch_penalty"] == pytest.approx(0.015)
+    assert recs[4]["switch_penalty"] == pytest.approx(0.0)
+    assert sum(r["switch_penalty"] for r in recs) == pytest.approx(0.05)
+
+    # 2) SpirePolicyAgent 在 consec_voluntary_switches>=2 时标记 is_switch_streak=True（即使切第三只宠）
+    class _FixedSwitchEval:
+        def __init__(self, target_action_idx: int):
+            self.target = target_action_idx
+
+        def evaluate(self, state, mask):
+            probs = np.zeros_like(mask, dtype=np.float64)
+            probs[self.target] = 1.0
+            return 0.0, probs
+
+    factory = SimFactory()
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=1, seed=402, team_size=6)
+    b = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=rosters[0][2]),
+        factory.build_player("B", rosters[0][1], item=rosters[0][3]),
+    )
+    b.player_a.active_index = 1
+    b.player_a.last_switched_out_index = 0
+    b.player_a.consec_voluntary_switches = 2
+    ag = SpirePolicyAgent("A", b.player_a, _FixedSwitchEval(11), stochastic=False, record=True)
+    act = ag.choose_action(b)
+    assert act.kind == "switch" and act.switch_index == 2  # 第三只宠，不是乒乓
+    assert ag.records[-1]["is_switch_ping_pong"] is False
+    assert ag.records[-1]["is_switch_streak"] is True
+
+    # 3) 回合末弹回原宠时，last_switched_out_index 禁止等于 active_index
+    b2 = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=rosters[0][2]),
+        factory.build_player("B", rosters[0][1], item=rosters[0][3]),
+    )
+    dummy_a = RuleAgent("A", b2.player_a)
+    dummy_b = RuleAgent("B", b2.player_b)
+    orig_turn_end = b2._phase_turn_end
+
+    def _bounce_turn_end():
+        evts = orig_turn_end()
+        # 模拟回合末机制把 A 从 1 弹回 0
+        b2.player_a.active_index = 0
+        return evts
+
+    b2._phase_turn_end = _bounce_turn_end
+    b2.execute_turn_headless(
+        dummy_a,
+        dummy_b,
+        fixed_action_a=Action(kind="switch", switch_index=1),
+        fixed_action_b=Action(kind="gather"),
+    )
+    assert b2.player_a.active_index == 0
+    assert b2.player_a.last_switched_out_index == -1
+    assert b2.player_a.consec_voluntary_switches == 1
+
+    # 4) 若本回合己方发生掉命补位，切换历史必须重置清零
+    b3 = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=rosters[0][2]),
+        factory.build_player("B", rosters[0][1], item=rosters[0][3]),
+    )
+    b3.player_a.consec_voluntary_switches = 2
+    b3.player_a.last_switched_out_index = 2
+    orig_te3 = b3._phase_turn_end
+
+    def _ko_turn_end():
+        evts = orig_te3()
+        b3.player_a.lives -= 1
+        return evts
+
+    b3._phase_turn_end = _ko_turn_end
+    b3.execute_turn_headless(
+        RuleAgent("A", b3.player_a),
+        RuleAgent("B", b3.player_b),
+        fixed_action_a=Action(kind="switch", switch_index=1),
+        fixed_action_b=Action(kind="gather"),
+    )
+    assert b3.player_a.consec_voluntary_switches == 0
+    assert b3.player_a.last_switched_out_index == -1
+
+
+def test_unified_pointer_head_second_pass_equivariance_and_candidates(tmp_path):
+    """验证 SpireNet 风格统一候选指针头：置换等变、阶段解耦、二次前向零扰动挂载、任意候选表与持久化。"""
+    from backend.ai.models.spire.spire_encoder import encode_spire_state
+    from backend.ai.models.spire.spire_model import (
+        CAND_FEAT_DIM,
+        CAND_TYPE_LEAD_SELECT,
+        CAND_TYPE_PAD,
+        POLICY_HEAD_UNIFIED,
+        SpireBattleNet,
+    )
+    from backend.ai.search.mcts_actions import get_valid_actions
+    from backend.ai.training.ppo.core import spire_ppo_loss
+    from backend.sim.factory import SimFactory
+
+    factory = SimFactory()
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=1, seed=501, team_size=6)
+    b = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=rosters[0][2]),
+        factory.build_player("B", rosters[0][1], item=rosters[0][3]),
+    )
+    st_np = encode_spire_state(b, perspective="A")
+    _, mask_np = get_valid_actions(b.player_a, b)
+    st = {k: torch.from_numpy(v).unsqueeze(0) for k, v in st_np.items()}
+    mask = torch.from_numpy(mask_np).unsqueeze(0)
+
+    # 1) 零扰动挂接二次前向：unified_pointer 下 Step-0 输出严格不变
+    torch.manual_seed(77)
+    base_net = SpireBattleNet(
+        d_model=64,
+        num_layers=2,
+        nhead=4,
+        value_bins=11,
+        second_pass_layers=0,
+        policy_head=POLICY_HEAD_UNIFIED,
+    ).eval()
+    assert base_net.is_unified_pointer is True
+    upgraded = base_net.attach_second_pass(1).eval()
+    assert upgraded.is_unified_pointer is True
+    assert upgraded.second_pass_layers == 1
+    with torch.no_grad():
+        v0, l0, w0 = base_net.forward_full(st)
+        v1, l1, w1 = upgraded.forward_full(st)
+    assert torch.allclose(v0, v1, atol=1e-6)
+    assert torch.allclose(l0, l1, atol=1e-6)
+    assert torch.allclose(w0, w1, atol=1e-6)
+
+    # 2) 槽位置换等变：交换 2 个己方技能槽（避开槽 0，因愿力 target=13 固定指向 1 技能）与 2 个己方板凳槽
+    net = SpireBattleNet(
+        d_model=64,
+        num_layers=2,
+        nhead=4,
+        value_bins=11,
+        second_pass_layers=1,
+        policy_head=POLICY_HEAD_UNIFIED,
+    ).eval()
+    # 打开精炼门控与反馈权重以同时验证二次前向 scatter_add 的置换等变性
+    with torch.no_grad():
+        torch.nn.init.normal_(net.own_act_feedback.net[-1].weight, std=0.05)
+        torch.nn.init.normal_(net.opp_act_feedback.net[-1].weight, std=0.05)
+        torch.nn.init.normal_(net.global_act_feedback.net[-1].weight, std=0.05)
+        net.refine_layers[0].alpha_attn.fill_(0.2)
+        net.refine_layers[0].alpha_ffn.fill_(0.2)
+
+    st_perm = {k: v.clone() for k, v in st.items()}
+    # 交换己方技能槽 1 和 2
+    for key in ("skill_ids", "skill_elements", "skill_features"):
+        tmp = st_perm[key][:, 1].clone()
+        st_perm[key][:, 1] = st_perm[key][:, 2]
+        st_perm[key][:, 2] = tmp
+    # 交换己方板凳槽 0 和 1（对应 sprite 索引 1 和 2）
+    for key in ("sprite_ids", "trait_ids", "sprite_elements", "sprite_stats", "sprite_states"):
+        tmp = st_perm[key][:, 1].clone()
+        st_perm[key][:, 1] = st_perm[key][:, 2]
+        st_perm[key][:, 2] = tmp
+    tmp_bc = st_perm["bench_conseq"][:, 0].clone()
+    st_perm["bench_conseq"][:, 0] = st_perm["bench_conseq"][:, 1]
+    st_perm["bench_conseq"][:, 1] = tmp_bc
+
+    with torch.no_grad():
+        _, orig_l = net.forward(st)
+        _, perm_l = net.forward(st_perm)
+    assert torch.allclose(orig_l[0, 1], perm_l[0, 2], atol=1e-5)
+    assert torch.allclose(orig_l[0, 2], perm_l[0, 1], atol=1e-5)
+    assert torch.allclose(orig_l[0, 10], perm_l[0, 11], atol=1e-5)
+    assert torch.allclose(orig_l[0, 11], perm_l[0, 10], atol=1e-5)
+
+    # 3) 主动换宠 vs 阵亡补位阶段解耦：global_features[25] 翻转会切换 cand_type 并改变换宠打分
+    st_repl = {k: v.clone() for k, v in st.items()}
+    st_repl["global_features"][0, 25] = 1.0
+    with torch.no_grad():
+        _, repl_l = net.forward(st_repl)
+    assert not torch.allclose(orig_l[0, 10:15], repl_l[0, 10:15], atol=1e-6)
+
+    # 4) 任意候选表接口 forward_candidates：6 选首发 + 2 Padding 槽（M=8 != 22）
+    cand_type = torch.tensor(
+        [[CAND_TYPE_LEAD_SELECT] * 6 + [CAND_TYPE_PAD, CAND_TYPE_PAD]], dtype=torch.long
+    )
+    cand_src = torch.tensor([[1, 2, 3, 4, 5, 6, 0, 0]], dtype=torch.long)
+    cand_tgt = torch.zeros((1, 8), dtype=torch.long)
+    cand_feat = torch.zeros((1, 8, CAND_FEAT_DIM), dtype=torch.float32)
+    cand_mask = torch.tensor([[1.0] * 6 + [0.0, 0.0]], dtype=torch.float32)
+    with torch.no_grad():
+        cv, cl, cp = net.forward_candidates(st, cand_type, cand_src, cand_tgt, cand_feat, cand_mask)
+    assert cv.shape == (1, 1) and cl.shape == (1, 8) and cp.shape == (1, 8)
+    assert torch.isfinite(cv).all() and torch.isfinite(cl).all() and torch.isfinite(cp).all()
+    assert cp[0, :6].sum().item() == pytest.approx(1.0, abs=1e-5)
+    assert cp[0, 6:].abs().max().item() == 0.0
+
+    # 5) 训练反向传播：unified_pointer 与二次前向 scatter 反馈模块均可正常收到非零梯度
+    net.train()
+    aux = net.forward_train_aux(st)
+    assert aux["policy_logits"].shape == (1, 22)
+    assert aux["opp_logits"].shape == (1, 16)
+    valid_a = int(torch.nonzero(mask[0] > 0.5, as_tuple=False)[0].item())
+    loss, _ = spire_ppo_loss(
+        aux["policy_logits"],
+        aux["value"],
+        aux["win_logit"],
+        mask,
+        torch.tensor([valid_a], dtype=torch.long),
+        torch.tensor([-1.0]),
+        torch.tensor([0.5]),
+        torch.tensor([0.6]),
+        torch.tensor([1.0]),
+        value_logits=aux["value_logits"],
+        value_bin_edges=net._value_bin_edges,
+        value_sigma=net.value_sigma,
+        opp_logits=aux["opp_logits"],
+        opp_targets=torch.tensor([15], dtype=torch.long),
+        opp_aux_coef=0.2,
+    )
+    loss.backward()
+    assert net.unified_pointer.net[0].weight.grad is not None
+    assert float(net.unified_pointer.net[0].weight.grad.abs().sum()) > 0.0
+    assert net.own_act_feedback.net[-1].weight.grad is not None
+    assert float(net.own_act_feedback.net[-1].weight.grad.abs().sum()) > 0.0
+    assert net.refine_layers[0].alpha_attn.grad is not None
+
+    # 6) save / load 持久化往返逐位一致
+    ckpt_path = tmp_path / "unified_spire.pt"
+    net.eval()
+    net.save(str(ckpt_path))
+    reloaded = SpireBattleNet.load(str(ckpt_path), device="cpu")
+    assert reloaded.policy_head == POLICY_HEAD_UNIFIED
+    assert reloaded.is_unified_pointer is True
+    with torch.no_grad():
+        va, pa = net.forward_with_mask(st, mask)
+        vb, pb = reloaded.forward_with_mask(st, mask)
+    assert torch.equal(va, vb)
+    assert torch.equal(pa, pb)
+
+
+def test_same_turn_multi_action_item_encoding_and_gae_zero_discount():
+    """验证同回合道具子步编码 global_features[33]、is_free_step 标记与同回合 GAE 零折现。"""
+    from backend.ai.models.spire.spire_encoder import encode_spire_state
+    from backend.ai.training.ppo.agents import (
+        SpirePolicyAgent,
+        compute_episode_gae,
+        recompute_batch_gae_with_values,
+    )
+    from backend.sim.factory import SimFactory
+    from backend.sim.player import Item
+
+    factory = SimFactory()
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=1, seed=502, team_size=6)
+    b = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=Item.wish()),
+        factory.build_player("B", rosters[0][1], item=Item.wish()),
+    )
+    b.turn = 3
+    st_before = encode_spire_state(b, perspective="A")
+    assert st_before["global_features"][33] == pytest.approx(0.0)
+
+    # 模拟本回合使用愿力后，同一回合内第 2 步编码必须置位 global_features[33]=1.0
+    b.player_a.item.use(b.turn)
+    st_after = encode_spire_state(b, perspective="A")
+    assert st_after["global_features"][33] == pytest.approx(1.0)
+    # 进入下一回合后归零
+    b.turn = 4
+    st_next = encode_spire_state(b, perspective="A")
+    assert st_next["global_features"][33] == pytest.approx(0.0)
+
+    # 2) Agent 选择 item 时写入 is_free_step=True，选择普通技能/聚能时写入 False
+    class _PickIdxEval:
+        def __init__(self, idx: int):
+            self.idx = idx
+
+        def evaluate(self, state, mask):
+            probs = np.zeros_like(mask, dtype=np.float64)
+            probs[self.idx] = 1.0
+            return 0.0, probs
+
+    b2 = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=Item.wish()),
+        factory.build_player("B", rosters[0][1], item=Item.wish()),
+    )
+    # 强制让 active 具备元素血脉以便愿力合法
+    b2.player_a.active.bloodline = "火"
+    ag = SpirePolicyAgent("A", b2.player_a, _PickIdxEval(16), stochastic=False, record=True)
+    act_item = ag.choose_action(b2)
+    assert act_item.kind == "item"
+    assert ag.records[-1]["is_free_step"] is True
+    ag.evaluator = _PickIdxEval(15)
+    act_ga = ag.choose_action(b2)
+    assert act_ga.kind == "gather"
+    assert ag.records[-1]["is_free_step"] is False
+
+    # 3) compute_episode_gae 与 recompute_batch_gae_with_values 在同回合免费子步间不乘 γ=0.99
+    # t=0: turn=2 免费道具 (phi=0.10, v=0.20)
+    # t=1: turn=2 紧接出招 (phi=0.10, v=0.35)
+    # t=2: turn=3 终局获胜 (phi=0.40, v=0.50, R=+1.0)
+    recs = [
+        {"value": 0.20, "potential": 0.10, "turn": 2, "is_free_step": True},
+        {"value": 0.35, "potential": 0.10, "turn": 2, "is_free_step": False},
+        {"value": 0.50, "potential": 0.40, "turn": 3, "is_free_step": False},
+    ]
+    compute_episode_gae(recs, terminal_reward=1.0, gamma=0.99, gae_lambda=1.0, pbrs_scale=1.0)
+    # t=0 与 t=1 同回合且 is_free_step=True → step_gamma=1.0，r_0 = 1.0*0.10 - 0.10 = 0.0，
+    # return_0 应严格等于 return_1（零人工折现！）
+    assert recs[0]["reward"] == pytest.approx(0.0, abs=1e-7)
+    assert recs[0]["return"] == pytest.approx(recs[1]["return"], abs=1e-6)
+    # 而 t=1 → t=2 跨回合（turn 2 → 3），仍按 γ=0.99 折现
+    expected_ret_1 = 0.99 * (1.0 - 0.40) + (0.99 * 0.40 - 0.10)
+    assert recs[1]["return"] == pytest.approx(expected_ret_1, abs=1e-6)
+
+    # 特权 Critic 重算同样保持同回合零折现
+    recompute_batch_gae_with_values(
+        recs,
+        np.array([0.25, 0.30, 0.45], dtype=np.float32),
+        gamma=0.99,
+        gae_lambda=1.0,
+        pbrs_scale=1.0,
+    )
+    assert recs[0]["reward"] == pytest.approx(0.0, abs=1e-7)
+    assert recs[0]["return"] == pytest.approx(recs[1]["return"], abs=1e-6)
+    assert recs[1]["return"] == pytest.approx(expected_ret_1, abs=1e-6)
+

@@ -42,6 +42,8 @@ if __name__ != "__mp_main__":
         DEFAULT_VALUE_SIGMA_RATIO,
         DEFAULT_VALUE_V_MAX,
         DEFAULT_VALUE_V_MIN,
+        POLICY_HEAD_LEGACY,
+        SUPPORTED_POLICY_HEADS,
         SpireBattleNet,
     )
     from backend.ai.training.ppo.agents import (
@@ -58,6 +60,8 @@ if __name__ != "__mp_main__":
         terminal_result,
     )
     from backend.ai.training.ppo.core import (
+        MULTI_STYLE_EVAL_OPPONENTS,
+        SUPPORTED_RULE_OPPONENTS,
         PFSPPool,
         _lineup_hash,
         _pair_values,
@@ -65,6 +69,7 @@ if __name__ != "__mp_main__":
         critic_update,
         evaluate_suite,
         paired_summary,
+        parse_rule_opponent_list,
         ppo_update,
         spire_ppo_loss,
         update_ema,
@@ -133,6 +138,7 @@ def run(args) -> dict:
     second_pass_layers = max(0, int(getattr(args, "second_pass_layers", DEFAULT_SECOND_PASS_LAYERS)))
     opp_aux_coef = float(getattr(args, "opp_aux_coef", 0.2))
     use_dense_aux = bool(getattr(args, "dense_aux", False))
+    policy_head = str(getattr(args, "policy_head", POLICY_HEAD_LEGACY))
     short_horizon_coef = float(getattr(args, "short_horizon_coef", 0.50))
     turns_left_coef = float(getattr(args, "turns_left_coef", 0.04))
     migrate_hl_gauss = bool(getattr(args, "migrate_hl_gauss", False))
@@ -171,6 +177,7 @@ def run(args) -> dict:
             use_ir_catalog=use_ir_catalog,
             second_pass_layers=second_pass_layers,
             use_dense_aux=use_dense_aux,
+            policy_head=policy_head,
         ).to(args.device)
     ema_model = copy.deepcopy(model).eval()
     for p in ema_model.parameters():
@@ -216,15 +223,29 @@ def run(args) -> dict:
     base_path = str(out / "baseline.pt")
     model.save(base_path)
 
-    eval_opp_kind = args.eval_opponent if args.eval_opponent in ("rule_fast", "rule", "rule_v3") else "rule_fast"
-    eval_opp_spec = (eval_opp_kind, "default")
-    is_pfsp = args.opponent in ("pfsp", "pfsp_tiered", "pfsp_strong")
-    if args.opponent == "pfsp_tiered":
+    raw_eval_opp = getattr(args, "eval_opponent", None)
+    if not raw_eval_opp:
+        eval_opp_kinds = MULTI_STYLE_EVAL_OPPONENTS if args.opponent == "pfsp_diverse" else ("rule_fast",)
+    else:
+        eval_opp_kinds = parse_rule_opponent_list(raw_eval_opp)
+    eval_opp_specs = [(k, "default") for k in eval_opp_kinds]
+    eval_opp_kind = (
+        "multi_style"
+        if eval_opp_kinds == MULTI_STYLE_EVAL_OPPONENTS
+        else ",".join(eval_opp_kinds)
+    )
+    is_pfsp = args.opponent in ("pfsp", "pfsp_tiered", "pfsp_strong", "pfsp_diverse")
+    raw_pfsp_rules = str(getattr(args, "pfsp_rules", "") or "").strip()
+    if raw_pfsp_rules:
+        pfsp = PFSPPool(rule_kinds=parse_rule_opponent_list(raw_pfsp_rules))
+    elif args.opponent == "pfsp_diverse":
+        pfsp = PFSPPool(rule_kinds=MULTI_STYLE_EVAL_OPPONENTS)
+    elif args.opponent == "pfsp_tiered":
         pfsp = PFSPPool(rule_kinds=("rule_fast", "rule", "rule_v3"))
     elif args.opponent == "pfsp_strong":
         pfsp = PFSPPool(rule_kinds=("rule", "rule_v3"))
     else:
-        pfsp = PFSPPool("rule" if args.opponent == "rule" else "rule_fast")
+        pfsp = PFSPPool(args.opponent if args.opponent in SUPPORTED_RULE_OPPONENTS else "rule_fast")
     random_lead = bool(getattr(args, "random_lead", False))
     keep_all_updates = bool(getattr(args, "keep_all_updates", False))
     bf16_train = bool(getattr(args, "bf16_train", False))
@@ -240,9 +261,24 @@ def run(args) -> dict:
         if raw_vc is not None
         else (0.2 if model.is_distributional_value else 0.5)
     )
+    sw_pp_pen = max(0.0, float(getattr(args, "switch_ping_pong_penalty", 0.02)))
+    raw_st_pen = getattr(args, "switch_streak_penalty", None)
+    sw_streak_pen = (
+        (0.75 * sw_pp_pen if sw_pp_pen > 0.0 else 0.0)
+        if raw_st_pen is None
+        else max(0.0, float(raw_st_pen))
+    )
+    sw_pen_cap = max(0.0, float(getattr(args, "switch_penalty_cap", 0.5)))
 
     manifest = {
-        "config": {**vars(args), "value_coef": value_coef},
+        "config": {
+            **vars(args),
+            "policy_head": model.policy_head,
+            "value_coef": value_coef,
+            "switch_ping_pong_penalty": sw_pp_pen,
+            "switch_streak_penalty": sw_streak_pen,
+            "switch_penalty_cap": sw_pen_cap,
+        },
         "num_params": model.num_params,
         "train_rosters": len(train_rosters),
         "transfer_rosters": len(transfer_rosters),
@@ -267,7 +303,8 @@ def run(args) -> dict:
         f"rosters={len(train_rosters)} opp={args.opponent} eval_opp={eval_opp_kind} "
         f"restart_frac={args.restart_frac} fog={fog_of_war} asym_critic={asymmetric_critic} "
         f"vbins={model.value_bins} vcoef={value_coef:g} symlog_in={model.use_symlog_inputs} "
-        f"ir_cat={model.use_ir_catalog} 2p={model.second_pass_layers} dense_aux={model.has_dense_aux}",
+        f"ir_cat={model.use_ir_catalog} 2p={model.second_pass_layers} dense_aux={model.has_dense_aux} "
+        f"phead={model.policy_head} sw_pen=(pp={sw_pp_pen:g},stk={sw_streak_pen:g},cap={sw_pen_cap:g})",
         flush=True,
     )
 
@@ -310,7 +347,7 @@ def run(args) -> dict:
             train_rosters,
             train_hashes,
             eval_seeds,
-            opp_spec=eval_opp_spec,
+            opp_specs=eval_opp_specs,
             stochastic=False,
             max_turns=args.max_turns,
             gamma=args.gamma,
@@ -326,7 +363,7 @@ def run(args) -> dict:
             train_rosters,
             train_hashes,
             eval_seeds,
-            opp_spec=eval_opp_spec,
+            opp_specs=eval_opp_specs,
             stochastic=True,
             max_turns=args.max_turns,
             gamma=args.gamma,
@@ -366,7 +403,7 @@ def run(args) -> dict:
                     for opp, cnt in pfsp.sample_update_plan(n_pairs, rng)
                     for _ in range(cnt)
                 ]
-            elif args.opponent in ("rule", "rule_v3"):
+            elif args.opponent in SUPPORTED_RULE_OPPONENTS:
                 opp_schedule = [(args.opponent, "default")] * n_pairs
             else:
                 opp_schedule = [("rule_fast", "default")] * n_pairs
@@ -422,6 +459,9 @@ def run(args) -> dict:
                             "gamma": args.gamma,
                             "gae_lambda": args.gae_lambda,
                             "pbrs_scale": args.pbrs_scale,
+                            "switch_ping_pong_penalty": sw_pp_pen,
+                            "switch_streak_penalty": sw_streak_pen,
+                            "switch_penalty_cap": sw_pen_cap,
                             "lives_weight": args.pbrs_lives,
                             "hp_weight": args.pbrs_hp,
                             "fog_of_war": fog_of_war,
@@ -454,6 +494,9 @@ def run(args) -> dict:
                     gamma=args.gamma,
                     gae_lambda=args.gae_lambda,
                     pbrs_scale=args.pbrs_scale,
+                    switch_ping_pong_penalty=sw_pp_pen,
+                    switch_streak_penalty=sw_streak_pen,
+                    switch_penalty_cap=sw_pen_cap,
                     use_bf16=bf16_train,
                 )
             upd = ppo_update(
@@ -489,6 +532,7 @@ def run(args) -> dict:
                 upd.update(c_upd)
                 for r in records:
                     r.pop("full_state", None)
+                    r.pop("final_full_state", None)
             update_s = time.monotonic() - t1
 
             if step == 1 and not args.resume:
@@ -524,6 +568,15 @@ def run(args) -> dict:
 
             train_wr = float(np.mean([r["score"] for r in rows])) if rows else 0.0
             rst_count = sum(1 for r in rows if r["used_restart"])
+            non_repl = [r for r in records if not r.get("is_replacement", False)]
+            n_non_repl = max(1, len(non_repl))
+            sw_rate = sum(1 for r in non_repl if r.get("is_voluntary_switch", False)) / n_non_repl
+            pp_rate = sum(1 for r in non_repl if r.get("is_switch_ping_pong", False)) / n_non_repl
+            streak_rate = sum(1 for r in non_repl if r.get("is_switch_streak", False)) / n_non_repl
+            cap_rate = sum(1 for r in rows if r.get("reason") == "turn_cap") / max(1, len(rows))
+            sw_note = f" sw={sw_rate * 100:.0f}% pp={pp_rate * 100:.1f}%"
+            if streak_rate > 0.0:
+                sw_note += f" stk={streak_rate * 100:.1f}%"
             entry = {
                 "step": step,
                 "train_score": train_wr,
@@ -536,6 +589,12 @@ def run(args) -> dict:
                 "failure_pool": len(failure_pool),
                 "lr": cur_lr,
                 "entropy_coef": cur_ent,
+                "switch_stats": {
+                    "sw_rate": sw_rate,
+                    "pp_rate": pp_rate,
+                    "streak_rate": streak_rate,
+                    "turn_cap_rate": cap_rate,
+                },
                 "update": upd,
             }
             if is_pfsp:
@@ -548,7 +607,7 @@ def run(args) -> dict:
                     train_rosters,
                     train_hashes,
                     eval_seeds,
-                    opp_spec=eval_opp_spec,
+                    opp_specs=eval_opp_specs,
                     stochastic=False,
                     max_turns=args.max_turns,
                     gamma=args.gamma,
@@ -565,7 +624,7 @@ def run(args) -> dict:
                     train_rosters,
                     train_hashes,
                     eval_seeds,
-                    opp_spec=eval_opp_spec,
+                    opp_specs=eval_opp_specs,
                     stochastic=False,
                     max_turns=args.max_turns,
                     gamma=args.gamma,
@@ -593,6 +652,12 @@ def run(args) -> dict:
                 if is_pfsp:
                     r_str = " ".join(f"{k}={v:.2f}" for k, v in pfsp.rule_win_rates().items())
                     pfsp_note = f" | pfsp[{r_str}]"
+                eval_sub = ""
+                if ev_ema.get("per_opponent"):
+                    sub_str = " ".join(
+                        f"{k}={v:.2f}" for k, v in ev_ema["per_opponent"].items()
+                    )
+                    eval_sub = f" [{sub_str}]"
                 opp_note = f" oAcc={upd.get('opp_acc', 0):.2f}" if model.has_second_pass else ""
                 dense_note = (
                     f" shM={upd.get('sh_mae', 0):.3f} tlAcc={upd.get('tl_acc', 0):.2f}"
@@ -601,12 +666,12 @@ def run(args) -> dict:
                 )
                 print(
                     f"[Step {step:03d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
-                    f"rst={rst_count}/{len(rows)} pool={len(failure_pool)} | "
+                    f"rst={rst_count}/{len(rows)} pool={len(failure_pool)}{sw_note} | "
                     f"H={upd.get('entropy', 0):.2f} vL={upd.get('value_loss', 0):.3f} "
                     f"vMAE={upd.get('value_mae', 0):.3f} ev={upd.get('explained_var', 0):.2f} "
                     f"wAcc={upd.get('win_acc', 0):.2f}{opp_note}{dense_note} | "
                     f"EVAL({eval_opp_kind}) live={ev_live['score']:.3f} (Δ={ev_live['delta']:+.3f}) "
-                    f"ema={ev_ema['score']:.3f} (Δ={ev_ema['delta']:+.3f}) best={best_score:.3f}{pfsp_note}",
+                    f"ema={ev_ema['score']:.3f} (Δ={ev_ema['delta']:+.3f}){eval_sub} best={best_score:.3f}{pfsp_note}",
                     flush=True,
                 )
                 history.append(entry)
@@ -636,7 +701,7 @@ def run(args) -> dict:
                 )
                 print(
                     f"[Step {step:03d}/{args.updates}] train={train_wr:.3f} sps={sps:.0f} "
-                    f"rst={rst_count}/{len(rows)} pool={len(failure_pool)} | "
+                    f"rst={rst_count}/{len(rows)} pool={len(failure_pool)}{sw_note} | "
                     f"H={upd.get('entropy', 0):.2f} vL={upd.get('value_loss', 0):.3f} "
                     f"vMAE={upd.get('value_mae', 0):.3f} ev={upd.get('explained_var', 0):.2f} "
                     f"wAcc={upd.get('win_acc', 0):.2f}{opp_note}{dense_note} steps={int(upd.get('optimizer_steps', 0))}",
@@ -650,7 +715,7 @@ def run(args) -> dict:
             train_rosters,
             train_hashes,
             eval_seeds,
-            opp_spec=eval_opp_spec,
+            opp_specs=eval_opp_specs,
             stochastic=False,
             max_turns=args.max_turns,
             gamma=args.gamma,
@@ -667,7 +732,7 @@ def run(args) -> dict:
             train_rosters,
             train_hashes,
             eval_seeds,
-            opp_spec=eval_opp_spec,
+            opp_specs=eval_opp_specs,
             stochastic=True,
             max_turns=args.max_turns,
             gamma=args.gamma,
@@ -687,7 +752,7 @@ def run(args) -> dict:
                 transfer_rosters,
                 transfer_hashes,
                 transfer_seeds,
-                opp_spec=eval_opp_spec,
+                opp_specs=eval_opp_specs,
                 stochastic=False,
                 max_turns=args.max_turns,
                 gamma=args.gamma,
@@ -703,7 +768,7 @@ def run(args) -> dict:
                 transfer_rosters,
                 transfer_hashes,
                 transfer_seeds,
-                opp_spec=eval_opp_spec,
+                opp_specs=eval_opp_specs,
                 stochastic=False,
                 max_turns=args.max_turns,
                 gamma=args.gamma,
@@ -773,10 +838,30 @@ def main():
     parser.add_argument("--team-size", type=int, default=6)
     parser.add_argument(
         "--opponent",
-        choices=["rule_fast", "rule", "rule_v3", "pfsp", "pfsp_tiered", "pfsp_strong"],
+        choices=[
+            "rule_fast",
+            "rule",
+            "rule_v3",
+            "rule_v2_plan",
+            "turtle_counter",
+            "adaptive_counter",
+            "pfsp",
+            "pfsp_tiered",
+            "pfsp_strong",
+            "pfsp_diverse",
+        ],
         default="rule_fast",
     )
-    parser.add_argument("--eval-opponent", choices=["rule_fast", "rule", "rule_v3"], default="rule_fast")
+    parser.add_argument(
+        "--pfsp-rules",
+        default="",
+        help="可选：逗号分隔自定义 PFSP 规则对手池（如 rule_fast,rule_v2_plan,adaptive_counter,turtle_counter）",
+    )
+    parser.add_argument(
+        "--eval-opponent",
+        default=None,
+        help="验证选模对手：单个规则名、'multi_style' 或逗号分隔列表（默认 pfsp_diverse 用 multi_style，其余用 rule_fast）",
+    )
     parser.add_argument("--keep-all-updates", action="store_true", default=False, help="保留每一步 update_*.pt（默认仅保留 latest/ema/best 与里程碑）")
     parser.add_argument("--milestone-every", type=int, default=0, help="里程碑检查点落盘间隔（0=自动：长训每 50 步、短训每 25 步）")
     parser.add_argument("--max-snapshots", type=int, default=6, help="PFSP 历史快照池最大容量")
@@ -804,6 +889,12 @@ def main():
     parser.add_argument("--ir-catalog", dest="ir_catalog", action="store_true", default=True, help="开启零初始化静态图鉴/IR 机制残差编码器（默认开启）")
     parser.add_argument("--no-ir-catalog", dest="ir_catalog", action="store_false", help="关闭静态图鉴/IR 残差编码器（消融对照）")
     parser.add_argument("--second-pass-layers", type=int, default=DEFAULT_SECOND_PASS_LAYERS, help="同步回合二次前向轻量注意力层数（默认 1；设 0 关闭）")
+    parser.add_argument(
+        "--policy-head",
+        choices=list(SUPPORTED_POLICY_HEADS),
+        default=POLICY_HEAD_LEGACY,
+        help="策略输出头结构：legacy（5 组分离头）或 unified_pointer（SpireNet 风格统一候选指针头 + 保留二次前向）",
+    )
     parser.add_argument("--opp-aux-coef", type=float, default=0.2, help="对手动作预测辅助交叉熵损失权重（默认 0.2）")
     parser.add_argument(
         "--dense-aux",
@@ -831,6 +922,9 @@ def main():
     parser.add_argument("--gamma", type=float, default=0.99)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--pbrs-scale", type=float, default=1.0)
+    parser.add_argument("--switch-ping-pong-penalty", type=float, default=0.02, help="训练期 A->B->A 连续往返换宠惩罚（默认 0.02；设 0.0 关闭）")
+    parser.add_argument("--switch-streak-penalty", type=float, default=None, help="第 3 次及以上连续主动换宠惩罚（默认自动为乒乓惩罚的 0.75 倍，即 0.015；防 3 宠轮转绕过）")
+    parser.add_argument("--switch-penalty-cap", type=float, default=0.5, help="单局累计换宠惩罚上限（默认 0.5，防极端循环拉爆 HL-Gauss 价值靶值；设 0 关闭）")
     parser.add_argument("--pbrs-lives", type=float, default=0.4)
     parser.add_argument("--pbrs-hp", type=float, default=0.2)
     parser.add_argument("--ema-decay", type=float, default=0.92)

@@ -454,6 +454,10 @@ class Battle(BattleMechanicsMixin):
             "item_b": copy(self.player_b.item) if self.player_b.item is not None else None,
             "devotion_a": dict(getattr(self.player_a, 'devotion', {})),
             "devotion_b": dict(getattr(self.player_b, 'devotion', {})),
+            "consec_sw_a": int(getattr(self.player_a, 'consec_voluntary_switches', 0)),
+            "consec_sw_b": int(getattr(self.player_b, 'consec_voluntary_switches', 0)),
+            "last_sw_out_a": int(getattr(self.player_a, 'last_switched_out_index', -1)),
+            "last_sw_out_b": int(getattr(self.player_b, 'last_switched_out_index', -1)),
             # 上回合系别/能耗寄存器（MCTS 仿真会跑完整回合，必须能回滚）
             "last_turn_elements": {t: dict(v) for t, v in self._last_turn_elements.items()},
             "last_turn_energy": dict(self._last_turn_energy),
@@ -631,6 +635,11 @@ class Battle(BattleMechanicsMixin):
             self.player_a.devotion = dict(saved["devotion_a"])
         if hasattr(self.player_b, 'devotion'):
             self.player_b.devotion = dict(saved["devotion_b"])
+        if "consec_sw_a" in saved:
+            self.player_a.consec_voluntary_switches = int(saved["consec_sw_a"])
+            self.player_b.consec_voluntary_switches = int(saved["consec_sw_b"])
+            self.player_a.last_switched_out_index = int(saved["last_sw_out_a"])
+            self.player_b.last_switched_out_index = int(saved["last_sw_out_b"])
         # 上回合系别/能耗（旧快照无该键 → 保持当前值，向后兼容）
         if "last_turn_elements" in saved:
             self._last_turn_elements = {
@@ -1110,7 +1119,13 @@ class Battle(BattleMechanicsMixin):
             rec.action_b = self._build_action_record('B', action_b, item_b)
 
         # 3. 行动结算阶段
+        prev_active_a = self.player_a.active_index
+        prev_active_b = self.player_b.active_index
+        prev_lives_a = self.player_a.lives
+        prev_lives_b = self.player_b.lives
         self._phase_resolve(action_a, action_b, rec)
+        resolved_active_a = self.player_a.active_index
+        resolved_active_b = self.player_b.active_index
 
         # 3.5 盖章：把引擎的合法性判定写进 ActionRecord（status/code/turn_consumed），
         # 以及本轮被拒的非法动作（`_select_action` 的记账）。
@@ -1129,6 +1144,26 @@ class Battle(BattleMechanicsMixin):
         te_events = self._phase_turn_end()
         if record_events:
             rec.turn_end_events = te_events
+
+        # 4.5 更新双方公开因果切换历史（置于回合结束阶段之后：
+        # 仅统计成功执行且本回合未掉命补位的主动换宠；若回合末被机制弹回原宠，
+        # 保留连续换宠计数但禁止 last_switched_out_index 自指当前在场宠）。
+        for _pl, _act, _prev_idx, _res_idx, _prev_lives in (
+            (self.player_a, action_a, prev_active_a, resolved_active_a, prev_lives_a),
+            (self.player_b, action_b, prev_active_b, resolved_active_b, prev_lives_b),
+        ):
+            if (
+                _act.kind == 'switch'
+                and _act.switch_index is not None
+                and _act.switch_index != _prev_idx
+                and _res_idx != _prev_idx
+                and _pl.lives == _prev_lives
+            ):
+                _pl.consec_voluntary_switches += 1
+                _pl.last_switched_out_index = _prev_idx if _pl.active_index != _prev_idx else -1
+            else:
+                _pl.consec_voluntary_switches = 0
+                _pl.last_switched_out_index = -1
 
         if not record_events:
             return rec

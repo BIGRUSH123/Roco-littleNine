@@ -20,7 +20,7 @@
 |---|---|
 | `docs/博弈-双agent对战记录.md` | 双 agent 对战实验记录 |
 | `docs/训练实验-固定规则对手.md` | 固定 RuleAgentV2 的直接策略 PPO 试验、配对评估协议与结果 |
-| `docs/训练实验-51桶HLGauss与symlog.md` | 51 桶 HL-Gauss + symlog + 零初始化静态图鉴/IR 编码器 + 对手动作预测二次前向 + 稠密短视距辅助头实现与五阶消融实验结论 |
+| `docs/训练实验-51桶HLGauss与symlog.md` | 51 桶 HL-Gauss + symlog + 零初始化静态图鉴/IR 编码器 + 对手动作预测二次前向 + 稠密短视距辅助头实现、五阶消融结论与 7M 扩模长训验证 |
 | `docs/PVP评估基准-v1口径.md` | PVP Benchmark V1（异构/神经锚点池、5 套件与严格留出隔离、纳什评分、边级缓存、价值校准诊断与战术残局考题） |
 | `docs/nrc-对账报告.md` | nrc wiki 数据抓取与对账 |
 | `native/PORTING_NOTES.md` | Rust/Cython 双实现移植说明（含大量 py/rust 对拍细节） |

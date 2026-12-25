@@ -93,6 +93,23 @@ def _make_opponent(
         return FrozenRuleAgent(side, player, strategy=strat)
     if kind == "rule":
         return FrozenRuleAgent(side, player)
+    if kind == "rule_v2_plan":
+        strat = TeamStrategy(default=SpriteStrategy(plan_depth=1, plan_responses=3))
+        return FrozenRuleAgent(side, player, strategy=strat)
+    if kind in ("turtle_counter", "style_turtle_counter"):
+        strat = TeamStrategy(
+            default=SpriteStrategy(
+                defend_threshold=0.30,
+                status_counter=True,
+                plan_depth=1,
+                plan_responses=3,
+            )
+        )
+        return FrozenRuleAgent(side, player, strategy=strat)
+    if kind in ("adaptive_counter", "style_adaptive_counter"):
+        from backend.ai.benchmark.specs import AdaptiveCounterAgent
+
+        return AdaptiveCounterAgent(side, player, prior_strength=3.0, defend_threshold=0.25)
     if kind == "rule_v3":
         return FrozenRuleAgentV3(side, player)
     if kind == "model":
@@ -108,6 +125,47 @@ def _make_opponent(
             seen_opp_sprites=seen_opp_sprites,
         )
     raise ValueError(f"Unknown opponent spec: {opp_spec}")
+
+
+class _ScenarioObserver:
+    """轻量因果观察包装器：记录己方最近一次行动类别，供回合结算后通知自适应对手。"""
+
+    def __init__(self, inner, player):
+        self.inner = inner
+        self.player = player
+        self.team = inner.team
+        self.last_turn_scenario: str = ""
+
+    def choose_lead(self, battle) -> int:
+        return self.inner.choose_lead(battle)
+
+    def choose_replacement(self, battle) -> int:
+        return self.inner.choose_replacement(battle)
+
+    def choose_action(self, battle):
+        act = self.inner.choose_action(battle)
+        kind = getattr(act, "kind", "")
+        if kind == "switch":
+            self.last_turn_scenario = "switch"
+        elif kind == "gather":
+            self.last_turn_scenario = "gather"
+        elif kind == "skill":
+            active = self.player.active
+            idx = getattr(act, "skill_index", -1)
+            sc = "attack"
+            if active is not None and 0 <= idx < len(active.skills):
+                bs = active.skills[idx]
+                if getattr(bs, "is_defense", False):
+                    sc = "defense"
+                elif not getattr(bs, "is_attack", True):
+                    sc = "status"
+            self.last_turn_scenario = sc
+        else:
+            self.last_turn_scenario = ""
+        return act
+
+    def __getattr__(self, name: str):
+        return getattr(self.inner, name)
 
 
 def _run_one_game_core(
@@ -129,6 +187,10 @@ def _run_one_game_core(
     gamma: float = task["gamma"]
     gae_lambda: float = task["gae_lambda"]
     pbrs_scale: float = task["pbrs_scale"]
+    switch_ping_pong_penalty: float = float(task.get("switch_ping_pong_penalty", 0.0))
+    raw_streak_pen = task.get("switch_streak_penalty")
+    switch_streak_penalty: float | None = None if raw_streak_pen is None else float(raw_streak_pen)
+    switch_penalty_cap: float = float(task.get("switch_penalty_cap", 0.5))
     lives_w: float = task["lives_weight"]
     hp_w: float = task["hp_weight"]
     restart: RestartSpec | None = task.get("restart")
@@ -207,23 +269,28 @@ def _run_one_game_core(
 
     opp_tracker = _OppActionTracker(opponent) if record else None
     opp_agent = opp_tracker if opp_tracker is not None else opponent
+    opp_obs_hook = getattr(opponent, "on_turn_observed", None)
+    learner_obs = _ScenarioObserver(learner, player) if callable(opp_obs_hook) else None
+    learner_agent = learner_obs if learner_obs is not None else learner
 
     rec_a = rec_b = None
     if collect_restart and not used_restart:
         if side == "A":
-            rec_a = _ActionRecorder(learner)
+            rec_a = _ActionRecorder(learner_agent)
             rec_b = _ActionRecorder(opp_agent)
         else:
             rec_a = _ActionRecorder(opp_agent)
-            rec_b = _ActionRecorder(learner)
+            rec_b = _ActionRecorder(learner_agent)
         agent_a, agent_b = rec_a, rec_b
     else:
-        agent_a, agent_b = (learner, opp_agent) if side == "A" else (opp_agent, learner)
+        agent_a, agent_b = (learner_agent, opp_agent) if side == "A" else (opp_agent, learner_agent)
 
     started = time.monotonic()
     turn_snaps: dict[int, tuple[float, float, float, float]] = {}
     while not battle.is_finished and battle.turn < max_turns:
         battle.execute_turn_headless(agent_a, agent_b)
+        if learner_obs is not None and learner_obs.last_turn_scenario:
+            opp_obs_hook(int(battle.turn), learner_obs.last_turn_scenario)
         if record:
             turn_snaps[int(battle.turn)] = battle_hp_alive_snapshot(battle, side)
 
@@ -243,12 +310,25 @@ def _run_one_game_core(
             final_snap=battle_hp_alive_snapshot(battle, side),
             is_decisive=(reason == "decisive"),
         )
+        is_truncated = (reason == "turn_cap") and (not battle.is_finished)
+        boot_val = 0.0
+        phi_final: float | None = None
+        if is_truncated:
+            boot_val, phi_final, final_full_state = learner.evaluate_terminal_bootstrap(battle)
+            if final_full_state is not None:
+                learner.records[-1]["final_full_state"] = final_full_state
         compute_episode_gae(
             learner.records,
             reward,
             gamma=gamma,
             gae_lambda=gae_lambda,
             pbrs_scale=pbrs_scale,
+            switch_ping_pong_penalty=switch_ping_pong_penalty,
+            switch_streak_penalty=switch_streak_penalty,
+            switch_penalty_cap=switch_penalty_cap,
+            truncated=is_truncated,
+            bootstrap_value=boot_val,
+            final_potential=phi_final,
         )
 
     new_restart: RestartSpec | None = None
@@ -461,7 +541,10 @@ class SpireVecWorkerPool:
     def _partition_weighted_chunks(tasks: list[dict], n_active: int) -> list[list[tuple[int, dict]]]:
         """按估算单局工时切分连续块：慢规划规则与快自博弈工时均衡，且同模型保持连续不分裂批。"""
         weights = [
-            6.0 if t.get("opp_spec", ("rule_fast", ""))[0] in ("rule", "rule_v3") else 1.0
+            6.0
+            if t.get("opp_spec", ("rule_fast", ""))[0]
+            in ("rule", "rule_v3", "rule_v2_plan", "turtle_counter", "style_turtle_counter")
+            else 1.0
             for t in tasks
         ]
         if n_active <= 1 or len(set(weights)) <= 1:

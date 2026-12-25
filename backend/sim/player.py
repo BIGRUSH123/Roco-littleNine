@@ -69,6 +69,8 @@ class Player:
     active_index: int = 0
     item: Item | None = None
     devotion: dict[str, int] = field(default_factory=dict)
+    consec_voluntary_switches: int = 0
+    last_switched_out_index: int = -1
 
     @property
     def active(self) -> 'Sprite':

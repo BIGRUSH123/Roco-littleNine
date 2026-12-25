@@ -77,6 +77,49 @@ class RestartSpec:
     lead_b: int = 0
 
 
+def _resolve_streak_penalty(
+    switch_ping_pong_penalty: float,
+    switch_streak_penalty: float | None,
+) -> tuple[float, float]:
+    """解析乒乓惩罚与第 3+ 次连续主动换宠惩罚（默认 streak = 0.75 * pp）。"""
+    pp_pen = max(0.0, float(switch_ping_pong_penalty))
+    if switch_streak_penalty is None:
+        st_pen = 0.75 * pp_pen if pp_pen > 0.0 else 0.0
+    else:
+        st_pen = max(0.0, float(switch_streak_penalty))
+    return pp_pen, st_pen
+
+
+def _compute_episode_switch_penalties(
+    ep_records: list[dict],
+    *,
+    pp_pen: float,
+    streak_pen: float,
+    penalty_cap: float,
+) -> list[float]:
+    """按时间正序计算单局每步换宠惩罚并施加单局累计上限，防止早期极端循环拉爆价值靶值。"""
+    n = len(ep_records)
+    if n == 0 or (pp_pen <= 0.0 and streak_pen <= 0.0):
+        return [0.0] * n
+    cap = float(penalty_cap)
+    use_cap = cap > 0.0
+    cum = 0.0
+    out: list[float] = []
+    for rec in ep_records:
+        raw = 0.0
+        if pp_pen > 0.0 and rec.get("is_switch_ping_pong", False):
+            raw = max(raw, pp_pen)
+        if streak_pen > 0.0 and rec.get("is_switch_streak", False):
+            raw = max(raw, streak_pen)
+        if use_cap and raw > 0.0:
+            applied = min(raw, max(0.0, cap - cum))
+            cum += applied
+        else:
+            applied = raw
+        out.append(applied)
+    return out
+
+
 def compute_episode_gae(
     records: list[dict],
     terminal_reward: float,
@@ -84,31 +127,71 @@ def compute_episode_gae(
     gamma: float = 0.99,
     gae_lambda: float = 0.95,
     pbrs_scale: float = 1.0,
+    switch_ping_pong_penalty: float = 0.0,
+    switch_streak_penalty: float | None = None,
+    switch_penalty_cap: float = 0.5,
+    truncated: bool = False,
+    bootstrap_value: float = 0.0,
+    final_potential: float | None = None,
 ) -> None:
-    """就地为单局决策序列写入 reward / advantage / return / win_target。"""
+    """就地为单局决策序列写入 reward / advantage / return / win_target。
+
+    - 真实终局（`truncated=False`）：末步 `r_{n-1} = R_term - s*Φ_{n-1}`，不 bootstrap；
+    - 人为回合上限截断（`truncated=True`）：末步以 `bootstrap_value = V(s_T)` 衔接，
+      `r_{n-1} = s*(γ*Φ(s_T) - Φ_{n-1})`，避免劣势拖满回合拿到 `+Φ` 悬崖奖励，并标记 `win_valid=False`。
+    """
     n = len(records)
     if n == 0:
         return
+    pp_pen, st_pen = _resolve_streak_penalty(switch_ping_pong_penalty, switch_streak_penalty)
+    step_pens = _compute_episode_switch_penalties(
+        records, pp_pen=pp_pen, streak_pen=st_pen, penalty_cap=switch_penalty_cap
+    )
+    is_trunc = bool(truncated)
     win_target = 0.5 * (float(terminal_reward) + 1.0)
+    win_valid = not is_trunc
     gae = 0.0
     for t in range(n - 1, -1, -1):
         phi_t = float(records[t].get("potential", 0.0))
         v_t = float(records[t]["value"])
         if t == n - 1:
-            r_t = float(terminal_reward) - pbrs_scale * phi_t
-            next_v = 0.0
-            non_terminal = 0.0
+            step_gamma = gamma
+            if is_trunc:
+                phi_end = phi_t if final_potential is None else float(final_potential)
+                r_t = pbrs_scale * (step_gamma * phi_end - phi_t)
+                next_v = float(bootstrap_value)
+                non_terminal_v = 1.0
+                records[t]["final_potential"] = phi_end
+                records[t]["bootstrap_value"] = next_v
+            else:
+                r_t = float(terminal_reward) - pbrs_scale * phi_t
+                next_v = 0.0
+                non_terminal_v = 0.0
+            gae_carry = 0.0
         else:
+            # 同一回合内免费道具/进化子步 → 紧接着本回合真正出招：两步间不额外乘 γ 折现
+            same_turn_free = bool(
+                records[t].get("is_free_step", False)
+                and int(records[t].get("turn", -1)) == int(records[t + 1].get("turn", -2))
+            )
+            step_gamma = 1.0 if same_turn_free else gamma
             phi_next = float(records[t + 1].get("potential", 0.0))
-            r_t = pbrs_scale * (gamma * phi_next - phi_t)
+            r_t = pbrs_scale * (step_gamma * phi_next - phi_t)
             next_v = float(records[t + 1]["value"])
-            non_terminal = 1.0
-        delta = r_t + gamma * next_v * non_terminal - v_t
-        gae = delta + gamma * gae_lambda * non_terminal * gae
+            non_terminal_v = 1.0
+            gae_carry = 1.0
+        pen_t = step_pens[t]
+        if pen_t > 0.0:
+            r_t -= pen_t
+        delta = r_t + step_gamma * next_v * non_terminal_v - v_t
+        gae = delta + step_gamma * gae_lambda * gae_carry * gae
         records[t]["reward"] = r_t
+        records[t]["switch_penalty"] = pen_t
         records[t]["advantage"] = gae
         records[t]["return"] = gae + v_t
         records[t]["win_target"] = win_target
+        records[t]["win_valid"] = win_valid
+        records[t]["truncated"] = is_trunc
         records[t]["done"] = (t == n - 1)
         records[t]["terminal_reward"] = float(terminal_reward)
 
@@ -120,6 +203,10 @@ def recompute_batch_gae_with_values(
     gamma: float = 0.99,
     gae_lambda: float = 0.95,
     pbrs_scale: float = 1.0,
+    switch_ping_pong_penalty: float = 0.0,
+    switch_streak_penalty: float | None = None,
+    switch_penalty_cap: float = 0.5,
+    bootstrap_values: dict[int, float] | None = None,
 ) -> None:
     """用特权全信息 Critic 估值就地重算一批多局轨迹的 GAE 优势与回报（Asymmetric Actor-Critic）。"""
     n = len(records)
@@ -127,11 +214,17 @@ def recompute_batch_gae_with_values(
         return
     if len(new_values) != n:
         raise ValueError(f"new_values length {len(new_values)} != records length {n}")
+    pp_pen, st_pen = _resolve_streak_penalty(switch_ping_pong_penalty, switch_streak_penalty)
+    boot_map = bootstrap_values or {}
     ep_start = 0
     for i in range(n):
         if records[i].get("done") or i == n - 1:
             ep_slice = records[ep_start : i + 1]
             term_r = float(ep_slice[-1].get("terminal_reward", 2.0 * float(ep_slice[-1]["win_target"]) - 1.0))
+            is_trunc = bool(ep_slice[-1].get("truncated", False))
+            step_pens = _compute_episode_switch_penalties(
+                ep_slice, pp_pen=pp_pen, streak_pen=st_pen, penalty_cap=switch_penalty_cap
+            )
             for k, rec in enumerate(ep_slice):
                 rec["critic_value"] = float(new_values[ep_start + k])
             gae = 0.0
@@ -140,17 +233,35 @@ def recompute_batch_gae_with_values(
                 phi_t = float(ep_slice[t].get("potential", 0.0))
                 v_t = float(ep_slice[t]["critic_value"])
                 if t == m - 1:
-                    r_t = term_r - pbrs_scale * phi_t
-                    next_v = 0.0
-                    non_terminal = 0.0
+                    step_gamma = gamma
+                    if is_trunc:
+                        phi_end = float(ep_slice[t].get("final_potential", phi_t))
+                        r_t = pbrs_scale * (step_gamma * phi_end - phi_t)
+                        next_v = float(boot_map.get(i, ep_slice[t].get("bootstrap_value", v_t)))
+                        non_terminal_v = 1.0
+                    else:
+                        r_t = term_r - pbrs_scale * phi_t
+                        next_v = 0.0
+                        non_terminal_v = 0.0
+                    gae_carry = 0.0
                 else:
+                    same_turn_free = bool(
+                        ep_slice[t].get("is_free_step", False)
+                        and int(ep_slice[t].get("turn", -1)) == int(ep_slice[t + 1].get("turn", -2))
+                    )
+                    step_gamma = 1.0 if same_turn_free else gamma
                     phi_next = float(ep_slice[t + 1].get("potential", 0.0))
-                    r_t = pbrs_scale * (gamma * phi_next - phi_t)
+                    r_t = pbrs_scale * (step_gamma * phi_next - phi_t)
                     next_v = float(ep_slice[t + 1]["critic_value"])
-                    non_terminal = 1.0
-                delta = r_t + gamma * next_v * non_terminal - v_t
-                gae = delta + gamma * gae_lambda * non_terminal * gae
+                    non_terminal_v = 1.0
+                    gae_carry = 1.0
+                pen_t = step_pens[t]
+                if pen_t > 0.0:
+                    r_t -= pen_t
+                delta = r_t + step_gamma * next_v * non_terminal_v - v_t
+                gae = delta + step_gamma * gae_lambda * gae_carry * gae
                 ep_slice[t]["reward"] = r_t
+                ep_slice[t]["switch_penalty"] = pen_t
                 ep_slice[t]["advantage"] = gae
                 ep_slice[t]["return"] = gae + v_t
             ep_start = i + 1
@@ -260,10 +371,54 @@ class SpirePolicyAgent:
                 self.forced_skips += 1
                 return wait
             raise ValueError(f"No legal action: side={self.team} turn={battle.turn} code={check.code}")
+        prev_idx = int(getattr(self.player, "active_index", -1))
+        last_sw_out = int(getattr(self.player, "last_switched_out_index", -1))
+        consec_sw_before = int(getattr(self.player, "consec_voluntary_switches", 0))
         action = action_index_to_action(self.player, self._choose(battle, mask))
         if action is None:
             raise ValueError("Legal action did not map to an engine action")
+        if self.record and self.records:
+            is_vol_sw = (
+                action.kind == "switch"
+                and action.switch_index is not None
+                and int(action.switch_index) != prev_idx
+            )
+            is_pp = bool(is_vol_sw and last_sw_out >= 0 and int(action.switch_index) == last_sw_out)
+            is_streak = bool(is_vol_sw and consec_sw_before >= 2)
+            self.records[-1]["is_voluntary_switch"] = is_vol_sw
+            self.records[-1]["is_switch_ping_pong"] = is_pp
+            self.records[-1]["is_switch_streak"] = is_streak
+            self.records[-1]["is_free_step"] = (action.kind == "item")
         return action
+
+    def evaluate_terminal_bootstrap(self, battle) -> tuple[float, float, dict | None]:
+        """对未终结的 turn_cap 截断局面估值，返回 (bootstrap_value, phi_final, full_state|None)。"""
+        if self.fog_of_war:
+            opp = battle.player_b if self.team == "A" else battle.player_a
+            if opp.active is not None:
+                self.seen_opp_sprites.add(id(opp.active))
+        state = encode_spire_state(
+            battle,
+            perspective=self.team,
+            mask_opp_bench=self.mask_opp_bench,
+            fog_of_war=self.fog_of_war,
+            seen_opp_sprites=self.seen_opp_sprites if self.fog_of_war else None,
+        )
+        _, mask = get_valid_actions(self.player, battle)
+        if not np.any(mask > 0):
+            mask = np.ones_like(mask, dtype=np.float32)
+        value, _ = self.evaluator.evaluate(state, mask)
+        phi = state_potential(
+            battle, self.team, lives_weight=self.lives_weight, hp_weight=self.hp_weight
+        )
+        full_state = (
+            encode_spire_state(
+                battle, perspective=self.team, mask_opp_bench=False, fog_of_war=False
+            )
+            if self.record_full_state
+            else None
+        )
+        return float(value), float(phi), full_state
 
     def choose_lead(self, battle) -> int:
         return 0

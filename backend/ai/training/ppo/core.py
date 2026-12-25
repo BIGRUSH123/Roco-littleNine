@@ -76,6 +76,7 @@ def spire_ppo_loss(
     value_coef: float = 0.5,
     entropy_coef: float = 0.015,
     win_aux_coef: float = 0.25,
+    win_valid: torch.Tensor | None = None,
     value_logits: torch.Tensor | None = None,
     value_bin_edges: torch.Tensor | None = None,
     value_sigma: float | None = None,
@@ -110,7 +111,16 @@ def spire_ppo_loss(
         )
     else:
         value_loss = fn.smooth_l1_loss(values.reshape(-1), returns, beta=0.5)
-    win_loss = fn.binary_cross_entropy_with_logits(win_logits.reshape(-1), win_targets)
+    win_logits_flat = win_logits.reshape(-1)
+    if win_valid is not None:
+        valid_w = win_valid.bool().reshape(-1)
+        if bool(valid_w.any()):
+            win_loss = fn.binary_cross_entropy_with_logits(win_logits_flat[valid_w], win_targets[valid_w])
+        else:
+            win_loss = logits.new_zeros(())
+    else:
+        valid_w = None
+        win_loss = fn.binary_cross_entropy_with_logits(win_logits_flat, win_targets)
     entropy = -(probs * logp.clamp(min=-1e4)).sum(-1).mean()
 
     opp_loss = logits.new_zeros(())
@@ -183,7 +193,14 @@ def spire_ppo_loss(
     with torch.no_grad():
         approx_kl = ((ratio - 1.0) - log_ratio).mean().item()
         clip_frac = ((ratio - 1.0).abs() > clip).float().mean().item()
-        win_acc = ((win_logits.reshape(-1) > 0) == (win_targets > 0.5)).float().mean().item()
+        if valid_w is not None:
+            win_acc = (
+                ((win_logits_flat[valid_w] > 0) == (win_targets[valid_w] > 0.5)).float().mean().item()
+                if bool(valid_w.any())
+                else 0.0
+            )
+        else:
+            win_acc = ((win_logits_flat > 0) == (win_targets > 0.5)).float().mean().item()
         v_flat = values.reshape(-1).float()
         r_flat = returns.float()
         err = r_flat - v_flat
@@ -245,6 +262,7 @@ def ppo_update(
     old_logp = torch.tensor([r["old_logp"] for r in records], dtype=torch.float32)
     returns = torch.tensor([r["return"] for r in records], dtype=torch.float32)
     win_targets = torch.tensor([r["win_target"] for r in records], dtype=torch.float32)
+    win_valid = torch.tensor([bool(r.get("win_valid", True)) for r in records], dtype=torch.bool)
     opp_targets = torch.tensor([int(r.get("opp_action", -1)) for r in records], dtype=torch.long)
     _zero_sh = np.zeros(SHORT_HORIZON_DIM, dtype=np.float32)
     sh_targets = torch.from_numpy(
@@ -313,6 +331,7 @@ def ppo_update(
                 value_coef=value_coef,
                 entropy_coef=entropy_coef,
                 win_aux_coef=win_aux_coef,
+                win_valid=win_valid[ids].to(device, non_blocking=True),
                 value_logits=value_logits.float() if dist_v else None,
                 value_bin_edges=model._value_bin_edges if dist_v else None,
                 value_sigma=model.value_sigma if dist_v else None,
@@ -360,6 +379,9 @@ def asymmetric_critic_recompute_gae(
     gamma: float = 0.99,
     gae_lambda: float = 0.95,
     pbrs_scale: float = 1.0,
+    switch_ping_pong_penalty: float = 0.0,
+    switch_streak_penalty: float | None = None,
+    switch_penalty_cap: float = 0.5,
     use_bf16: bool = False,
 ) -> None:
     """用特权全信息 Critic 估值重算本批轨迹的 GAE 优势与回报（CTDE / Asymmetric Actor-Critic）。"""
@@ -379,12 +401,40 @@ def asymmetric_critic_recompute_gae(
                 v, _, _ = critic_model.forward_full(x)
             vals_chunks.append(v.float().reshape(-1).cpu().numpy())
     new_values = np.concatenate(vals_chunks, axis=0)
+
+    bootstrap_values: dict[int, float] = {}
+    trunc_indices = [
+        idx
+        for idx, rec in enumerate(records)
+        if rec.get("done") and rec.get("truncated") and rec.get("final_full_state") is not None
+    ]
+    if trunc_indices:
+        final_states = {
+            k: torch.from_numpy(np.stack([records[idx]["final_full_state"][k] for idx in trunc_indices]))
+            for k in keys
+        }
+        boot_chunks: list[np.ndarray] = []
+        with torch.inference_mode():
+            for start in range(0, len(trunc_indices), max(1, batch_size)):
+                end = min(len(trunc_indices), start + max(1, batch_size))
+                x = {k: v[start:end].to(device, non_blocking=True) for k, v in final_states.items()}
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=amp_on):
+                    v, _, _ = critic_model.forward_full(x)
+                boot_chunks.append(v.float().reshape(-1).cpu().numpy())
+        boot_arr = np.concatenate(boot_chunks, axis=0)
+        for idx, bv in zip(trunc_indices, boot_arr, strict=True):
+            bootstrap_values[idx] = float(bv)
+
     recompute_batch_gae_with_values(
         records,
         new_values,
         gamma=gamma,
         gae_lambda=gae_lambda,
         pbrs_scale=pbrs_scale,
+        switch_ping_pong_penalty=switch_ping_pong_penalty,
+        switch_streak_penalty=switch_streak_penalty,
+        switch_penalty_cap=switch_penalty_cap,
+        bootstrap_values=bootstrap_values,
     )
 
 
@@ -409,6 +459,7 @@ def critic_update(
     full_states = {k: torch.from_numpy(np.stack([r["full_state"][k] for r in records])) for k in keys}
     returns = torch.tensor([r["return"] for r in records], dtype=torch.float32)
     win_targets = torch.tensor([r["win_target"] for r in records], dtype=torch.float32)
+    win_valid = torch.tensor([bool(r.get("win_valid", True)) for r in records], dtype=torch.bool)
     _zero_sh = np.zeros(SHORT_HORIZON_DIM, dtype=np.float32)
     sh_targets = torch.from_numpy(
         np.stack(
@@ -453,7 +504,12 @@ def critic_update(
             assert value is not None and value_logits is not None and win_logit is not None
             v_loss = critic_model.compute_value_loss(value_logits.float(), ret_b)
             w_t = win_targets[ids].to(device, non_blocking=True)
-            w_loss = fn.binary_cross_entropy_with_logits(win_logit.float().reshape(-1), w_t)
+            v_w = win_valid[ids].to(device, non_blocking=True)
+            w_logits_flat = win_logit.float().reshape(-1)
+            if bool(v_w.any()):
+                w_loss = fn.binary_cross_entropy_with_logits(w_logits_flat[v_w], w_t[v_w])
+            else:
+                w_loss = v_loss.new_zeros(())
             loss = v_loss + win_aux_coef * w_loss
             if sh_pred is not None and short_horizon_coef > 0.0:
                 v_sh = sh_valid[ids].to(device, non_blocking=True)
@@ -478,7 +534,8 @@ def critic_update(
             v_losses.append(float(v_loss.detach()))
             with torch.no_grad():
                 v_maes.append(float((value.float().reshape(-1) - ret_b.float()).abs().mean().item()))
-                w_accs.append(float(((win_logit.float().reshape(-1) > 0) == (w_t > 0.5)).float().mean().item()))
+                if bool(v_w.any()):
+                    w_accs.append(float(((w_logits_flat[v_w] > 0) == (w_t[v_w] > 0.5)).float().mean().item()))
     return {
         "critic_value_loss": float(np.mean(v_losses)) if v_losses else 0.0,
         "critic_value_mae": float(np.mean(v_maes)) if v_maes else 0.0,
@@ -492,7 +549,58 @@ def update_ema(ema_model: SpireBattleNet, live_model: SpireBattleNet, decay: flo
         p_ema.mul_(decay).add_(p_live, alpha=1.0 - decay)
 
 
-_SLOW_RULE_KINDS = frozenset({"rule", "rule_v3"})
+_SLOW_RULE_KINDS = frozenset({
+    "rule",
+    "rule_v3",
+    "rule_v2_plan",
+    "turtle_counter",
+    "style_turtle_counter",
+})
+
+SUPPORTED_RULE_OPPONENTS: tuple[str, ...] = (
+    "rule_fast",
+    "rule",
+    "rule_v3",
+    "rule_v2_plan",
+    "turtle_counter",
+    "adaptive_counter",
+)
+
+MULTI_STYLE_EVAL_OPPONENTS: tuple[str, ...] = (
+    "rule_fast",
+    "rule_v2_plan",
+    "adaptive_counter",
+    "turtle_counter",
+)
+
+_RULE_OPPONENT_ALIASES: dict[str, str] = {
+    "style_adaptive_counter": "adaptive_counter",
+    "style_turtle_counter": "turtle_counter",
+}
+
+
+def parse_rule_opponent_list(spec: str) -> tuple[str, ...]:
+    """解析规则对手名、预设（`multi_style`）或逗号分隔列表为规范化的对手类型元组。"""
+    raw = str(spec or "").strip()
+    if not raw:
+        return ("rule_fast",)
+    if raw == "multi_style":
+        return MULTI_STYLE_EVAL_OPPONENTS
+    out: list[str] = []
+    for tok in raw.split(","):
+        name = tok.strip()
+        if not name:
+            continue
+        name = _RULE_OPPONENT_ALIASES.get(name, name)
+        if name not in SUPPORTED_RULE_OPPONENTS:
+            raise ValueError(
+                f"Unsupported rule opponent {name!r}; expected one of {SUPPORTED_RULE_OPPONENTS} or 'multi_style'"
+            )
+        if name not in out:
+            out.append(name)
+    if not out:
+        raise ValueError(f"Empty rule opponent list: {spec!r}")
+    return tuple(out)
 
 
 class PFSPPool:
@@ -603,7 +711,8 @@ def evaluate_suite(
     roster_hashes: list[str],
     eval_seeds: list[tuple[int, int, int]],
     *,
-    opp_spec: tuple[str, str],
+    opp_spec: tuple[str, str] | None = None,
+    opp_specs: list[tuple[str, str]] | tuple[tuple[str, str], ...] | None = None,
     stochastic: bool,
     max_turns: int,
     gamma: float,
@@ -614,8 +723,16 @@ def evaluate_suite(
     fog_of_war: bool = False,
     baseline_rows: list[dict] | None = None,
 ) -> tuple[list[dict], dict]:
+    if opp_specs is not None and len(opp_specs) > 0:
+        spec_list = list(opp_specs)
+    elif opp_spec is not None:
+        spec_list = [opp_spec]
+    else:
+        spec_list = [("rule_fast", "default")]
+
     tasks: list[dict] = []
     for pair_id, (r_idx, b_seed, p_seed) in enumerate(eval_seeds):
+        pair_opp = spec_list[pair_id % len(spec_list)]
         for side in ("A", "B"):
             tasks.append(
                 {
@@ -630,7 +747,7 @@ def evaluate_suite(
                     "max_turns": max_turns,
                     "stochastic": stochastic,
                     "record": False,
-                    "opp_spec": opp_spec,
+                    "opp_spec": pair_opp,
                     "gamma": gamma,
                     "gae_lambda": gae_lambda,
                     "pbrs_scale": pbrs_scale,
@@ -643,6 +760,26 @@ def evaluate_suite(
             )
     rows, _, _ = _collect_batch(pool, tasks)
     summary = paired_summary(rows, baseline_rows)
+    if len(spec_list) > 1 and rows:
+        by_opp_scores: dict[str, list[float]] = {}
+        for r in rows:
+            okey = str(r.get("opp_key", "")).split(":", 1)[0]
+            by_opp_scores.setdefault(okey, []).append(float(r["score"]))
+        per_opp = {k: float(np.mean(v)) for k, v in by_opp_scores.items() if v}
+        summary["per_opponent"] = per_opp
+        if per_opp:
+            # 多风格选模按各对手等权均值记分，避免配对数不能整除时向某一风格倾斜
+            summary["score"] = float(np.mean(list(per_opp.values())))
+            summary["worst_opponent_score"] = float(min(per_opp.values()))
+            summary["worst_opponent"] = min(per_opp, key=lambda k: (per_opp[k], k))
+            if baseline_rows:
+                base_by_opp: dict[str, list[float]] = {}
+                for br in baseline_rows:
+                    okey = str(br.get("opp_key", "")).split(":", 1)[0]
+                    base_by_opp.setdefault(okey, []).append(float(br["score"]))
+                base_means = [float(np.mean(v)) for v in base_by_opp.values() if v]
+                if base_means:
+                    summary["delta"] = float(summary["score"] - float(np.mean(base_means)))
     summary["mean_turns"] = float(np.mean([r["turns"] for r in rows])) if rows else 0.0
     summary["mean_decisions"] = float(np.mean([r["decisions"] for r in rows])) if rows else 0.0
     return rows, summary
