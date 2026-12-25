@@ -46,6 +46,13 @@ from backend.ai.benchmark.suites import (
     build_battle_from_pair,
     build_benchmark_suites,
 )
+from backend.ai.benchmark.tactics import (
+    DEFAULT_TACTICS_SEED,
+    TACTIC_CATEGORIES,
+    TacticalPuzzle,
+    build_tactical_puzzles,
+    run_tactical_suite,
+)
 
 __all__ = [
     "ALL_SUITES",
@@ -58,17 +65,21 @@ __all__ = [
     "DEFAULT_BENCH_GAME_SEED",
     "DEFAULT_BENCH_ROSTER_SEED",
     "DEFAULT_HOLDOUT_META_COUNT",
+    "DEFAULT_TACTICS_SEED",
     "MaxDamageAgent",
     "MatchupPair",
     "ModelCache",
     "OPPONENT_POOLS",
     "SUITE_PRESETS",
+    "TACTIC_CATEGORIES",
+    "TacticalPuzzle",
     "TelemetryAgentWrapper",
     "agent_spec_fingerprint",
     "aggregate_diagnostics",
     "build_agent",
     "build_battle_from_pair",
     "build_benchmark_suites",
+    "build_tactical_puzzles",
     "compute_elo_ratings",
     "detect_checkpoint_kind",
     "get_pool_specs",
@@ -78,6 +89,7 @@ __all__ = [
     "play_single_game",
     "rules_fingerprint",
     "run_benchmark",
+    "run_tactical_suite",
     "select_typical_losses",
     "solve_symmetric_nash",
     "summarize_aggregate_bootstrap_ci",

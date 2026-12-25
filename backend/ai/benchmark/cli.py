@@ -53,6 +53,7 @@ from backend.ai.benchmark.suites import (
     SUITE_PRESETS,
     build_benchmark_suites,
 )
+from backend.ai.benchmark.tactics import run_tactical_suite
 from backend.ai.shared.console import safe_print
 from backend.ai.shared.determinism import ensure_hash_seed
 from backend.ai.shared.outcome import DEFAULT_DRAW_MARGIN, DEFAULT_EVAL_MAX_TURNS
@@ -361,6 +362,43 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         lines.extend(contrast_rows)
         lines.append("")
 
+    # ── 6.2 单步耗时与神经模型价值校准/策略熵诊断（只读）──
+    cal_rows: list[str] = []
+    for nm in ranking:
+        diag = cands[nm].get("diagnostics", {})
+        lat = diag.get("latency")
+        neu = diag.get("neural")
+        if lat is None and neu is None:
+            continue
+        lat_str = f"{lat['mean_ms']:.2f} / {lat['max_ms']:.1f}" if lat else "N/A"
+        if neu:
+            brier = f"{neu['brier_score']:.4f}" if neu.get("brier_score") is not None else "N/A"
+            ece = f"{neu['ece']:.4f}" if neu.get("ece") is not None else "N/A"
+            early = _fmt_pct(neu.get("value_acc_early"))
+            late = _fmt_pct(neu.get("value_acc_late"))
+            acc_str = f"{_fmt_pct(neu.get('value_acc'))} ({early}/{late})"
+            disc = (
+                f"{neu['value_discrimination']:+.3f}"
+                if neu.get("value_discrimination") is not None
+                else "N/A"
+            )
+            ent_str = f"{neu['mean_entropy']:.3f} ({neu['mean_norm_entropy'] * 100:.0f}%)"
+            top1_str = _fmt_pct(neu.get("mean_top1_prob"))
+        else:
+            brier = ece = acc_str = disc = ent_str = top1_str = "—"
+        cal_rows.append(
+            f"| `{nm}` | {lat_str} | {brier} | {ece} | {acc_str} | {disc} | {ent_str} | {top1_str} |"
+        )
+    if cal_rows:
+        lines.append("### Decision Latency & Neural Calibration Diagnostics (Zero Scoring Weight)")
+        lines.append("")
+        lines.append(
+            "| Participant | Latency ms (Mean/Max) | Value Brier | ECE (5-bin) | Val Acc (Early/Late) | Win-Loss ΔP | Policy H (Norm) | Top-1 Prob |"
+        )
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        lines.extend(cal_rows)
+        lines.append("")
+
     # ── 7. 典型败局索引（供复盘定位盲区）──
     typical_losses = result.get("typical_losses") or {}
     if typical_losses:
@@ -379,6 +417,42 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                 )
         lines.append("")
 
+    # ── 8. 战术残局与关键局面考题套件（独立诊断考试，零主分权重）──
+    tactics = result.get("tactics")
+    if tactics:
+        lines.append(render_tactics_markdown(tactics, heading="## 8. Tactical Endgame & Critical-Position Exam (Zero Main-Score Weight)"))
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def render_tactics_markdown(
+    tactics: dict[str, Any],
+    *,
+    heading: str = "# Tactical Endgame & Critical-Position Exam (Zero Main-Score Weight)",
+) -> str:
+    """将战术残局/关键局面考题结果渲染为 Markdown 表格。"""
+    cats = list(tactics.get("categories") or [])
+    cands = tactics.get("candidates") or {}
+    lines: list[str] = [
+        heading,
+        "",
+        f"> 共 {tactics.get('total_puzzles', 0)} 道确定性真实引擎考题（seed=`{tactics.get('seed')}`），**独立诊断不参与主榜打分**。",
+        "",
+    ]
+    header = ["Candidate", "Overall"] + cats
+    lines.append("| " + " | ".join(header) + " |")
+    lines.append("| " + " | ".join(["---"] * len(header)) + " |")
+    for nm, rep in cands.items():
+        row = [f"`{nm}`", f"**{rep['passed']}/{rep['total']} ({rep['pass_rate'] * 100:.1f}%)**"]
+        by_cat = rep.get("by_category") or {}
+        for cat in cats:
+            cb = by_cat.get(cat)
+            if cb:
+                row.append(f"{cb['passed']}/{cb['total']}")
+            else:
+                row.append("—")
+        lines.append("| " + " | ".join(row) + " |")
     return "\n".join(lines)
 
 
@@ -487,10 +561,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="SQLite cache file or directory for pair-level caching, crash-safe resume, and incremental runs.",
     )
     ap.add_argument(
+        "--tactics",
+        action="store_true",
+        help="Also run the independent tactical endgame & critical-position exam (zero main-score weight).",
+    )
+    ap.add_argument(
+        "--tactics-only",
+        action="store_true",
+        help="Run ONLY the tactical endgame & critical-position exam on --candidates and exit.",
+    )
+    ap.add_argument(
         "--out",
         type=Path,
         default=None,
-        help="Output directory for results.json, report.md, pool_matrix.json, and losses.json.",
+        help="Output directory for results.json, report.md, pool_matrix.json, losses.json, and tactics.json.",
     )
     ap.add_argument("--quiet", action="store_true", help="Suppress incremental progress logs.")
     ap.add_argument(
@@ -516,6 +600,24 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     cand_specs = [parse_agent_spec(raw) for raw in (args.candidates or [])]
+
+    if args.tactics_only:
+        if not cand_specs:
+            parser.error("--tactics-only requires at least one --candidates spec")
+        factory = SimFactory()
+        tactics_res = run_tactical_suite(cand_specs, factory=factory, device=args.device)
+        tactics_md = render_tactics_markdown(tactics_res)
+        safe_print("\n" + tactics_md)
+        if args.out is not None:
+            out_dir = args.out.resolve()
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "tactics.json").write_text(
+                json.dumps(tactics_res, ensure_ascii=False, indent=2, allow_nan=False),
+                encoding="utf-8",
+            )
+            (out_dir / "tactics.md").write_text(tactics_md, encoding="utf-8")
+            safe_print(f"Saved tactical exam artifacts to {out_dir}")
+        return 0
     opp_specs = []
     seen_opp: dict[str, Any] = {}
 
@@ -602,6 +704,14 @@ def main(argv: list[str] | None = None) -> int:
         progress=not args.quiet,
     )
 
+    if args.tactics:
+        tactics_targets = cand_specs if cand_specs else opp_specs
+        result["tactics"] = run_tactical_suite(
+            tactics_targets,
+            factory=factory,
+            device=args.device,
+        )
+
     report_md = render_markdown_report(result)
     safe_print("\n" + report_md)
 
@@ -621,6 +731,11 @@ def main(argv: list[str] | None = None) -> int:
         if result.get("typical_losses"):
             (out_dir / "losses.json").write_text(
                 json.dumps(result["typical_losses"], ensure_ascii=False, indent=2, allow_nan=False),
+                encoding="utf-8",
+            )
+        if result.get("tactics") is not None:
+            (out_dir / "tactics.json").write_text(
+                json.dumps(result["tactics"], ensure_ascii=False, indent=2, allow_nan=False),
                 encoding="utf-8",
             )
         safe_print(f"Saved benchmark artifacts to {out_dir}")

@@ -836,6 +836,57 @@ class ModelCache:
         return evaluator
 
 
+class TelemetryEvaluatorProxy:
+    """只读推理遥测代理：零额外前向开销地记录每次根节点评估的 value 预测与策略熵。
+
+    仅在 `begin_decision(turn)` 打开捕获窗口后的**首次** `evaluate()` 记录一次，
+    对 `MCTSAgent` 自动只采集根节点评估而忽略树内 rollout 模拟，不改写任何返回值。
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._capture_next: bool = False
+        self._cur_turn: int = 0
+        self.records: list[tuple[int, float, float, float, float]] = []
+
+    def begin_decision(self, turn: int) -> None:
+        self._cur_turn = int(turn)
+        self._capture_next = True
+
+    def end_decision(self) -> None:
+        self._capture_next = False
+
+    def evaluate(self, state: dict[str, np.ndarray], mask: np.ndarray) -> tuple[float, np.ndarray]:
+        value, probs = self._inner.evaluate(state, mask)
+        if self._capture_next:
+            self._capture_next = False
+            v_clamped = max(-1.0, min(1.0, float(value)))
+            p_win = 0.5 * (v_clamped + 1.0)
+            probs_arr = np.asarray(probs, dtype=np.float64)
+            mask_arr = np.asarray(mask) > 0
+            legal = probs_arr[mask_arr] if probs_arr.shape == mask_arr.shape else probs_arr
+            n_legal = int(legal.size)
+            if n_legal > 0:
+                s = float(legal.sum())
+                p_norm = legal / s if s > 1e-12 else np.full(n_legal, 1.0 / n_legal, dtype=np.float64)
+                pos = p_norm[p_norm > 1e-12]
+                entropy = float(-np.sum(pos * np.log(pos))) if pos.size > 0 else 0.0
+                norm_entropy = float(entropy / np.log(n_legal)) if n_legal > 1 else 0.0
+                top1 = float(np.max(p_norm))
+            else:
+                entropy = 0.0
+                norm_entropy = 0.0
+                top1 = 1.0
+            self.records.append((self._cur_turn, p_win, entropy, norm_entropy, top1))
+        return value, probs
+
+    def evaluate_batch(self, states, masks):
+        return self._inner.evaluate_batch(states, masks)
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+
 def build_agent(
     spec: AgentSpec,
     side: str,
@@ -912,30 +963,37 @@ def build_agent(
 
     if kind == "spire":
         evaluator = model_cache.get_evaluator("spire", spec.ref)
-        return SpirePolicyAgent(
+        proxy = TelemetryEvaluatorProxy(evaluator)
+        agent = SpirePolicyAgent(
             side,
             player,
-            evaluator,
+            proxy,
             stochastic=bool(params.get("stochastic", False)),
             record=False,
             rng=np.random.default_rng(policy_seed),
             mask_opp_bench=bool(params.get("mask_opp_bench", False)),
         )
+        agent._bench_evaluator_proxy = proxy
+        return agent
 
     if kind == "az":
         evaluator = model_cache.get_evaluator("az", spec.ref)
-        return AZDirectPolicyAgent(
+        proxy = TelemetryEvaluatorProxy(evaluator)
+        agent = AZDirectPolicyAgent(
             side,
             player,
-            evaluator,
+            proxy,
             stochastic=bool(params.get("stochastic", False)),
             rng=np.random.default_rng(policy_seed),
         )
+        agent._bench_evaluator_proxy = proxy
+        return agent
 
     if kind == "az_mcts":
         evaluator = model_cache.get_evaluator("az_mcts", spec.ref)
+        proxy = TelemetryEvaluatorProxy(evaluator)
         opp_model_agent = NetworkPolicyAgent(evaluator=evaluator, greedy=True)
-        return MCTSAgent(
+        agent = MCTSAgent(
             side,
             player,
             factory,
@@ -944,12 +1002,14 @@ def build_agent(
             temperature=0.0,
             root_noise=0.0,
             record=False,
-            evaluator=evaluator,
+            evaluator=proxy,
             opp_greedy=True,
             max_turns=max_turns,
             draw_margin=draw_margin,
             leaf_value_weight=float(params.get("leaf_value_weight", 0.0)),
         )
+        agent._bench_evaluator_proxy = proxy
+        return agent
 
     raise ValueError(f"Unsupported AgentSpec kind: {kind}")
 

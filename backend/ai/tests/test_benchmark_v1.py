@@ -891,6 +891,177 @@ def test_meta_teams_strict_holdout_isolation_and_perturbed_suite(sim_factory: Si
     assert row["score_b"] in (0.0, 0.5, 1.0)
 
 
+def test_neural_calibration_entropy_and_latency_diagnostics(sim_factory: SimFactory, tmp_path: Path):
+    """验证单步延迟统计，以及神经模型（Spire/AZ/AZ-MCTS）价值校准（Brier/ECE/Acc）与策略熵诊断（零打分权重）。"""
+    # 1) 合成样本精确核验 Brier Score、ECE、Win-Loss ΔP 与 Early/Late 准确率
+    syn_win = {
+        "outcome": "win",
+        "decisions": 2,
+        "attack": 2,
+        "decision_ms_sum": 10.0,
+        "decision_ms_max": 6.0,
+        "decision_ms_count": 2,
+        "neural_steps": 2,
+        "neural_p_win_sum": 1.6,  # 两步均预测 p=0.8，真实 y=1.0 → brier = 0.04
+        "neural_entropy_sum": 1.0,
+        "neural_norm_entropy_sum": 0.5,
+        "neural_top1_sum": 1.4,
+        "neural_brier_sum": 0.08,
+        "neural_brier_count": 2,
+        "neural_cal_bins": [[0, 0.0, 0.0], [0, 0.0, 0.0], [0, 0.0, 0.0], [0, 0.0, 0.0], [2, 1.6, 2.0]],
+        "neural_decisive_steps": 2,
+        "neural_sign_correct": 2.0,
+        "neural_early_steps": 1,
+        "neural_early_correct": 1.0,
+        "neural_late_steps": 1,
+        "neural_late_correct": 1.0,
+        "neural_win_p_sum": 1.6,
+        "neural_win_steps": 2,
+        "neural_loss_p_sum": 0.0,
+        "neural_loss_steps": 0,
+    }
+    syn_loss = {
+        "outcome": "loss",
+        "decisions": 2,
+        "attack": 2,
+        "decision_ms_sum": 6.0,
+        "decision_ms_max": 4.0,
+        "decision_ms_count": 2,
+        "neural_steps": 2,
+        "neural_p_win_sum": 0.4,  # 两步均预测 p=0.2，真实 y=0.0 → brier = 0.04
+        "neural_entropy_sum": 1.4,
+        "neural_norm_entropy_sum": 0.7,
+        "neural_top1_sum": 1.0,
+        "neural_brier_sum": 0.08,
+        "neural_brier_count": 2,
+        "neural_cal_bins": [[2, 0.4, 0.0], [0, 0.0, 0.0], [0, 0.0, 0.0], [0, 0.0, 0.0], [0, 0.0, 0.0]],
+        "neural_decisive_steps": 2,
+        "neural_sign_correct": 2.0,
+        "neural_early_steps": 1,
+        "neural_early_correct": 1.0,
+        "neural_late_steps": 1,
+        "neural_late_correct": 1.0,
+        "neural_win_p_sum": 0.0,
+        "neural_win_steps": 0,
+        "neural_loss_p_sum": 0.4,
+        "neural_loss_steps": 2,
+    }
+    agg = aggregate_diagnostics([syn_win, syn_loss])
+    assert agg["scoring_weight"] == 0.0
+    assert agg["latency"]["mean_ms"] == pytest.approx(4.0)
+    assert agg["latency"]["max_ms"] == pytest.approx(6.0)
+    neu = agg["neural"]
+    assert neu is not None
+    assert neu["brier_score"] == pytest.approx(0.04)
+    assert neu["ece"] == pytest.approx(0.2)
+    assert neu["value_acc"] == pytest.approx(1.0)
+    assert neu["value_acc_early"] == pytest.approx(1.0)
+    assert neu["value_acc_late"] == pytest.approx(1.0)
+    assert neu["value_discrimination"] == pytest.approx(0.6)
+    assert neu["mean_entropy"] == pytest.approx(0.6)
+    assert neu["mean_norm_entropy"] == pytest.approx(0.3)
+    assert neu["mean_top1_prob"] == pytest.approx(0.6)
+
+    # 2) 真实端到端：Spire / AZ-MCTS 产出生效的 neural 校准与延迟诊断；规则选手仅产出延迟、neural 为 None
+    spire_path = tmp_path / "cal_spire.pt"
+    az_path = tmp_path / "cal_az.pt"
+    SpireBattleNet(d_model=16, num_layers=1, nhead=2).save(str(spire_path))
+    ModularBattleNet(trunk_dim=32, num_blocks=1).save(str(az_path))
+
+    pairs, suite_manifest = build_benchmark_suites(
+        sim_factory,
+        suites=("meta_mirror",),
+        pairs_per_suite=1,
+        roster_seed=1111,
+        game_seed=2222,
+        team_size=3,
+    )
+    cands = [
+        parse_agent_spec(f"spire_cand={spire_path}"),
+        parse_agent_spec(f"az_mcts_cand=az_mcts:{az_path};sims=2;leaf_value_weight=0.0"),
+        BUILTIN_OPPONENTS["max_damage"],
+    ]
+    opps = [BUILTIN_OPPONENTS["rule_v2_greedy"]]
+    res = run_benchmark(
+        candidates=cands,
+        opponents=opps,
+        pairs=pairs,
+        suite_manifest=suite_manifest,
+        mode="gauntlet",
+        include_pool_matrix=False,
+        workers=1,
+        max_turns=12,
+        progress=False,
+    )
+
+    for nm in ("spire_cand", "az_mcts_cand"):
+        diag = res["candidates"][nm]["diagnostics"]
+        assert diag["scoring_weight"] == 0.0
+        assert diag["latency"] is not None and diag["latency"]["decisions"] > 0
+        n_diag = diag["neural"]
+        assert n_diag is not None and n_diag["steps"] > 0
+        assert 0.0 <= n_diag["brier_score"] <= 1.0
+        assert 0.0 <= n_diag["ece"] <= 1.0
+        assert 0.0 <= n_diag["mean_norm_entropy"] <= 1.0 + 1e-6
+        assert 0.0 < n_diag["mean_top1_prob"] <= 1.0 + 1e-6
+
+    rule_diag = res["candidates"]["max_damage"]["diagnostics"]
+    assert rule_diag["latency"] is not None and rule_diag["latency"]["decisions"] > 0
+    assert rule_diag["neural"] is None
+
+    md = render_markdown_report(res)
+    assert "Decision Latency & Neural Calibration Diagnostics" in md
+    assert json.dumps(res, allow_nan=False)
+
+
+def test_tactical_endgame_puzzle_suite(sim_factory: SimFactory, tmp_path: Path):
+    """验证战术残局/关键局面考题套件：6 大维度全覆盖、真实引擎 1 回合裁决、零主分权重及报告渲染。"""
+    from backend.ai.benchmark.tactics import (
+        TACTIC_CATEGORIES,
+        build_tactical_puzzles,
+        run_tactical_suite,
+    )
+
+    puzzles = build_tactical_puzzles(sim_factory, per_category=2)
+    assert len(puzzles) == len(TACTIC_CATEGORIES) * 2
+    by_cat_counts = {}
+    for pz in puzzles:
+        by_cat_counts[pz.category] = by_cat_counts.get(pz.category, 0) + 1
+    for cat in TACTIC_CATEGORIES:
+        assert by_cat_counts.get(cat) == 2
+
+    spire_path = tmp_path / "tactics_spire.pt"
+    az_path = tmp_path / "tactics_az.pt"
+    SpireBattleNet(d_model=16, num_layers=1, nhead=2).save(str(spire_path))
+    ModularBattleNet(trunk_dim=32, num_blocks=1).save(str(az_path))
+
+    cands = [
+        BUILTIN_OPPONENTS["max_damage"],
+        BUILTIN_OPPONENTS["rule_v2_greedy"],
+        parse_agent_spec(f"spire_t={spire_path}"),
+        parse_agent_spec(f"az_t={az_path}"),
+    ]
+    report = run_tactical_suite(cands, factory=sim_factory, puzzles=puzzles)
+    assert report["scoring_weight"] == 0.0
+    assert report["total_puzzles"] == len(puzzles)
+    assert set(report["categories"]) == set(TACTIC_CATEGORIES)
+
+    # 基础常识 sanity check：max_damage 必过“一击斩杀”与“拒绝满能空过”
+    md_rep = report["candidates"]["max_damage"]
+    assert md_rep["by_category"]["lethal_finish"]["pass_rate"] == pytest.approx(1.0)
+    assert md_rep["by_category"]["no_noop_gather"]["pass_rate"] == pytest.approx(1.0)
+
+    for nm in ("max_damage", "rule_v2_greedy", "spire_t", "az_t"):
+        cr = report["candidates"][nm]
+        assert cr["total"] == len(puzzles)
+        assert 0.0 <= cr["pass_rate"] <= 1.0
+        assert len(cr["details"]) == len(puzzles)
+
+    assert json.dumps(report, allow_nan=False)
+
+
+
+
 
 
 

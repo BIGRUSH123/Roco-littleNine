@@ -491,14 +491,71 @@ def compute_elo_ratings(
 # ═══════════════════════════════════════════════════════════════════
 
 _DIAG_ACTION_KEYS = ("attack", "defense", "status", "switch", "gather", "item")
+_DIAG_INT_KEYS = (*_DIAG_ACTION_KEYS, "decisions", "counter_skill", "noop_gather", "forced_skips", "replacements")
 
 
 def _aggregate_diag_bucket(diag_rows: list[dict[str, Any]]) -> dict[str, Any]:
     totals: Counter[str] = Counter()
+    ms_sum = 0.0
+    ms_max = 0.0
+    ms_count = 0
+
+    n_steps = 0
+    n_p_win_sum = 0.0
+    n_ent_sum = 0.0
+    n_nent_sum = 0.0
+    n_top1_sum = 0.0
+    n_brier_sum = 0.0
+    n_brier_count = 0
+    n_decisive_steps = 0
+    n_sign_correct = 0.0
+    n_early_steps = 0
+    n_early_correct = 0.0
+    n_late_steps = 0
+    n_late_correct = 0.0
+    n_win_p_sum = 0.0
+    n_win_steps = 0
+    n_loss_p_sum = 0.0
+    n_loss_steps = 0
+    cal_bins = [[0, 0.0, 0.0] for _ in range(5)]
+
     for d in diag_rows:
-        for k, v in d.items():
+        for k in _DIAG_INT_KEYS:
+            v = d.get(k)
             if isinstance(v, (int, float)):
                 totals[k] += int(v)
+        c_ms = int(d.get("decision_ms_count", 0) or 0)
+        if c_ms > 0:
+            ms_count += c_ms
+            ms_sum += float(d.get("decision_ms_sum", 0.0) or 0.0)
+            ms_max = max(ms_max, float(d.get("decision_ms_max", 0.0) or 0.0))
+
+        steps = int(d.get("neural_steps", 0) or 0)
+        if steps > 0:
+            n_steps += steps
+            n_p_win_sum += float(d.get("neural_p_win_sum", 0.0) or 0.0)
+            n_ent_sum += float(d.get("neural_entropy_sum", 0.0) or 0.0)
+            n_nent_sum += float(d.get("neural_norm_entropy_sum", 0.0) or 0.0)
+            n_top1_sum += float(d.get("neural_top1_sum", 0.0) or 0.0)
+            b_cnt = int(d.get("neural_brier_count", 0) or 0)
+            if b_cnt > 0:
+                n_brier_count += b_cnt
+                n_brier_sum += float(d.get("neural_brier_sum", 0.0) or 0.0)
+                row_bins = d.get("neural_cal_bins") or []
+                for idx in range(min(5, len(row_bins))):
+                    cal_bins[idx][0] += int(row_bins[idx][0])
+                    cal_bins[idx][1] += float(row_bins[idx][1])
+                    cal_bins[idx][2] += float(row_bins[idx][2])
+            n_decisive_steps += int(d.get("neural_decisive_steps", 0) or 0)
+            n_sign_correct += float(d.get("neural_sign_correct", 0.0) or 0.0)
+            n_early_steps += int(d.get("neural_early_steps", 0) or 0)
+            n_early_correct += float(d.get("neural_early_correct", 0.0) or 0.0)
+            n_late_steps += int(d.get("neural_late_steps", 0) or 0)
+            n_late_correct += float(d.get("neural_late_correct", 0.0) or 0.0)
+            n_win_steps += int(d.get("neural_win_steps", 0) or 0)
+            n_win_p_sum += float(d.get("neural_win_p_sum", 0.0) or 0.0)
+            n_loss_steps += int(d.get("neural_loss_steps", 0) or 0)
+            n_loss_p_sum += float(d.get("neural_loss_p_sum", 0.0) or 0.0)
 
     turn_actions = sum(totals[k] for k in ("attack", "defense", "status", "switch", "gather"))
     all_actions = turn_actions + totals["item"]
@@ -513,12 +570,53 @@ def _aggregate_diag_bucket(diag_rows: list[dict[str, Any]]) -> dict[str, Any]:
     rates["counter_skill_rate"] = totals["counter_skill"] / denom_turn
     rates["noop_gather_rate"] = totals["noop_gather"] / denom_turn
 
+    latency: dict[str, Any] | None = None
+    if ms_count > 0:
+        latency = {
+            "decisions": ms_count,
+            "mean_ms": ms_sum / ms_count,
+            "max_ms": ms_max,
+        }
+
+    neural: dict[str, Any] | None = None
+    if n_steps > 0:
+        ece: float | None = None
+        if n_brier_count > 0:
+            ece = sum(
+                (b_cnt / n_brier_count) * abs((b_p / b_cnt) - (b_y / b_cnt))
+                for b_cnt, b_p, b_y in cal_bins
+                if b_cnt > 0
+            )
+        mean_p_win = (n_win_p_sum / n_win_steps) if n_win_steps > 0 else None
+        mean_p_loss = (n_loss_p_sum / n_loss_steps) if n_loss_steps > 0 else None
+        neural = {
+            "steps": n_steps,
+            "mean_pred_win_prob": n_p_win_sum / n_steps,
+            "mean_entropy": n_ent_sum / n_steps,
+            "mean_norm_entropy": n_nent_sum / n_steps,
+            "mean_top1_prob": n_top1_sum / n_steps,
+            "brier_score": (n_brier_sum / n_brier_count) if n_brier_count > 0 else None,
+            "ece": ece,
+            "value_acc": (n_sign_correct / n_decisive_steps) if n_decisive_steps > 0 else None,
+            "value_acc_early": (n_early_correct / n_early_steps) if n_early_steps > 0 else None,
+            "value_acc_late": (n_late_correct / n_late_steps) if n_late_steps > 0 else None,
+            "mean_p_on_win": mean_p_win,
+            "mean_p_on_loss": mean_p_loss,
+            "value_discrimination": (
+                (mean_p_win - mean_p_loss)
+                if (mean_p_win is not None and mean_p_loss is not None)
+                else None
+            ),
+        }
+
     return {
         "games": len(diag_rows),
         "decisions": int(totals["decisions"]),
         "turn_actions": int(turn_actions),
         "counts": {k: int(totals[k]) for k in (*_DIAG_ACTION_KEYS, "counter_skill", "noop_gather", "forced_skips", "replacements")},
         "rates": rates,
+        "latency": latency,
+        "neural": neural,
     }
 
 
@@ -540,8 +638,9 @@ def aggregate_diagnostics(diag_rows: list[dict[str, Any]]) -> dict[str, Any]:
 _LOSS_SUITE_PRIORITY = {
     "meta_mirror": 0,
     "meta_holdout": 1,
-    "ood_random": 2,
-    "meta_asymmetric": 3,
+    "meta_perturbed": 2,
+    "ood_random": 3,
+    "meta_asymmetric": 4,
 }
 
 

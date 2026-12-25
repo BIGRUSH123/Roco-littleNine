@@ -75,6 +75,10 @@ class TelemetryAgentWrapper:
         self.stats: Counter[str] = Counter()
         self.last_turn_scenario: str = "attack"
         self.action_trace: list[str] = []
+        self._eval_proxy = getattr(inner, "_bench_evaluator_proxy", None)
+        self._decision_ms_sum: float = 0.0
+        self._decision_ms_max: float = 0.0
+        self._decision_ms_count: int = 0
 
     def _classify_action(self, battle, action: Action) -> tuple[str, bool, bool]:
         """返回 (诊断类别, 是否应对技能, 是否满能空过聚能)。"""
@@ -110,6 +114,9 @@ class TelemetryAgentWrapper:
 
     def choose_action(self, battle) -> Action:
         prev_agents = (battle._agent_a, battle._agent_b)
+        t0 = time.perf_counter()
+        if self._eval_proxy is not None:
+            self._eval_proxy.begin_decision(int(getattr(battle, "turn", 0) or 0))
         try:
             # 眩晕 / 蓄力锁定检查：避免纯规则或未知 agent 在全空合法动作集上异常
             check_skip = battle.action_legality(self.team, _GATHER_ACTION)
@@ -118,7 +125,14 @@ class TelemetryAgentWrapper:
             )
             action = self.inner.choose_action(battle)
         finally:
+            if self._eval_proxy is not None:
+                self._eval_proxy.end_decision()
             battle._agent_a, battle._agent_b = prev_agents
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self._decision_ms_sum += elapsed_ms
+            if elapsed_ms > self._decision_ms_max:
+                self._decision_ms_max = elapsed_ms
+            self._decision_ms_count += 1
 
         self.stats["decisions"] += 1
         if is_forced_skip:
@@ -167,8 +181,74 @@ class TelemetryAgentWrapper:
         if callable(hook):
             hook(turn, opp_scenario)
 
-    def export_diagnostics(self) -> dict[str, int]:
-        return {k: int(v) for k, v in self.stats.items()}
+    def export_diagnostics(self, *, outcome_score: float | None = None) -> dict[str, Any]:
+        out: dict[str, Any] = {k: int(v) for k, v in self.stats.items()}
+        out["decision_ms_sum"] = float(self._decision_ms_sum)
+        out["decision_ms_max"] = float(self._decision_ms_max)
+        out["decision_ms_count"] = int(self._decision_ms_count)
+
+        records = self._eval_proxy.records if self._eval_proxy is not None else []
+        if records:
+            out["neural_steps"] = len(records)
+            out["neural_p_win_sum"] = float(sum(r[1] for r in records))
+            out["neural_entropy_sum"] = float(sum(r[2] for r in records))
+            out["neural_norm_entropy_sum"] = float(sum(r[3] for r in records))
+            out["neural_top1_sum"] = float(sum(r[4] for r in records))
+            if outcome_score is not None:
+                y = float(outcome_score)
+                cal_bins: list[list[float]] = [[0, 0.0, 0.0] for _ in range(5)]
+                brier_sum = 0.0
+                decisive_steps = 0
+                sign_correct = 0.0
+                early_steps = 0
+                early_correct = 0.0
+                late_steps = 0
+                late_correct = 0.0
+                win_p_sum = 0.0
+                win_steps = 0
+                loss_p_sum = 0.0
+                loss_steps = 0
+                for turn, p_win, _ent, _nent, _top1 in records:
+                    brier_sum += (p_win - y) ** 2
+                    b_idx = min(4, max(0, int(p_win * 5.0)))
+                    cal_bins[b_idx][0] += 1
+                    cal_bins[b_idx][1] += p_win
+                    cal_bins[b_idx][2] += y
+                    if y in (0.0, 1.0):
+                        decisive_steps += 1
+                        if p_win == 0.5:
+                            hit = 0.5
+                        elif (p_win > 0.5 and y == 1.0) or (p_win < 0.5 and y == 0.0):
+                            hit = 1.0
+                        else:
+                            hit = 0.0
+                        sign_correct += hit
+                        if turn <= 5:
+                            early_steps += 1
+                            early_correct += hit
+                        else:
+                            late_steps += 1
+                            late_correct += hit
+                        if y == 1.0:
+                            win_p_sum += p_win
+                            win_steps += 1
+                        else:
+                            loss_p_sum += p_win
+                            loss_steps += 1
+                out["neural_brier_sum"] = float(brier_sum)
+                out["neural_brier_count"] = len(records)
+                out["neural_cal_bins"] = cal_bins
+                out["neural_decisive_steps"] = decisive_steps
+                out["neural_sign_correct"] = float(sign_correct)
+                out["neural_early_steps"] = early_steps
+                out["neural_early_correct"] = float(early_correct)
+                out["neural_late_steps"] = late_steps
+                out["neural_late_correct"] = float(late_correct)
+                out["neural_win_p_sum"] = float(win_p_sum)
+                out["neural_win_steps"] = win_steps
+                out["neural_loss_p_sum"] = float(loss_p_sum)
+                out["neural_loss_steps"] = loss_steps
+        return out
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -318,8 +398,8 @@ def play_single_game(
         "turns": int(battle.turn),
         "seconds": float(elapsed),
         "trajectory_hash": trace.hexdigest(),
-        "diag_a": wrap_a.export_diagnostics(),
-        "diag_b": wrap_b.export_diagnostics(),
+        "diag_a": wrap_a.export_diagnostics(outcome_score=score_a),
+        "diag_b": wrap_b.export_diagnostics(outcome_score=score_b),
         "action_trace_a": list(wrap_a.action_trace),
         "action_trace_b": list(wrap_b.action_trace),
     }
