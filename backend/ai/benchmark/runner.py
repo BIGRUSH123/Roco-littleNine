@@ -24,11 +24,19 @@ from typing import Any
 
 import numpy as np
 
+from backend.ai.benchmark.cache import (
+    BenchmarkCache,
+    agent_spec_fingerprint,
+    rules_fingerprint,
+)
 from backend.ai.benchmark.ratings import (
     aggregate_diagnostics,
     compute_elo_ratings,
+    select_typical_losses,
     solve_symmetric_nash,
+    summarize_aggregate_bootstrap_ci,
     summarize_matchup_rows,
+    summarize_side_bias,
 )
 from backend.ai.benchmark.specs import AgentSpec, ModelCache, build_agent
 from backend.ai.benchmark.suites import MatchupPair, build_battle_from_pair
@@ -312,6 +320,46 @@ def play_single_game(
         "trajectory_hash": trace.hexdigest(),
         "diag_a": wrap_a.export_diagnostics(),
         "diag_b": wrap_b.export_diagnostics(),
+        "action_trace_a": list(wrap_a.action_trace),
+        "action_trace_b": list(wrap_b.action_trace),
+    }
+
+
+def _score_to_outcome(score: float | None, timed_out: bool) -> str:
+    if timed_out or score is None:
+        return "timeout"
+    if score == 1.0:
+        return "win"
+    if score == 0.0:
+        return "loss"
+    return "draw"
+
+
+def _make_loss_record(
+    cand_name: str,
+    opp_name: str,
+    side: str,
+    game: dict[str, Any],
+) -> dict[str, Any]:
+    is_a = side == "A"
+    return {
+        "candidate": cand_name,
+        "opponent": opp_name,
+        "side": side,
+        "pair_id": game["pair_id"],
+        "suite": game["suite"],
+        "roster_seed": game["roster_seed"],
+        "battle_seed": game["battle_seed"],
+        "lineup_hash": game["lineup_hash"],
+        "team_name_a": game["team_name_a"],
+        "team_name_b": game["team_name_b"],
+        "turns": game["turns"],
+        "reason": game["reason"],
+        "trajectory_hash": game["trajectory_hash"],
+        "candidate_diag": game["diag_a" if is_a else "diag_b"],
+        "opponent_diag": game["diag_b" if is_a else "diag_a"],
+        "action_trace_a": game["action_trace_a"],
+        "action_trace_b": game["action_trace_b"],
     }
 
 
@@ -320,6 +368,7 @@ def _play_pair_worker(task: dict[str, Any]) -> dict[str, Any]:
     spec_p1: AgentSpec = task["spec_p1"]
     spec_p2: AgentSpec = task["spec_p2"]
     pair: MatchupPair = task["pair"]
+    collect_losses = bool(task.get("collect_loss_traces", False))
 
     # Game 1: p1 执 A，p2 执 B
     g1 = play_single_game(
@@ -407,14 +456,61 @@ def _play_pair_worker(task: dict[str, Any]) -> dict[str, Any]:
             "trajectory_hash": g2["trajectory_hash"],
         },
     ]
+    diag_p1 = [
+        {**g1["diag_a"], "outcome": _score_to_outcome(g1["score_a"], g1["timed_out"])},
+        {**g2["diag_b"], "outcome": _score_to_outcome(g2["score_b"], g2["timed_out"])},
+    ]
+    diag_p2 = [
+        {**g1["diag_b"], "outcome": _score_to_outcome(g1["score_b"], g1["timed_out"])},
+        {**g2["diag_a"], "outcome": _score_to_outcome(g2["score_a"], g2["timed_out"])},
+    ]
+
+    losses_p1: list[dict[str, Any]] = []
+    losses_p2: list[dict[str, Any]] = []
+    if collect_losses:
+        if not g1["timed_out"] and g1["score_a"] == 0.0:
+            losses_p1.append(_make_loss_record(spec_p1.name, spec_p2.name, "A", g1))
+        if not g2["timed_out"] and g2["score_b"] == 0.0:
+            losses_p1.append(_make_loss_record(spec_p1.name, spec_p2.name, "B", g2))
+        if not g1["timed_out"] and g1["score_b"] == 0.0:
+            losses_p2.append(_make_loss_record(spec_p2.name, spec_p1.name, "B", g1))
+        if not g2["timed_out"] and g2["score_a"] == 0.0:
+            losses_p2.append(_make_loss_record(spec_p2.name, spec_p1.name, "A", g2))
+
+    both_valid = (
+        not g1["timed_out"]
+        and not g2["timed_out"]
+        and g1["score_a"] is not None
+        and g2["score_a"] is not None
+    )
+    engine_side_pair = [
+        {
+            "pair_id": pair.pair_id,
+            "side": "A",
+            "suite": pair.suite,
+            "score": (float(g1["score_a"]) + float(g2["score_a"])) / 2.0 if both_valid else None,
+            "timed_out": not both_valid,
+        },
+        {
+            "pair_id": pair.pair_id,
+            "side": "B",
+            "suite": pair.suite,
+            "score": (float(g1["score_b"]) + float(g2["score_b"])) / 2.0 if both_valid else None,
+            "timed_out": not both_valid,
+        },
+    ]
+
     return {
         "p1_name": spec_p1.name,
         "p2_name": spec_p2.name,
         "pair_id": pair.pair_id,
         "rows_p1": rows_p1,
         "rows_p2": rows_p2,
-        "diag_p1": [g1["diag_a"], g2["diag_b"]],
-        "diag_p2": [g1["diag_b"], g2["diag_a"]],
+        "diag_p1": diag_p1,
+        "diag_p2": diag_p2,
+        "losses_p1": losses_p1,
+        "losses_p2": losses_p2,
+        "engine_side_pair": engine_side_pair,
     }
 
 
@@ -429,7 +525,32 @@ def _git_head() -> str:
 
 def _file_sha256(path: str | Path) -> str:
     p = Path(path)
-    return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else ""
+    if not p.exists():
+        return ""
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _estimate_spec_cost(spec: AgentSpec) -> float:
+    """估算单个 AgentSpec 的单步计算代价，用于 LPT（慢任务优先）调度。"""
+    if spec.kind == "az_mcts" or str(spec.budget_tier).startswith("mcts-"):
+        return 100.0 + float(spec.params.get("sims", 32))
+    if spec.budget_tier == "1-ply" or spec.kind in (
+        "rule_v2_plan",
+        "rule_v3_tactic",
+        "style_turtle_counter",
+        "team_expert",
+    ):
+        return 10.0
+    if spec.kind in ("spire", "az") or spec.budget_tier == "0-sim-neural":
+        return 3.0
+    return 1.0
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -452,6 +573,8 @@ def run_benchmark(
     adjudicate_cap: bool = False,
     draw_margin: float = DEFAULT_DRAW_MARGIN,
     timeout_s: float = 180.0,
+    dump_losses: int = 0,
+    cache_path: str | Path | None = None,
     progress: bool = True,
 ) -> dict[str, Any]:
     """执行完整 V1 PVP Benchmark 并返回结构化结果字典。
@@ -541,63 +664,110 @@ def run_benchmark(
                         continue
                     _add_edge(n1, n2)
 
-    tasks: list[dict[str, Any]] = []
-    for n1, n2 in matchup_edges:
-        sp1, sp2 = all_specs_by_name[n1], all_specs_by_name[n2]
-        for pair in pairs:
-            tasks.append(
-                {
-                    "spec_p1": sp1,
-                    "spec_p2": sp2,
-                    "pair": pair,
-                    "device": device,
-                    "max_turns": int(max_turns),
-                    "adjudicate_cap": bool(adjudicate_cap),
-                    "draw_margin": float(draw_margin),
-                    "timeout_s": float(timeout_s),
-                }
-            )
+    dump_losses_n = max(0, int(dump_losses))
+    engine_sha = _file_sha256("backend/sim/battle.py")
+    pair_by_id = {pair.pair_id: pair for pair in pairs}
 
     started = time.monotonic()
     # 存储双向视角结果：directed_rows[(a, b)] = list[row]
     directed_rows: dict[tuple[str, str], list[dict[str, Any]]] = {}
     diag_by_agent: dict[str, list[dict[str, Any]]] = {nm: [] for nm in ordered_names}
+    losses_by_agent: dict[str, list[dict[str, Any]]] = {nm: [] for nm in ordered_names}
+    engine_side_groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
-    def _consume(res: dict[str, Any]) -> None:
+    cache: BenchmarkCache | None = BenchmarkCache(cache_path) if cache_path is not None else None
+    cache_rules_key = (
+        rules_fingerprint(
+            benchmark_version=BENCHMARK_VERSION,
+            max_turns=int(max_turns),
+            adjudicate_cap=bool(adjudicate_cap),
+            draw_margin=float(draw_margin),
+            engine_sha256=engine_sha,
+        )
+        if cache is not None
+        else ""
+    )
+    spec_fps = (
+        {nm: agent_spec_fingerprint(sp) for nm, sp in all_specs_by_name.items()}
+        if cache is not None
+        else {}
+    )
+    cache_hits_pairs = 0
+
+    def _consume(res: dict[str, Any], *, from_cache: bool = False) -> None:
         n1, n2 = res["p1_name"], res["p2_name"]
         directed_rows.setdefault((n1, n2), []).extend(res["rows_p1"])
         directed_rows.setdefault((n2, n1), []).extend(res["rows_p2"])
         diag_by_agent[n1].extend(res["diag_p1"])
         diag_by_agent[n2].extend(res["diag_p2"])
+        if res.get("losses_p1"):
+            losses_by_agent[n1].extend(res["losses_p1"])
+        if res.get("losses_p2"):
+            losses_by_agent[n2].extend(res["losses_p2"])
+        if res.get("engine_side_pair"):
+            engine_side_groups.setdefault((n1, n2), []).extend(res["engine_side_pair"])
+        if not from_cache and cache is not None:
+            cache.put_pair(
+                rules_key=cache_rules_key,
+                fp_p1=spec_fps[n1],
+                fp_p2=spec_fps[n2],
+                pair=pair_by_id[int(res["pair_id"])],
+                result=res,
+                has_loss_traces=dump_losses_n > 0,
+            )
 
-    total_tasks = len(tasks)
-    if total_tasks > 0:
-        if workers == 1:
-            for idx, task in enumerate(tasks, 1):
-                _consume(_play_pair_worker(task))
-                if progress and (idx % max(1, min(16, total_tasks)) == 0 or idx == total_tasks):
-                    print(
-                        json.dumps(
-                            {
-                                "phase": "benchmark",
-                                "completed_pairs": idx,
-                                "total_pairs": total_tasks,
-                                "games": idx * 2,
-                                "seconds": round(time.monotonic() - started, 2),
-                            },
-                            ensure_ascii=False,
-                        ),
-                        flush=True,
+    try:
+        tasks: list[dict[str, Any]] = []
+        for n1, n2 in matchup_edges:
+            sp1, sp2 = all_specs_by_name[n1], all_specs_by_name[n2]
+            for pair in pairs:
+                if cache is not None:
+                    cached = cache.get_pair(
+                        rules_key=cache_rules_key,
+                        fp_p1=spec_fps[n1],
+                        fp_p2=spec_fps[n2],
+                        pair=pair,
+                        p1_name=n1,
+                        p2_name=n2,
+                        require_loss_traces=dump_losses_n > 0,
                     )
-        else:
-            ctx = mp.get_context("spawn")
-            with ctx.Pool(processes=workers, initializer=_init_worker, initargs=(device,)) as pool:
-                jobs = [pool.apply_async(_play_pair_worker, (task,)) for task in tasks]
-                waves = (total_tasks + workers - 1) // workers
-                deadline = time.monotonic() + 60.0 + waves * 2.0 * float(timeout_s)
-                for idx, job in enumerate(jobs, 1):
-                    res = job.get(timeout=max(0.1, deadline - time.monotonic()))
-                    _consume(res)
+                    if cached is not None:
+                        _consume(cached, from_cache=True)
+                        cache_hits_pairs += 1
+                        continue
+                tasks.append(
+                    {
+                        "spec_p1": sp1,
+                        "spec_p2": sp2,
+                        "pair": pair,
+                        "device": device,
+                        "max_turns": int(max_turns),
+                        "adjudicate_cap": bool(adjudicate_cap),
+                        "draw_margin": float(draw_margin),
+                        "timeout_s": float(timeout_s),
+                        "collect_loss_traces": dump_losses_n > 0,
+                    }
+                )
+
+        total_tasks = len(tasks)
+        if progress and cache_hits_pairs > 0:
+            print(
+                json.dumps(
+                    {
+                        "phase": "cache",
+                        "cache_hits_pairs": cache_hits_pairs,
+                        "pending_pairs": total_tasks,
+                        "seconds": round(time.monotonic() - started, 2),
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+
+        if total_tasks > 0:
+            if workers == 1:
+                for idx, task in enumerate(tasks, 1):
+                    _consume(_play_pair_worker(task))
                     if progress and (idx % max(1, min(16, total_tasks)) == 0 or idx == total_tasks):
                         print(
                             json.dumps(
@@ -605,6 +775,7 @@ def run_benchmark(
                                     "phase": "benchmark",
                                     "completed_pairs": idx,
                                     "total_pairs": total_tasks,
+                                    "cached_pairs": cache_hits_pairs,
                                     "games": idx * 2,
                                     "seconds": round(time.monotonic() - started, 2),
                                 },
@@ -612,6 +783,38 @@ def run_benchmark(
                             ),
                             flush=True,
                         )
+            else:
+                # LPT（最长耗时优先）排序：慢对位（MCTS / 1-ply）先派发，0-sim 填补尾部，减少 straggler 尾延迟
+                scheduled_tasks = sorted(
+                    tasks,
+                    key=lambda t: -(_estimate_spec_cost(t["spec_p1"]) + _estimate_spec_cost(t["spec_p2"])),
+                )
+                ctx = mp.get_context("spawn")
+                with ctx.Pool(processes=workers, initializer=_init_worker, initargs=(device,)) as pool:
+                    it = pool.imap_unordered(_play_pair_worker, scheduled_tasks, chunksize=1)
+                    waves = (total_tasks + workers - 1) // workers
+                    deadline = time.monotonic() + 60.0 + waves * 2.0 * float(timeout_s)
+                    for idx in range(1, total_tasks + 1):
+                        res = it.next(timeout=max(0.1, deadline - time.monotonic()))
+                        _consume(res)
+                        if progress and (idx % max(1, min(16, total_tasks)) == 0 or idx == total_tasks):
+                            print(
+                                json.dumps(
+                                    {
+                                        "phase": "benchmark",
+                                        "completed_pairs": idx,
+                                        "total_pairs": total_tasks,
+                                        "cached_pairs": cache_hits_pairs,
+                                        "games": idx * 2,
+                                        "seconds": round(time.monotonic() - started, 2),
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                                flush=True,
+                            )
+    finally:
+        if cache is not None:
+            cache.close()
 
     elapsed_total = time.monotonic() - started
 
@@ -662,17 +865,37 @@ def run_benchmark(
         else:
             worst_opp, worst_sc = None, None
 
+        cand_opp_rows = {
+            oname: directed_rows[(cname, oname)]
+            for oname in target_opps
+            if (cname, oname) in directed_rows
+        }
+        base_opp_rows = None
+        if baseline_name is not None and cname != baseline_name:
+            base_opp_rows = {
+                oname: directed_rows[(baseline_name, oname)]
+                for oname in target_opps
+                if (baseline_name, oname) in directed_rows
+            }
+        agg_ci = summarize_aggregate_bootstrap_ci(
+            cand_opp_rows, baseline_per_opp_rows=base_opp_rows
+        )
+        cand_side_bias = summarize_side_bias(list(cand_opp_rows.values()))
+
         per_suite_mean = {
             sname: float(np.mean(vals)) for sname, vals in sorted(suite_pooled.items())
         }
         candidate_reports[cname] = {
             "spec": all_specs_by_name[cname].to_manifest_dict(),
             "mean_score": mean_score,
+            "mean_score_ci95": agg_ci["ci95"],
             "worst_case_score": worst_sc,
             "worst_opponent": worst_opp,
             "mean_delta_vs_baseline": (
                 float(np.mean(delta_vals)) if delta_vals else None
             ),
+            "mean_delta_ci95": agg_ci["delta_ci95"],
+            "side_bias": cand_side_bias,
             "per_suite_mean": per_suite_mean,
             "per_opponent": per_opp,
             "diagnostics": aggregate_diagnostics(diag_by_agent.get(cname, [])),
@@ -758,7 +981,16 @@ def run_benchmark(
                 sub_elo = compute_elo_ratings(
                     sub_names, sub_mat, games_per_pair=float(len(pairs) * 2)
                 )
+                pool_cand_rows = {
+                    oname: directed_rows[(cname, oname)]
+                    for oname in pool_unique
+                    if (cname, oname) in directed_rows
+                }
+                pool_nash_ci = summarize_aggregate_bootstrap_ci(
+                    pool_cand_rows, weights=pool_weights
+                )
                 candidate_reports[cname]["pool_nash_score"] = float(p_nash_score)
+                candidate_reports[cname]["pool_nash_score_ci95"] = pool_nash_ci["ci95"]
                 candidate_reports[cname]["nash_score"] = sub_nash["nash_scores"][cname]
                 candidate_reports[cname]["nash_weight"] = sub_nash["nash_weights"][cname]
                 candidate_reports[cname]["max_exploitability"] = sub_nash["max_exploitability"][cname]
@@ -807,7 +1039,7 @@ def run_benchmark(
         "baseline": baseline_name,
         "pythonhashseed": os.environ.get("PYTHONHASHSEED", ""),
         "git_head": _git_head(),
-        "engine_sha256": _file_sha256("backend/sim/battle.py"),
+        "engine_sha256": engine_sha,
         "runner_sha256": _file_sha256(__file__),
         "suite": suite_manifest,
         "participants": {
@@ -816,16 +1048,39 @@ def run_benchmark(
         "elapsed_seconds": float(elapsed_total),
         "executed_pairs": total_tasks,
         "executed_games": total_tasks * 2,
+        "cache_hits_pairs": cache_hits_pairs,
+        "cache_hits_games": cache_hits_pairs * 2,
+        "cache_path": str(cache.db_path) if cache is not None else None,
+        "dump_losses": dump_losses_n,
     }
+
+    global_side_bias = summarize_side_bias(list(engine_side_groups.values()))
+    typical_losses: dict[str, list[dict[str, Any]]] = {}
+    if dump_losses_n > 0:
+        for cname in ranking:
+            opp_wr = {
+                oname: float(info["score"])
+                for oname, info in candidate_reports[cname].get("per_opponent", {}).items()
+                if info.get("score") is not None
+            }
+            picked = select_typical_losses(
+                losses_by_agent.get(cname, []),
+                limit=dump_losses_n,
+                opp_winrate_by_name=opp_wr,
+            )
+            if picked:
+                typical_losses[cname] = picked
 
     return {
         "manifest": manifest,
         "ranking": ranking,
         "primary_metric": primary_metric,
         "candidates": candidate_reports,
+        "side_bias": global_side_bias,
         "nash": nash_report,
         "elo": elo_ratings,
         "pool_matrix_export": pool_matrix_export,
+        "typical_losses": typical_losses,
     }
 
 

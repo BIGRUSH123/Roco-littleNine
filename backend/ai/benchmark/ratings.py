@@ -150,11 +150,13 @@ def summarize_matchup_rows(
     }
 
     if baseline_rows is not None:
-        base_keys, base_means, _base_elig, _base_cnt = _complete_pair_means(baseline_rows)
-        if keys != base_keys:
-            raise ValueError("Baseline complete pair IDs do not match candidate")
+        all_cand_pids = {int(r["pair_id"]) for r in rows}
+        all_base_pids = {int(r["pair_id"]) for r in baseline_rows}
+        if all_cand_pids != all_base_pids:
+            raise ValueError("Baseline pair IDs do not match candidate")
+
         base_lookup = {(int(r["pair_id"]), str(r["side"])): r for r in baseline_rows}
-        for row in eligible:
+        for row in rows:
             old = base_lookup.get((int(row["pair_id"]), str(row["side"])))
             if old is None:
                 raise ValueError("Missing matching pair/side in baseline")
@@ -163,11 +165,145 @@ def summarize_matchup_rows(
                     raise ValueError(
                         f"Baseline pair condition mismatch on '{k}' for pair_id={row['pair_id']}"
                     )
-        diffs = pair_means - base_means
-        result["delta"] = float(diffs.mean()) if len(diffs) > 0 else None
-        result["delta_ci95"] = _pair_bootstrap_ci(diffs)
+
+        base_keys, base_means, _base_elig, _base_cnt = _complete_pair_means(baseline_rows)
+        cand_mean_by_key = dict(zip(keys, pair_means.tolist(), strict=True))
+        base_mean_by_key = dict(zip(base_keys, base_means.tolist(), strict=True))
+        common_keys = [pid for pid in keys if pid in base_mean_by_key]
+        dropped_pairs = len(set(keys) | set(base_keys)) - len(common_keys)
+
+        result["delta_common_pairs"] = len(common_keys)
+        result["delta_dropped_pairs"] = dropped_pairs
+        if common_keys:
+            diffs = np.asarray(
+                [cand_mean_by_key[pid] - base_mean_by_key[pid] for pid in common_keys],
+                dtype=np.float64,
+            )
+            result["delta"] = float(diffs.mean())
+            result["delta_ci95"] = _pair_bootstrap_ci(diffs)
+        else:
+            result["delta"] = None
+            result["delta_ci95"] = None
 
     return result
+
+
+def summarize_aggregate_bootstrap_ci(
+    per_opp_rows: dict[str, list[dict[str, Any]]],
+    *,
+    weights: dict[str, float] | None = None,
+    baseline_per_opp_rows: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """按 pair_id 聚类计算跨对手总分（Mean WR / Pool Nash WR / Mean Δ vs Base）的配对 Bootstrap 95% CI。"""
+    opp_means: dict[str, dict[int, float]] = {}
+    for oname, rows in per_opp_rows.items():
+        keys, means, _elig, _cnt = _complete_pair_means(rows)
+        if keys:
+            opp_means[oname] = dict(zip(keys, means.tolist(), strict=True))
+
+    if not opp_means:
+        return {"ci95": None, "delta_ci95": None, "common_pairs": 0}
+
+    if weights is None:
+        active_opps = sorted(opp_means)
+        w_map = {o: 1.0 / len(active_opps) for o in active_opps}
+    else:
+        raw_w = {o: float(weights.get(o, 0.0)) for o in opp_means if float(weights.get(o, 0.0)) > 1e-12}
+        w_sum = sum(raw_w.values())
+        if w_sum <= 0.0:
+            return {"ci95": None, "delta_ci95": None, "common_pairs": 0}
+        active_opps = sorted(raw_w)
+        w_map = {o: raw_w[o] / w_sum for o in active_opps}
+
+    common_pids = sorted(set.intersection(*(set(opp_means[o]) for o in active_opps)))
+    if not common_pids:
+        return {"ci95": None, "delta_ci95": None, "common_pairs": 0}
+
+    agg_pair_scores = np.asarray(
+        [sum(w_map[o] * opp_means[o][pid] for o in active_opps) for pid in common_pids],
+        dtype=np.float64,
+    )
+    ci95 = _pair_bootstrap_ci(agg_pair_scores)
+
+    delta_ci95: list[float] | None = None
+    if baseline_per_opp_rows is not None:
+        base_means: dict[str, dict[int, float]] = {}
+        for oname in active_opps:
+            b_rows = baseline_per_opp_rows.get(oname)
+            if not b_rows:
+                continue
+            b_keys, b_vals, _be, _bc = _complete_pair_means(b_rows)
+            if b_keys:
+                base_means[oname] = dict(zip(b_keys, b_vals.tolist(), strict=True))
+        shared_opps = [o for o in active_opps if o in base_means]
+        if shared_opps:
+            sw_sum = sum(w_map[o] for o in shared_opps)
+            sw_map = {o: w_map[o] / sw_sum for o in shared_opps}
+            delta_pids = sorted(
+                set.intersection(
+                    *(set(opp_means[o]) & set(base_means[o]) for o in shared_opps)
+                )
+            )
+            if delta_pids:
+                agg_diffs = np.asarray(
+                    [
+                        sum(sw_map[o] * (opp_means[o][pid] - base_means[o][pid]) for o in shared_opps)
+                        for pid in delta_pids
+                    ],
+                    dtype=np.float64,
+                )
+                delta_ci95 = _pair_bootstrap_ci(agg_diffs)
+
+    return {
+        "ci95": ci95,
+        "delta_ci95": delta_ci95,
+        "common_pairs": len(common_pids),
+    }
+
+
+def summarize_side_bias(row_groups: list[list[dict[str, Any]]]) -> dict[str, Any]:
+    """汇总先后手（Side-A vs Side-B）胜率与配对偏差（正值表示 Side-A 占优）。"""
+    a_scores: list[float] = []
+    b_scores: list[float] = []
+    by_suite_raw: dict[str, tuple[list[float], list[float]]] = {}
+
+    for rows in row_groups:
+        _keys, _means, eligible, _cnt = _complete_pair_means(rows)
+        for idx in range(0, len(eligible), 2):
+            ra, rb = eligible[idx], eligible[idx + 1]
+            sa, sb = float(ra["score"]), float(rb["score"])
+            a_scores.append(sa)
+            b_scores.append(sb)
+            sname = str(ra["suite"])
+            s_a, s_b = by_suite_raw.setdefault(sname, ([], []))
+            s_a.append(sa)
+            s_b.append(sb)
+
+    def _pack(vals_a: list[float], vals_b: list[float]) -> dict[str, Any]:
+        if not vals_a:
+            return {
+                "complete_pairs": 0,
+                "side_a_score": None,
+                "side_b_score": None,
+                "side_bias": None,
+                "side_bias_ci95": None,
+            }
+        arr_a = np.asarray(vals_a, dtype=np.float64)
+        arr_b = np.asarray(vals_b, dtype=np.float64)
+        diffs = arr_a - arr_b
+        return {
+            "complete_pairs": len(vals_a),
+            "side_a_score": float(arr_a.mean()),
+            "side_b_score": float(arr_b.mean()),
+            "side_bias": float(diffs.mean()),
+            "side_bias_ci95": _pair_bootstrap_ci(diffs),
+        }
+
+    out = _pack(a_scores, b_scores)
+    out["by_suite"] = {
+        sname: _pack(sa, sb) for sname, (sa, sb) in sorted(by_suite_raw.items())
+    }
+    return out
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -357,8 +493,7 @@ def compute_elo_ratings(
 _DIAG_ACTION_KEYS = ("attack", "defense", "status", "switch", "gather", "item")
 
 
-def aggregate_diagnostics(diag_rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """汇总若干局的行为诊断画像（只用于解释策略风格，绝不参与排名/打分）。"""
+def _aggregate_diag_bucket(diag_rows: list[dict[str, Any]]) -> dict[str, Any]:
     totals: Counter[str] = Counter()
     for d in diag_rows:
         for k, v in d.items():
@@ -379,8 +514,6 @@ def aggregate_diagnostics(diag_rows: list[dict[str, Any]]) -> dict[str, Any]:
     rates["noop_gather_rate"] = totals["noop_gather"] / denom_turn
 
     return {
-        "scoring_weight": 0.0,
-        "note": "Diagnostic only — outcome winrate is the sole scoring criterion.",
         "games": len(diag_rows),
         "decisions": int(totals["decisions"]),
         "turn_actions": int(turn_actions),
@@ -389,11 +522,82 @@ def aggregate_diagnostics(diag_rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def aggregate_diagnostics(diag_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """汇总若干局的行为诊断画像及胜/负局对比（只用于解释策略风格，绝不参与排名/打分）。"""
+    overall = _aggregate_diag_bucket(diag_rows)
+    by_outcome = {
+        bucket: _aggregate_diag_bucket([d for d in diag_rows if d.get("outcome") == bucket])
+        for bucket in ("win", "draw", "loss")
+    }
+    return {
+        "scoring_weight": 0.0,
+        "note": "Diagnostic only — outcome winrate is the sole scoring criterion.",
+        **overall,
+        "by_outcome": by_outcome,
+    }
+
+
+_LOSS_SUITE_PRIORITY = {
+    "meta_mirror": 0,
+    "meta_holdout": 1,
+    "ood_random": 2,
+    "meta_asymmetric": 3,
+}
+
+
+def select_typical_losses(
+    loss_records: list[dict[str, Any]],
+    *,
+    limit: int,
+    opp_winrate_by_name: dict[str, float] | None = None,
+) -> list[dict[str, Any]]:
+    """按爆冷程度与套件/对手覆盖多样性挑选最多 limit 局典型败局供复盘。"""
+    if limit <= 0 or not loss_records:
+        return []
+    wr_map = opp_winrate_by_name or {}
+    buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for rec in loss_records:
+        key = (str(rec["opponent"]), str(rec["suite"]))
+        buckets.setdefault(key, []).append(rec)
+
+    for recs in buckets.values():
+        recs.sort(key=lambda r: (int(r.get("turns", 0)), int(r.get("pair_id", 0)), str(r.get("side", "")))) 
+
+    ordered_keys = sorted(
+        buckets,
+        key=lambda k: (
+            -float(wr_map.get(k[0], 0.5)),
+            _LOSS_SUITE_PRIORITY.get(k[1], 99),
+            k[0],
+            k[1],
+        ),
+    )
+
+    selected: list[dict[str, Any]] = []
+    depth = 0
+    while len(selected) < limit:
+        progressed = False
+        for k in ordered_keys:
+            recs = buckets[k]
+            if depth < len(recs):
+                selected.append(recs[depth])
+                progressed = True
+                if len(selected) >= limit:
+                    break
+        if not progressed:
+            break
+        depth += 1
+    return selected
+
+
 __all__ = [
     "BOOTSTRAP_SAMPLES",
     "BOOTSTRAP_SEED",
     "aggregate_diagnostics",
     "compute_elo_ratings",
+    "select_typical_losses",
     "solve_symmetric_nash",
+    "summarize_aggregate_bootstrap_ci",
     "summarize_matchup_rows",
+    "summarize_side_bias",
 ]

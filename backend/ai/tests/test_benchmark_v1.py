@@ -413,3 +413,281 @@ def test_all_builtin_opponents_az_and_spawn_parity(sim_factory: SimFactory, tmp_
             progress=False,
         )
 
+
+def test_meta_mirror_shuffle_responds_to_roster_seed(sim_factory: SimFactory):
+    """验证 meta_mirror 真正按 roster_seed 洗牌留出队，而不是在切片副本上空操作。"""
+    p1, m1 = build_benchmark_suites(
+        sim_factory, suites=("meta_mirror",), pairs_per_suite=6, roster_seed=101, game_seed=202
+    )
+    p2, m2 = build_benchmark_suites(
+        sim_factory, suites=("meta_mirror",), pairs_per_suite=6, roster_seed=999, game_seed=202
+    )
+    names1 = [p.team_name_a for p in p1]
+    names2 = [p.team_name_a for p in p2]
+    holdout_names = set(m1["holdout_meta_names"])
+    assert set(names1).issubset(holdout_names)
+    assert set(names2).issubset(holdout_names)
+    assert names1 != names2
+
+
+def test_baseline_asymmetric_timeout_degrades_to_common_pairs():
+    """候选或 baseline 单侧超时时，应按共同完整配对求交集计算 delta，而不是崩溃。"""
+    cand_rows = [
+        {"pair_id": 0, "side": "A", "suite": "meta_holdout", "roster_seed": 1, "battle_seed": 10, "lineup_hash": "h0", "score": 1.0, "timed_out": False, "reason": "decisive_a", "turns": 20, "seconds": 0.1},
+        {"pair_id": 0, "side": "B", "suite": "meta_holdout", "roster_seed": 1, "battle_seed": 10, "lineup_hash": "h0", "score": 1.0, "timed_out": False, "reason": "decisive_b", "turns": 22, "seconds": 0.1},
+        {"pair_id": 1, "side": "A", "suite": "ood_random", "roster_seed": 2, "battle_seed": 20, "lineup_hash": "h1", "score": 0.0, "timed_out": False, "reason": "decisive_b", "turns": 15, "seconds": 0.1},
+        {"pair_id": 1, "side": "B", "suite": "ood_random", "roster_seed": 2, "battle_seed": 20, "lineup_hash": "h1", "score": 0.0, "timed_out": False, "reason": "decisive_a", "turns": 15, "seconds": 0.1},
+    ]
+    # baseline 在 pair_id=1 上单侧超时，仅 pair_id=0 完整
+    base_rows = [
+        {**cand_rows[0], "score": 0.5},
+        {**cand_rows[1], "score": 0.5},
+        {**cand_rows[2], "score": 1.0},
+        {**cand_rows[3], "score": None, "timed_out": True, "reason": "timeout"},
+    ]
+    summ = summarize_matchup_rows(cand_rows, baseline_rows=base_rows)
+    assert summ["delta"] == pytest.approx(0.5)
+    assert summ["delta_common_pairs"] == 1
+    assert summ["delta_dropped_pairs"] == 1
+
+    # 即使 pair_id=1 有超时，若 lineup_hash 错配仍必须报错
+    bad_base = [base_rows[0], base_rows[1], {**base_rows[2], "lineup_hash": "BAD"}, base_rows[3]]
+    with pytest.raises(ValueError, match="mismatch"):
+        summarize_matchup_rows(cand_rows, baseline_rows=bad_base)
+
+
+def test_model_cache_lru_eviction(tmp_path: Path):
+    """验证 ModelCache 满容量时仅淘汰最久未用项，而不是清空整个缓存。"""
+    p1 = tmp_path / "s1.pt"
+    p2 = tmp_path / "s2.pt"
+    p3 = tmp_path / "s3.pt"
+    for p in (p1, p2, p3):
+        SpireBattleNet(d_model=16, num_layers=1, nhead=2).save(str(p))
+
+    cache = ModelCache(device="cpu", max_entries=2)
+    e1 = cache.get_evaluator("spire", str(p1))
+    e2 = cache.get_evaluator("spire", str(p2))
+    # 再次访问 p1，使 p2 变为最久未用
+    assert cache.get_evaluator("spire", str(p1)) is e1
+    e3 = cache.get_evaluator("spire", str(p3))
+    assert e3 is not e1 and e3 is not e2
+    assert len(cache._evaluators) == 2
+    assert ("spire", str(p1)) in cache._evaluators
+    assert ("spire", str(p3)) in cache._evaluators
+    assert ("spire", str(p2)) not in cache._evaluators
+
+
+def test_lpt_cost_ordering():
+    """验证 LPT 估算代价按计算预算降序排列：az_mcts > 1-ply > 0-sim-neural > 0-sim。"""
+    from backend.ai.benchmark.runner import _estimate_spec_cost
+
+    c_mcts = _estimate_spec_cost(AgentSpec(name="m", kind="az_mcts", params={"sims": 64}, budget_tier="mcts-64"))
+    c_1ply = _estimate_spec_cost(BUILTIN_OPPONENTS["rule_v2_plan"])
+    c_neural = _estimate_spec_cost(AgentSpec(name="s", kind="spire", budget_tier="0-sim-neural"))
+    c_0sim = _estimate_spec_cost(BUILTIN_OPPONENTS["max_damage"])
+    assert c_mcts > c_1ply > c_neural > c_0sim
+
+
+def test_aggregate_bootstrap_ci_side_bias_and_outcome_diagnostics():
+    """验证总分配对 Bootstrap CI、先后手偏差、胜/负局对比诊断与典型败局筛选。"""
+    from backend.ai.benchmark.ratings import (
+        select_typical_losses,
+        summarize_aggregate_bootstrap_ci,
+        summarize_side_bias,
+    )
+
+    # 1) 总分配对 Bootstrap CI（均值 + 加权 + baseline 差值）
+    def _mk_rows(scores_ab: list[tuple[float, float]], suite: str = "meta_mirror"):
+        out = []
+        for pid, (sa, sb) in enumerate(scores_ab):
+            out.append({"pair_id": pid, "side": "A", "suite": suite, "score": sa, "timed_out": False})
+            out.append({"pair_id": pid, "side": "B", "suite": suite, "score": sb, "timed_out": False})
+        return out
+
+    cand_opp = {
+        "opp1": _mk_rows([(1.0, 1.0), (1.0, 0.5), (0.5, 0.5), (1.0, 0.0)]),
+        "opp2": _mk_rows([(1.0, 0.5), (1.0, 1.0), (0.5, 0.5), (0.5, 0.0)]),
+    }
+    base_opp = {
+        "opp1": _mk_rows([(0.5, 0.5), (0.5, 0.0), (0.0, 0.5), (0.5, 0.0)]),
+        "opp2": _mk_rows([(0.5, 0.0), (0.5, 0.5), (0.0, 0.5), (0.0, 0.0)]),
+    }
+    agg = summarize_aggregate_bootstrap_ci(cand_opp, baseline_per_opp_rows=base_opp)
+    assert agg["common_pairs"] == 4
+    assert agg["ci95"] is not None and agg["ci95"][0] <= agg["ci95"][1]
+    assert agg["delta_ci95"] is not None and agg["delta_ci95"][0] > 0.0
+
+    weighted = summarize_aggregate_bootstrap_ci(cand_opp, weights={"opp1": 0.75, "opp2": 0.25})
+    assert weighted["ci95"] is not None
+
+    # 2) 先后手偏差（Side-A 全胜 1.0，Side-B 全负 0.0 → side_bias == +1.0）
+    sb = summarize_side_bias([_mk_rows([(1.0, 0.0), (1.0, 0.0)], suite="meta_mirror")])
+    assert sb["complete_pairs"] == 2
+    assert sb["side_a_score"] == pytest.approx(1.0)
+    assert sb["side_b_score"] == pytest.approx(0.0)
+    assert sb["side_bias"] == pytest.approx(1.0)
+    assert sb["by_suite"]["meta_mirror"]["side_bias"] == pytest.approx(1.0)
+
+    # 3) 胜/负局对比诊断（零打分权重）
+    diag = aggregate_diagnostics([
+        {"outcome": "win", "decisions": 10, "attack": 8, "defense": 1, "status": 0, "switch": 1, "gather": 0, "item": 0},
+        {"outcome": "loss", "decisions": 10, "attack": 2, "defense": 0, "status": 0, "switch": 0, "gather": 8, "item": 0},
+    ])
+    assert diag["scoring_weight"] == 0.0
+    assert diag["by_outcome"]["win"]["games"] == 1
+    assert diag["by_outcome"]["loss"]["games"] == 1
+    assert diag["by_outcome"]["win"]["rates"]["attack_rate"] == pytest.approx(0.8)
+    assert diag["by_outcome"]["loss"]["rates"]["gather_rate"] == pytest.approx(0.8)
+
+    # 4) 典型败局筛选：爆冷优先 + 跨对手/套件轮询覆盖 + 最短崩盘优先
+    losses = [
+        {"opponent": "weak", "suite": "meta_mirror", "pair_id": 1, "side": "A", "turns": 40},
+        {"opponent": "weak", "suite": "meta_mirror", "pair_id": 2, "side": "B", "turns": 12},
+        {"opponent": "strong", "suite": "ood_random", "pair_id": 3, "side": "A", "turns": 18},
+    ]
+    picked = select_typical_losses(losses, limit=2, opp_winrate_by_name={"weak": 0.9, "strong": 0.4})
+    assert len(picked) == 2
+    assert picked[0]["opponent"] == "weak" and picked[0]["turns"] == 12
+    assert picked[1]["opponent"] == "strong"
+
+
+def test_end_to_end_report_with_ci_side_bias_contrast_and_losses(sim_factory: SimFactory):
+    """端到端验证总分 CI、先后手偏差、胜/负局对比诊断、典型败局导出与报告渲染。"""
+    pairs, suite_manifest = build_benchmark_suites(
+        sim_factory,
+        suites=("meta_mirror", "ood_random"),
+        pairs_per_suite=1,
+        roster_seed=303,
+        game_seed=404,
+        team_size=3,
+    )
+    cands = [BUILTIN_OPPONENTS["max_damage"], BUILTIN_OPPONENTS["rule_v2_greedy"]]
+    opps = [BUILTIN_OPPONENTS["style_ev_switch"], BUILTIN_OPPONENTS["style_adaptive_counter"]]
+
+    res = run_benchmark(
+        candidates=cands,
+        opponents=opps,
+        pairs=pairs,
+        suite_manifest=suite_manifest,
+        mode="gauntlet",
+        include_pool_matrix=True,
+        baseline_name="max_damage",
+        workers=1,
+        max_turns=25,
+        dump_losses=2,
+        progress=False,
+    )
+    assert res["side_bias"]["complete_pairs"] > 0
+    rep = res["candidates"]["rule_v2_greedy"]
+    assert rep["mean_score_ci95"] is not None
+    assert rep["pool_nash_score_ci95"] is not None
+    assert rep["mean_delta_ci95"] is not None
+    assert rep["side_bias"]["complete_pairs"] > 0
+    assert "by_outcome" in rep["diagnostics"]
+
+    md = render_markdown_report(res)
+    assert "Mean WR (95% CI)" in md
+    assert "Side-A vs Side-B Bias" in md
+    assert "Win vs Loss Diagnostics Contrast" in md
+    if res["typical_losses"]:
+        assert "Typical Losses" in md
+        sample_loss = next(iter(res["typical_losses"].values()))[0]
+        assert "action_trace_a" in sample_loss and "battle_seed" in sample_loss
+    assert json.dumps(res, allow_nan=False)
+
+
+def test_edge_cache_resume_and_incremental_candidate_addition(
+    sim_factory: SimFactory, tmp_path: Path
+):
+    """验证 SQLite 边级缓存：全量命中零重跑、增量追加新候选仅跑新增边、对称方向与别名复用、规则变更自动失效。"""
+    pairs, suite_manifest = build_benchmark_suites(
+        sim_factory,
+        suites=("meta_mirror",),
+        pairs_per_suite=1,
+        roster_seed=515,
+        game_seed=616,
+        team_size=3,
+    )
+    cache_dir = tmp_path / "bench_cache"
+    cand_a = BUILTIN_OPPONENTS["max_damage"]
+    cand_b = BUILTIN_OPPONENTS["rule_v2_greedy"]
+    opps = [BUILTIN_OPPONENTS["style_ev_switch"], BUILTIN_OPPONENTS["style_adaptive_counter"]]
+
+    # 1) 首次运行：cand_a vs opps + include_pool_matrix（共 2 + 1 = 3 条边 × 1 pair = 3 pairs）
+    r1 = run_benchmark(
+        candidates=[cand_a],
+        opponents=opps,
+        pairs=pairs,
+        suite_manifest=suite_manifest,
+        mode="gauntlet",
+        include_pool_matrix=True,
+        workers=1,
+        max_turns=20,
+        cache_path=cache_dir,
+        progress=False,
+    )
+    assert r1["manifest"]["executed_pairs"] == 3
+    assert r1["manifest"]["cache_hits_pairs"] == 0
+
+    # 2) 原样重跑：3 pairs 全部命中缓存，零对局重跑，且分数与诊断完全一致
+    r2 = run_benchmark(
+        candidates=[cand_a],
+        opponents=opps,
+        pairs=pairs,
+        suite_manifest=suite_manifest,
+        mode="gauntlet",
+        include_pool_matrix=True,
+        workers=1,
+        max_turns=20,
+        cache_path=cache_dir,
+        progress=False,
+    )
+    assert r2["manifest"]["executed_pairs"] == 0
+    assert r2["manifest"]["cache_hits_pairs"] == 3
+    assert r2["candidates"]["max_damage"]["mean_score"] == pytest.approx(
+        r1["candidates"]["max_damage"]["mean_score"]
+    )
+    assert r2["candidates"]["max_damage"]["pool_nash_score"] == pytest.approx(
+        r1["candidates"]["max_damage"]["pool_nash_score"]
+    )
+    md_cached = render_markdown_report(r2)
+    assert "3 cached pairs" in md_cached
+
+    # 3) 增量追加新候选 cand_b（并以 cand_a 为 baseline）：历史 3 pairs 命中，仅跑新增 2 pairs，且配对 delta CI 完整可用
+    r3 = run_benchmark(
+        candidates=[cand_a, cand_b],
+        opponents=opps,
+        pairs=pairs,
+        suite_manifest=suite_manifest,
+        mode="gauntlet",
+        include_pool_matrix=True,
+        baseline_name="max_damage",
+        workers=1,
+        max_turns=20,
+        cache_path=cache_dir,
+        progress=False,
+    )
+    assert r3["manifest"]["cache_hits_pairs"] == 3
+    assert r3["manifest"]["executed_pairs"] == 2
+    assert r3["candidates"]["rule_v2_greedy"]["mean_delta_vs_baseline"] is not None
+    assert r3["candidates"]["rule_v2_greedy"]["mean_delta_ci95"] is not None
+
+    # 4) 规则口径变化（max_turns=25）必须自动失效重跑，严防跨口径混用缓存
+    r4 = run_benchmark(
+        candidates=[cand_a],
+        opponents=opps,
+        pairs=pairs,
+        suite_manifest=suite_manifest,
+        mode="gauntlet",
+        include_pool_matrix=True,
+        workers=1,
+        max_turns=25,
+        cache_path=cache_dir,
+        progress=False,
+    )
+    assert r4["manifest"]["cache_hits_pairs"] == 0
+    assert r4["manifest"]["executed_pairs"] == 3
+
+
+
+

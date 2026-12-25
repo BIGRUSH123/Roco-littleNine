@@ -108,8 +108,10 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         f"- **Rules**: `max_turns={m['max_turns']}`, "
         f"`adjudicate_cap={m['adjudicate_cap']}`, `team_size={suite['team_size']}`"
     )
+    cache_hits = int(m.get("cache_hits_pairs", 0) or 0)
+    cache_note = f" + {cache_hits} cached pairs ({cache_hits * 2} games)" if cache_hits > 0 else ""
     lines.append(
-        f"- **Executed**: {m['executed_pairs']} pairs ({m['executed_games']} games) "
+        f"- **Executed**: {m['executed_pairs']} pairs ({m['executed_games']} games){cache_note} "
         f"in {m['elapsed_seconds']:.1f}s | `suite_sha256={suite['suite_fingerprint_sha256'][:12]}`"
     )
     lines.append("")
@@ -122,15 +124,15 @@ def render_markdown_report(result: dict[str, Any]) -> str:
     has_elo = any(cands[nm].get("elo") is not None for nm in ranking)
     has_delta = any(cands[nm].get("mean_delta_vs_baseline") is not None for nm in ranking)
 
-    header = ["Rank", "Participant", "Budget", "Mean WR", "Worst-Case (Nemesis)"]
+    header = ["Rank", "Participant", "Budget", "Mean WR (95% CI)", "Worst-Case (Nemesis)"]
     if has_pool_nash:
-        header.append("Pool Nash WR")
+        header.append("Pool Nash WR (95% CI)")
     if has_nash:
         header.extend(["Nash WR", "Nash Wt"])
     if has_elo:
         header.append("Elo")
     if has_delta:
-        header.append("Δ vs Base")
+        header.append("Δ vs Base (95% CI)")
     lines.append("| " + " | ".join(header) + " |")
     lines.append("| " + " | ".join(["---"] * len(header)) + " |")
 
@@ -142,15 +144,21 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             if rep["worst_opponent"] is not None
             else "—"
         )
+        mean_txt = _fmt_pct(rep["mean_score"])
+        if rep.get("mean_score_ci95") is not None:
+            mean_txt = f"{mean_txt} {_fmt_ci(rep['mean_score_ci95'])}"
         row = [
             str(idx),
             f"`{nm}`",
             f"`{spec.get('budget_tier', '')}`",
-            _fmt_pct(rep["mean_score"]),
+            mean_txt,
             worst_txt,
         ]
         if has_pool_nash:
-            row.append(_fmt_pct(rep.get("pool_nash_score")))
+            pn_txt = _fmt_pct(rep.get("pool_nash_score"))
+            if rep.get("pool_nash_score_ci95") is not None:
+                pn_txt = f"{pn_txt} {_fmt_ci(rep['pool_nash_score_ci95'])}"
+            row.append(pn_txt)
         if has_nash:
             row.append(_fmt_pct(rep.get("nash_score")))
             wt = rep.get("nash_weight")
@@ -159,7 +167,10 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             elo = rep.get("elo")
             row.append("—" if elo is None else f"{elo:.0f}")
         if has_delta:
-            row.append(_fmt_delta(rep.get("mean_delta_vs_baseline")))
+            d_txt = _fmt_delta(rep.get("mean_delta_vs_baseline"))
+            if rep.get("mean_delta_ci95") is not None:
+                d_txt = f"{d_txt} {_fmt_ci(rep['mean_delta_ci95'])}"
+            row.append(d_txt)
         lines.append("| " + " | ".join(row) + " |")
     lines.append("")
 
@@ -175,6 +186,38 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         s_row = [f"`{nm}`"] + [_fmt_pct(ps.get(s)) for s in suite_names]
         lines.append("| " + " | ".join(s_row) + " |")
     lines.append("")
+
+    # ── 3.5 Side-A vs Side-B Bias ──
+    global_sb = result.get("side_bias")
+    if global_sb and global_sb.get("complete_pairs", 0) > 0:
+        lines.append("### Side-A vs Side-B Bias (First-Mover / Symmetry Check)")
+        lines.append("")
+        lines.append(
+            f"- **Global Engine Bias (Side-A − Side-B)**: {_fmt_delta(global_sb['side_bias'])} "
+            f"{_fmt_ci(global_sb['side_bias_ci95'])} "
+            f"(Side-A `{_fmt_pct(global_sb['side_a_score'])}` vs Side-B `{_fmt_pct(global_sb['side_b_score'])}`, "
+            f"{global_sb['complete_pairs']} pairs)"
+        )
+        sb_suites = global_sb.get("by_suite", {})
+        if sb_suites:
+            suite_bits = [
+                f"`{sname}`: {_fmt_delta(info['side_bias'])} ({info['complete_pairs']}p)"
+                for sname, info in sb_suites.items()
+                if info.get("side_bias") is not None
+            ]
+            if suite_bits:
+                lines.append("- **By Suite**: " + " | ".join(suite_bits))
+        lines.append("")
+        lines.append("| Participant | Side-A WR | Side-B WR | Side-A − Side-B | 95% CI | Pairs |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for nm in ranking:
+            sb = cands[nm].get("side_bias") or {}
+            lines.append(
+                f"| `{nm}` | {_fmt_pct(sb.get('side_a_score'))} | {_fmt_pct(sb.get('side_b_score'))} | "
+                f"{_fmt_delta(sb.get('side_bias'))} | {_fmt_ci(sb.get('side_bias_ci95'))} | "
+                f"{sb.get('complete_pairs', 0)} |"
+            )
+        lines.append("")
 
     # ── 4. Per-Opponent Breakdown ──
     lines.append("## 4. Per-Opponent Head-to-Head Details")
@@ -250,6 +293,53 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             f"{_fmt_pct(r.get('item_per_decision'))} |"
         )
     lines.append("")
+
+    # ── 6.1 胜/负局对比诊断（只读）──
+    contrast_rows: list[str] = []
+    for nm in ranking:
+        by_out = cands[nm].get("diagnostics", {}).get("by_outcome", {})
+        for split_key, split_label in (("win", "Win"), ("loss", "Loss")):
+            bucket = by_out.get(split_key)
+            if not bucket or bucket.get("games", 0) <= 0:
+                continue
+            r = bucket.get("rates", {})
+            contrast_rows.append(
+                f"| `{nm}` | {split_label} | {bucket['games']} | "
+                f"{_fmt_pct(r.get('attack_rate'))} | "
+                f"{_fmt_pct(r.get('defense_rate'))} | "
+                f"{_fmt_pct(r.get('status_rate'))} | "
+                f"{_fmt_pct(r.get('switch_rate'))} | "
+                f"{_fmt_pct(r.get('gather_rate'))} | "
+                f"{_fmt_pct(r.get('counter_skill_rate'))} | "
+                f"{_fmt_pct(r.get('noop_gather_rate'))} | "
+                f"{_fmt_pct(r.get('item_per_decision'))} |"
+            )
+    if contrast_rows:
+        lines.append("### Win vs Loss Diagnostics Contrast (Zero Scoring Weight)")
+        lines.append("")
+        lines.append("| Participant | Split | Games | Atk% | Def% | Sta% | Sw% | Gath% | CounterSkill% | NoopGath% | Item/Dec |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        lines.extend(contrast_rows)
+        lines.append("")
+
+    # ── 7. 典型败局索引（供复盘定位盲区）──
+    typical_losses = result.get("typical_losses") or {}
+    if typical_losses:
+        lines.append("## 7. Typical Losses (For Replay & Blind-Spot Analysis)")
+        lines.append("")
+        lines.append("| Candidate | Opponent | Suite | Side | Pair | Battle Seed | Turns | Teams (A vs B) | Reason |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        for nm in ranking:
+            for rec in typical_losses.get(nm, []):
+                ta = rec.get("team_name_a") or "random"
+                tb = rec.get("team_name_b") or "random"
+                lines.append(
+                    f"| `{nm}` | `{rec['opponent']}` | `{rec['suite']}` | {rec['side']} | "
+                    f"{rec['pair_id']} | `{rec['battle_seed']}` | {rec['turns']} | "
+                    f"{ta} vs {tb} | `{rec['reason']}` |"
+                )
+        lines.append("")
+
     return "\n".join(lines)
 
 
@@ -335,10 +425,22 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--device", default="cpu")
     ap.add_argument(
+        "--dump-losses",
+        type=int,
+        default=0,
+        help="Export up to N representative losses per candidate to losses.json and report.md.",
+    )
+    ap.add_argument(
+        "--cache",
+        type=Path,
+        default=None,
+        help="SQLite cache file or directory for pair-level caching, crash-safe resume, and incremental runs.",
+    )
+    ap.add_argument(
         "--out",
         type=Path,
         default=None,
-        help="Output directory for results.json, report.md, and pool_matrix.json.",
+        help="Output directory for results.json, report.md, pool_matrix.json, and losses.json.",
     )
     ap.add_argument("--quiet", action="store_true", help="Suppress incremental progress logs.")
     ap.add_argument(
@@ -421,6 +523,8 @@ def main(argv: list[str] | None = None) -> int:
         adjudicate_cap=bool(args.adjudicate_cap),
         draw_margin=args.draw_margin,
         timeout_s=args.timeout_s,
+        dump_losses=args.dump_losses,
+        cache_path=args.cache,
         progress=not args.quiet,
     )
 
@@ -438,6 +542,11 @@ def main(argv: list[str] | None = None) -> int:
         if result.get("pool_matrix_export") is not None:
             (out_dir / "pool_matrix.json").write_text(
                 json.dumps(result["pool_matrix_export"], ensure_ascii=False, indent=2, allow_nan=False),
+                encoding="utf-8",
+            )
+        if result.get("typical_losses"):
+            (out_dir / "losses.json").write_text(
+                json.dumps(result["typical_losses"], ensure_ascii=False, indent=2, allow_nan=False),
                 encoding="utf-8",
             )
         safe_print(f"Saved benchmark artifacts to {out_dir}")

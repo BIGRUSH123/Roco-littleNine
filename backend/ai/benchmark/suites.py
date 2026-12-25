@@ -216,8 +216,11 @@ def build_benchmark_suites(
 
         elif suite == "meta_mirror":
             # 优先轮询留出队再覆盖全量队，保证每套镜像都不重复堆同一支队
-            order = list(range(holdout_start, len(meta_teams))) + list(range(0, holdout_start))
-            s_rng.shuffle(order[:holdout_n])
+            holdout_order = list(range(holdout_start, len(meta_teams)))
+            core_order = list(range(0, holdout_start))
+            s_rng.shuffle(holdout_order)
+            s_rng.shuffle(core_order)
+            order = holdout_order + core_order
             for s_idx in range(pairs_per_suite):
                 t_def = meta_teams[order[s_idx % len(order)]]
                 p_seed = s_rng.randrange(1, 2**30)

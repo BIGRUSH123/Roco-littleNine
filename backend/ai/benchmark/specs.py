@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -354,7 +355,7 @@ class AgentSpec:
             out["ref"] = self.ref
             p = Path(self.ref)
             if p.exists() and p.is_file():
-                out["ref_sha256"] = hashlib.sha256(p.read_bytes()).hexdigest()
+                out["ref_sha256"] = _cached_file_sha256(p)
         if self.params:
             out["params"] = dict(self.params)
         return out
@@ -598,24 +599,46 @@ def parse_agent_spec(raw: str) -> AgentSpec:
 # 3. 模型缓存与 Agent 实例化工厂（每个进程独立缓存）
 # ═══════════════════════════════════════════════════════════════════
 
+_FILE_SHA256_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _cached_file_sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    """流式分块计算文件 SHA256 并按 (path, mtime_ns, size) 缓存。"""
+    st = path.stat()
+    cache_key = (str(path.resolve()), int(st.st_mtime_ns), int(st.st_size))
+    cached = _FILE_SHA256_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            h.update(chunk)
+    digest = h.hexdigest()
+    if len(_FILE_SHA256_CACHE) >= 256:
+        _FILE_SHA256_CACHE.clear()
+    _FILE_SHA256_CACHE[cache_key] = digest
+    return digest
+
+
 class ModelCache:
-    """单进程模型推理器缓存（避免每局重复 torch.load）。"""
+    """单进程 LRU 模型推理器缓存（避免每局重复 torch.load 与缓存满时抖动全清）。"""
 
     def __init__(self, device: str = "cpu", max_entries: int = 8):
         self.device = device
-        self.max_entries = max_entries
-        self._evaluators: dict[tuple[str, str], Any] = {}
+        self.max_entries = max(1, int(max_entries))
+        self._evaluators: OrderedDict[tuple[str, str], Any] = OrderedDict()
 
     def get_evaluator(self, kind: str, path: str):
         key = (kind, path)
         cached = self._evaluators.get(key)
         if cached is not None:
+            self._evaluators.move_to_end(key)
             return cached
 
         from backend.ai.search.evaluator import TorchEvaluator
-
-        if len(self._evaluators) >= self.max_entries:
-            self._evaluators.clear()
 
         if kind == "spire":
             from backend.ai.models.spire.spire_model import SpireBattleNet
@@ -635,6 +658,8 @@ class ModelCache:
 
         model.eval()
         evaluator = TorchEvaluator(model, self.device)
+        while len(self._evaluators) >= self.max_entries:
+            self._evaluators.popitem(last=False)
         self._evaluators[key] = evaluator
         return evaluator
 
