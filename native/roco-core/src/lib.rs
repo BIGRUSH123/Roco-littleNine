@@ -14,6 +14,7 @@ pub mod formula;
 pub mod journal;
 pub mod mcts;
 pub mod mcts_actions;
+pub mod mechanisms;
 pub mod np_random;
 pub mod observers;
 pub mod replayer;

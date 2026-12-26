@@ -122,6 +122,7 @@ fn scalar_val(j: &J) -> Option<Val> {
 /// dict 型寄存器：需 'name' 子键索引。
 const NAMED_DICT_QUERIES: &[&str] = &[
     "counter_value", "abnormal_stacks", "devotion", "mark_stacks", "skill_count", "team_counter",
+    "counter", "last_turn_element",
 ];
 
 /// 返回 (of, q) 对应的 Ctx 字段值；None = ADDRESS_MAP 未命中。
@@ -149,6 +150,11 @@ pub fn address_lookup<'a>(ctx: &'a Ctx, of: &str, q: &str) -> Option<Val> {
         ("sprite_self", "speed") => I(ctx.speed_self),
         ("sprite_self", "hp_max") => I(ctx.hp_self_max),
         ("sprite_self", "adjacent_power_sum") => I(ctx.adjacent_power_sum),
+        ("sprite_self", "adjacent_power_diff") => I(ctx.adjacent_power_diff),
+        ("sprite_self", "weight") => F(ctx.weight_self),
+        ("sprite_opp", "weight") => F(ctx.weight_opp),
+        ("sprite_self", "counter") => Map(ctx.counters_self.clone()),
+        ("sprite_opp", "counter") => Map(ctx.counters_opp.clone()),
         ("sprite_self", "damage_reduced") => I(ctx.damage_reduced_self),
         ("sprite_self", "damage_reduction") => F(ctx.damage_reduction_self),
         ("sprite_self", "last_tick_damage") => I(ctx.last_tick_damage_self),
@@ -158,6 +164,7 @@ pub fn address_lookup<'a>(ctx: &'a Ctx, of: &str, q: &str) -> Option<Val> {
         ("sprite_self", "first_action") => B(ctx.first_action_self),
         ("sprite_self", "first_action_battle") => B(ctx.first_action_battle_self),
         ("sprite_self", "bloodline") => S(ctx.bloodline_self.clone()),
+        ("sprite_self", "is_mixed_blood") => B(ctx.is_mixed_blood_self),
         ("sprite_self", "elements") => Set(ctx.elements_self.iter().cloned().collect()),
         ("sprite_self", "element_advantage") => F(ctx.element_advantage),
         ("sprite_self", "energy_cost_sum") => Map(ctx.energy_cost_sum_self.clone()),
@@ -172,6 +179,7 @@ pub fn address_lookup<'a>(ctx: &'a Ctx, of: &str, q: &str) -> Option<Val> {
 
         // sprite_opp
         ("sprite_opp", "bloodline") => S(ctx.bloodline_opp.clone()),
+        ("sprite_opp", "is_mixed_blood") => B(ctx.is_mixed_blood_opp),
         ("sprite_opp", "elements") => Set(ctx.elements_opp.iter().cloned().collect()),
         ("sprite_opp", "hp") => I(ctx.hp_opp),
         ("sprite_opp", "hp_ratio") => F(ctx.hp_opp_ratio),
@@ -197,7 +205,14 @@ pub fn address_lookup<'a>(ctx: &'a Ctx, of: &str, q: &str) -> Option<Val> {
         // battle / team_both
         ("battle", "abnormal_stacks") => Map(ctx.abnormal_stacks_battle.clone()),
         ("battle", "weather") => S(ctx.weather.clone()),
+        ("battle", "is_night") => B(ctx.is_night),
         ("team_both", "mark_count") => I(ctx.mark_count_both),
+        ("team_own", "last_turn_element") => Map(ctx.last_turn_element_own.clone()),
+        ("team_opp", "last_turn_element") => Map(ctx.last_turn_element_opp.clone()),
+        ("team_both", "last_turn_element") => Map(ctx.last_turn_element_both.clone()),
+        ("team_own", "last_turn_energy_sum") => I(ctx.last_turn_energy_sum_own),
+        ("team_opp", "last_turn_energy_sum") => I(ctx.last_turn_energy_sum_opp),
+        ("team_both", "last_turn_energy_sum") => I(ctx.last_turn_energy_sum_both),
 
         // team_own
         ("team_own", "mark_count") => I(ctx.mark_count_own),
@@ -226,6 +241,7 @@ pub fn address_lookup<'a>(ctx: &'a Ctx, of: &str, q: &str) -> Option<Val> {
         ("skill_off_0", "power_base") => I(ctx.power_self),
         ("skill_off_0", "element") => S(ctx.element_self.clone()),
         ("skill_off_0", "adjacent_power_sum") => I(ctx.adjacent_power_sum),
+        ("skill_off_0", "adjacent_power_diff") => I(ctx.adjacent_power_diff),
         ("skill_off_0", "combo_current") => I(ctx.combo_self),
         ("skill_off_0", "energy_cost") => I(ctx.energy_cost_self),
         ("skill_off_0", "counter_value") => Map(ctx.counter_values.clone()),
@@ -248,6 +264,13 @@ fn apply_transforms(raw: Val, value: &J) -> Val {
         return raw;
     }
     let mut raw = raw;
+    if value.get("abs").and_then(|x| x.as_bool()).unwrap_or(false) {
+        match raw {
+            Val::I(i) => raw = Val::I(i.abs()),
+            Val::F(f) => raw = Val::F(f.abs()),
+            _ => {}
+        }
+    }
     if let Some(per) = value.get("per") {
         let per = per.as_f64().unwrap_or(0.0);
         if per != 0.0 {
@@ -321,8 +344,24 @@ pub fn resolve_dict_query(ctx: &Ctx, value: &J) -> Result<Val, ()> {
     if q == "mark_count_both" {
         return Ok(apply_transforms(Val::I(ctx.mark_count_own + ctx.mark_count_opp), value));
     }
+    if q == "element_count" {
+        let n = if of == "team_opp" {
+            ctx.team_elements_opp.len()
+        } else {
+            ctx.team_elements_own.len()
+        };
+        return Ok(apply_transforms(Val::I(n as i64), value));
+    }
     if q == "is_fainted" {
         return Ok(Val::B(if of == "sprite_self" { ctx.event.self_koed } else { ctx.event.target_fainted }));
+    }
+    if q == "weight_diff" {
+        let raw = if of == "sprite_opp" {
+            ctx.weight_opp - ctx.weight_self
+        } else {
+            ctx.weight_self - ctx.weight_opp
+        };
+        return Ok(apply_transforms(Val::F(raw), value));
     }
 
     let mut raw = address_lookup(ctx, of, q).ok_or(())?; // Unknown query → KeyError
@@ -400,6 +439,10 @@ pub fn ctx_field_by_name(ctx: &Ctx, name: &str) -> Option<Val> {
         "mark_bonus_own" => F(ctx.mark_bonus_own),
         "bloodline_self" => S(ctx.bloodline_self.clone()),
         "bloodline_opp" => S(ctx.bloodline_opp.clone()),
+        "is_mixed_blood_self" => B(ctx.is_mixed_blood_self),
+        "is_mixed_blood_opp" => B(ctx.is_mixed_blood_opp),
+        "weight_self" => F(ctx.weight_self),
+        "weight_opp" => F(ctx.weight_opp),
         "hp_opp" => I(ctx.hp_opp),
         "hp_opp_ratio" => F(ctx.hp_opp_ratio),
         "hp_opp_max" => I(ctx.hp_opp_max),
@@ -429,6 +472,10 @@ pub fn ctx_field_by_name(ctx: &Ctx, name: &str) -> Option<Val> {
         "moe_team_stacks" => I(ctx.moe_team_stacks),
         "power_self" => I(ctx.power_self),
         "adjacent_power_sum" => I(ctx.adjacent_power_sum),
+        "adjacent_power_diff" => I(ctx.adjacent_power_diff),
+        "last_turn_energy_sum_own" => I(ctx.last_turn_energy_sum_own),
+        "last_turn_energy_sum_opp" => I(ctx.last_turn_energy_sum_opp),
+        "last_turn_energy_sum_both" => I(ctx.last_turn_energy_sum_both),
         "power_opp" => I(ctx.power_opp),
         "skill_type_self" => S(ctx.skill_type_self.clone()),
         "skill_type_opp" => S(ctx.skill_type_opp.clone()),
@@ -453,6 +500,7 @@ pub fn ctx_field_by_name(ctx: &Ctx, name: &str) -> Option<Val> {
         "last_tick_damage_self" => I(ctx.last_tick_damage_self),
         "last_tick_damage_opp" => I(ctx.last_tick_damage_opp),
         "weather" => S(ctx.weather.clone()),
+        "is_night" => B(ctx.is_night),
         "turn" => I(ctx.turn),
         "is_first" => B(ctx.is_first),
         // EventContext 字段

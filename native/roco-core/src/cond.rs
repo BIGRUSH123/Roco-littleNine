@@ -10,6 +10,17 @@ use serde_json::Value as J;
 
 const ATTACK_TYPES: &[&str] = &["物攻", "魔攻", "动态攻击"];
 
+pub fn normalize_weather(w: &str) -> &str {
+    match w.trim() {
+        "rain" | "雨天" => "rain",
+        "sand" | "沙暴" => "sand",
+        "snow" | "暴风雪" => "snow",
+        "thunder" | "雷鸣" => "thunder",
+        "dream" | "霞光梦境" => "dream",
+        other => other,
+    }
+}
+
 // ── compare_op（通用比较，含容器成员）──
 
 pub fn compare_op(a: &Val, op: &str, b: &Val) -> Result<bool, ()> {
@@ -182,14 +193,14 @@ fn is_known_cond_key(key: &str) -> bool {
         | "opp_is_attack" | "prev_skill_is"
         | "is_first" | "is_second"
         | "hp_below" | "energy_le" | "energy_eq" | "energy_depleted"
-        | "weather_is"
+        | "weather_is" | "is_night"
         | "skill_at" | "skill_position_changed"
-        | "skill_use" | "have_skill_of"
+        | "skill_use" | "have_skill_of" | "is_mixed_blood"
         | "sprite_entered" | "sprite_acted"
         | "on_abnormal_tick" | "on_abnormal_changed" | "on_abnormal_applied"
         | "on_skills_energy_changed" | "on_positive_changed" | "on_energy_changed" | "on_heal"
         | "turn_end" | "turn_start" | "always"
-        | "compare" | "devotion_triggered" | "team_has_element"
+        | "compare" | "devotion_triggered" | "team_has_element" | "last_turn_had_element"
         | "and" | "or" | "not" | "have" | "trait_path"
     )
 }
@@ -323,7 +334,7 @@ fn dispatch(ctx: &Ctx, key: &str, cond: &J) -> Result<bool, ()> {
             view.energy == ctx.energy_cost_self
         }
 
-        // ── Weather ──
+        // ── Weather / World ──
         "weather_is" => {
             let w = cond.get("weather").ok_or(())?;
             let expected = if w.is_object() {
@@ -335,8 +346,9 @@ fn dispatch(ctx: &Ctx, key: &str, cond: &J) -> Result<bool, ()> {
                 S(s) => s,
                 _ => return Err(()),
             };
-            ctx.weather == ws
+            normalize_weather(&ctx.weather) == normalize_weather(&ws)
         }
+        "is_night" => ctx.is_night,
 
         // ── Skill position ──
         "skill_at" => {
@@ -362,6 +374,13 @@ fn dispatch(ctx: &Ctx, key: &str, cond: &J) -> Result<bool, ()> {
                 _ => return Err(()),
             };
             view.skill_elements.contains(&es)
+        }
+        "is_mixed_blood" => {
+            if get_str_or(cond, "of", "sprite_self") == "sprite_opp" {
+                ctx.is_mixed_blood_opp
+            } else {
+                ctx.is_mixed_blood_self
+            }
         }
 
         // ── Entry / abnormal / state change events ──
@@ -422,6 +441,24 @@ fn dispatch(ctx: &Ctx, key: &str, cond: &J) -> Result<bool, ()> {
                 _ => return Err(()),
             };
             ctx.team_elements_own.contains(&es)
+        }
+        "last_turn_had_element" => {
+            let el = match cond.get("element") {
+                Some(v) if v.is_object() => crate::resolve::resolve(ctx, v),
+                Some(v) => crate::resolve::scalar_of(v),
+                None => None,
+            };
+            let es = match el {
+                Some(S(s)) if !s.is_empty() => s,
+                _ => return Ok(false),
+            };
+            let of = get_str_or(cond, "of", "team_both");
+            let map = match of {
+                "team_own" => &ctx.last_turn_element_own,
+                "team_opp" => &ctx.last_turn_element_opp,
+                _ => &ctx.last_turn_element_both,
+            };
+            map.get(&es).copied().unwrap_or(0) > 0
         }
 
         // ── have 子分发 ──
@@ -636,7 +673,7 @@ pub fn condition_triggers(cond_type: &str) -> Option<&'static [&'static str]> {
         "opp_switched" | "self_switched" => &["post_switch"],
         "sprite_entered" => &["post_entry"],
         "sprite_acted" => &["post_skill"],
-        "have_skill_of" => &["post_entry", "post_skill"],
+        "have_skill_of" | "is_mixed_blood" => &["post_entry", "post_skill"],
         "on_abnormal_tick" => &["post_abnormal_tick"],
         "on_abnormal_changed" => &["post_abnormal_change"],
         "on_abnormal_applied" => &["post_abnormal_apply"],
@@ -647,8 +684,10 @@ pub fn condition_triggers(cond_type: &str) -> Option<&'static [&'static str]> {
         "turn_end" => &["turn_end"],
         "turn_start" => &["turn_start"],
         "always" => &["turn_start", "post_entry"],
+        "is_night" => &["post_entry", "turn_start", "turn_end"],
         "devotion_triggered" => &["post_skill"],
         "have" => &["post_skill", "post_entry", "post_abnormal_change", "post_positive_change"],
+        "last_turn_had_element" => &["post_skill", "post_entry", "turn_start", "turn_end"],
         _ => return None,
     })
 }

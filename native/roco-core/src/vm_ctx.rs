@@ -150,9 +150,17 @@ pub struct Ctx {
     #[serde(default)]
     pub bloodline_opp: String,
     #[serde(default)]
+    pub is_mixed_blood_self: bool,
+    #[serde(default)]
+    pub is_mixed_blood_opp: bool,
+    #[serde(default)]
     pub elements_self: Vec<String>,
     #[serde(default)]
     pub elements_opp: Vec<String>,
+    #[serde(default)]
+    pub weight_self: f64,
+    #[serde(default)]
+    pub weight_opp: f64,
 
     // ── 敌方精灵 ──
     #[serde(default)]
@@ -233,20 +241,38 @@ pub struct Ctx {
     pub fainted_own: i64,
     #[serde(default)]
     pub fainted_opp: i64,
-    #[serde(default = "default_five")]
+    #[serde(default = "default_four")]
     pub lives_own: i64,
-    #[serde(default = "default_five")]
+    #[serde(default = "default_four")]
     pub lives_opp: i64,
     #[serde(default)]
     pub burst_triggered_count_own: i64,
     #[serde(default)]
     pub moe_team_stacks: i64,
+    #[serde(default)]
+    pub counters_self: IntMap,
+    #[serde(default)]
+    pub counters_opp: IntMap,
+    #[serde(default)]
+    pub last_turn_element_own: IntMap,
+    #[serde(default)]
+    pub last_turn_element_opp: IntMap,
+    #[serde(default)]
+    pub last_turn_element_both: IntMap,
+    #[serde(default)]
+    pub last_turn_energy_sum_own: i64,
+    #[serde(default)]
+    pub last_turn_energy_sum_opp: i64,
+    #[serde(default)]
+    pub last_turn_energy_sum_both: i64,
 
     // ── 技能（当前发动的技能） ──
     #[serde(default)]
     pub power_self: i64,
     #[serde(default)]
     pub adjacent_power_sum: i64,
+    #[serde(default)]
+    pub adjacent_power_diff: i64,
     #[serde(default)]
     pub power_opp: i64,
     #[serde(default)]
@@ -300,6 +326,8 @@ pub struct Ctx {
     #[serde(default)]
     pub weather: String,
     #[serde(default)]
+    pub is_night: bool,
+    #[serde(default)]
     pub turn: i64,
     #[serde(default)]
     pub is_first: bool,
@@ -317,7 +345,7 @@ impl Default for Ctx {
 
 fn default_one_f() -> f64 { 1.0 }
 fn default_hundred() -> i64 { 100 }
-fn default_five() -> i64 { 5 }
+fn default_four() -> i64 { 4 }
 
 impl Ctx {
     /// 返回 self↔opp、own↔opp 镜像互换的新 Ctx（post_damage 观察者回放用）。
@@ -348,8 +376,11 @@ impl Ctx {
         std::mem::swap(&mut o.last_tick_damage_self, &mut o.last_tick_damage_opp);
         std::mem::swap(&mut o.prev_damage_taken_self, &mut o.prev_damage_taken_opp);
         std::mem::swap(&mut o.bloodline_self, &mut o.bloodline_opp);
+        std::mem::swap(&mut o.is_mixed_blood_self, &mut o.is_mixed_blood_opp);
         std::mem::swap(&mut o.elements_self, &mut o.elements_opp);
+        std::mem::swap(&mut o.weight_self, &mut o.weight_opp);
         std::mem::swap(&mut o.heal_delta_self, &mut o.heal_delta_opp);
+        std::mem::swap(&mut o.event.target_fainted, &mut o.event.self_koed);
         // energy_delta：Python 循环里 _opp 侧不存在被 hasattr 跳过 → 保持不变
 
         // dict / set 字段
@@ -381,6 +412,11 @@ impl Ctx {
         o.devotion_opp = self.devotion_own.clone();
         std::mem::swap(&mut o.fainted_own, &mut o.fainted_opp);
         std::mem::swap(&mut o.lives_own, &mut o.lives_opp);
+        o.counters_self = self.counters_opp.clone();
+        o.counters_opp = self.counters_self.clone();
+        o.last_turn_element_own = self.last_turn_element_opp.clone();
+        o.last_turn_element_opp = self.last_turn_element_own.clone();
+        std::mem::swap(&mut o.last_turn_energy_sum_own, &mut o.last_turn_energy_sum_opp);
 
         o
     }

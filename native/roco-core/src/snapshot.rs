@@ -32,6 +32,7 @@ pub struct BuildCtxOpts {
     pub counter_succeeded: bool,
     pub was_countered: bool,
     pub prev_counter_succeeded: bool,
+    pub devotion_triggered: bool,
     /// 传动后逐技能触发（py _fire_skill_position_changed 的
     /// skill_position_changed=True）
     pub skill_position_changed: bool,
@@ -141,17 +142,30 @@ fn skill_summary(sprite: &crate::battle_state::Sprite)
     (elements, counts, energy_sum, zero_cost)
 }
 
+fn adjacent_powers(sprite: &crate::battle_state::Sprite, skill_index: i64) -> (i64, i64) {
+    let n = sprite.skills.len();
+    if n < 2 || skill_index < 0 || (skill_index as usize) >= n {
+        return (0, 0);
+    }
+    let idx = skill_index as usize;
+    let left = if idx > 0 { sprite.skills[idx - 1].power() } else { 0 };
+    let right = if idx + 1 < n { sprite.skills[idx + 1].power() } else { 0 };
+    (left + right, (left - right).abs())
+}
+
 fn mark_aggregate(
     state: &BattleState,
     own_team: &str,
     opp_team: &str,
     is_first: bool,
-) -> (IMap, i64, IMap, i64, f64) {
+    cur_is_attack: bool,
+) -> (IMap, i64, IMap, i64, f64, f64) {
     let mut stacks_own: IMap = BTreeMap::new();
     let mut count_own = 0i64;
     let mut stacks_opp: IMap = BTreeMap::new();
     let mut count_opp = 0i64;
     let mut bonus_own = 0.0f64;
+    let mut power_mult_own = 0.0f64;
     if let Some(marks) = state.globals.mark_effects.get(own_team) {
         for m in marks {
             *stacks_own.entry(m.name.clone()).or_insert(0) += m.stacks;
@@ -165,6 +179,12 @@ fn mark_aggregate(
                     bonus_own += m.damage_mult * m.stacks as f64;
                 }
             }
+            if m.power_mult != 0.0 {
+                let cond = m.condition.as_str();
+                if cond.is_empty() || (cond == "is_attack" && cur_is_attack) {
+                    power_mult_own += m.power_mult * m.stacks as f64;
+                }
+            }
         }
     }
     if let Some(marks) = state.globals.mark_effects.get(opp_team) {
@@ -173,7 +193,7 @@ fn mark_aggregate(
             count_opp += m.stacks;
         }
     }
-    (stacks_own, count_own, stacks_opp, count_opp, bonus_own)
+    (stacks_own, count_own, stacks_opp, count_opp, bonus_own, power_mult_own)
 }
 
 pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
@@ -207,27 +227,38 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
     let skill_element_count_self = skill_elements_self.len() as i64;
     let skill_element_count_opp = skill_elements_opp.len() as i64;
 
-    // ── Marks ──
-    let (mark_stacks_own, mark_count_own, mark_stacks_opp, mark_count_opp, mark_bonus_own) =
-        mark_aggregate(state, own_team, opp_team, o.is_first);
-
     // ── Skill ──
     let bs = o.self_skill_idx.and_then(|i| ss.skills.get(i));
-    let (power_self, combo_base, energy_cost_self, skill_mods): (i64, i64, i64, &FMap) =
+    let cur_is_attack = match (bs, o.self_skill_record.as_ref()) {
+        (Some(b), _) => b.is_attack(),
+        (None, Some(r)) => matches!(r.skill_type.as_str(), "物攻" | "魔攻" | "动态攻击"),
+        (None, None) => false,
+    };
+
+    // ── Marks ──
+    let (mark_stacks_own, mark_count_own, mark_stacks_opp, mark_count_opp, mark_bonus_own, mark_power_mult_own) =
+        mark_aggregate(state, own_team, opp_team, o.is_first, cur_is_attack);
+
+    let (power_self, combo_base, energy_cost_self, skill_mods, combo_keyword): (i64, i64, i64, &FMap, bool) =
         match (bs, o.self_skill_record.as_ref()) {
-            // BattleSkill 语义：power/energy_cost 含技能级修正，combo 取 base
-            (Some(b), _) => (b.power(), b.base.combo, b.energy_cost(), &b.modifiers),
-            // 技能记录语义（py CompiledSkill）：全部取记录原值，_modifiers 为空
-            (None, Some(r)) => (r.power, r.combo, r.energy_cost, empty_fmap()),
-            (None, None) => (0, 1, 0, empty_fmap()),
+            (Some(b), _) => (b.power(), b.combo(), b.energy_cost(), &b.modifiers, b.combo_keyword()),
+            (None, Some(r)) => (r.power, r.combo, r.energy_cost, empty_fmap(), r.combo >= 2),
+            (None, None) => (0, 1, 0, empty_fmap(), false),
         };
-    let combo_mod = ss.modifiers.get("combo").copied().unwrap_or(0.0) as i64;
-    let combo_set = ss.modifiers.get("combo_set").copied().unwrap_or(0.0) as i64;
+    let (combo_mod, combo_set) = if combo_keyword {
+        (
+            ss.modifiers.get("combo").copied().unwrap_or(0.0) as i64,
+            ss.modifiers.get("combo_set").copied().unwrap_or(0.0) as i64,
+        )
+    } else {
+        (0, 0)
+    };
     let combo_self = if combo_set > 0 {
         combo_set.max(1)
     } else {
         (combo_base + combo_mod).max(1)
     };
+    let (adj_power_sum, adj_power_diff) = adjacent_powers(ss, o.skill_index);
 
     // ── Opp skill ──
     let osk = o.opp_skill_idx.and_then(|i| os.skills.get(i));
@@ -241,7 +272,7 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
     let pm_mod_self = ss.modifier("power_mult", 1.0);
     let dm_mod_self = ss.modifier("damage_mult", 1.0);
     let ecm_mod_self = ss.modifier("energy_cost_mult", 0.0);
-    let cm_mod_self = ss.modifier("combo_mult", 0.0);
+    let cm_mod_self = if combo_keyword { ss.modifier("combo_mult", 0.0) } else { 0.0 };
     let ld_mod_self = ss.modifier("life_drain", 0.0);
     let dr_mod_opp = os.modifier("damage_reduction", 0.0);
     let pm_mod_opp = os.modifier("power_mult", 1.0);
@@ -253,7 +284,8 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         .get("speed")
         .copied()
         .unwrap_or(100)
-        + stat_stages_self.get("speed").copied().unwrap_or(0) * 10)
+        + stat_stages_self.get("speed").copied().unwrap_or(0) * 10
+        + stat_stages_self.get("speed_flat").copied().unwrap_or(0))
         .max(0);
     let speed_mod_self = ss.modifier("speed", 0.0);
     let speed_self = if speed_mod_self != 0.0 {
@@ -266,7 +298,8 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         .get("speed")
         .copied()
         .unwrap_or(100)
-        + stat_stages_opp.get("speed").copied().unwrap_or(0) * 10)
+        + stat_stages_opp.get("speed").copied().unwrap_or(0) * 10
+        + stat_stages_opp.get("speed_flat").copied().unwrap_or(0))
         .max(0);
 
     // ── 队伍聚合 ──
@@ -316,6 +349,7 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
     event.target_fainted = o.target_fainted;
     event.counter_succeeded = o.counter_succeeded;
     event.was_countered = o.was_countered;
+    event.devotion_triggered = o.devotion_triggered;
     event.prev_counter_succeeded = o.prev_counter_succeeded;
     event.skill_position_changed = o.skill_position_changed;
     let _ = &mut event;
@@ -335,11 +369,27 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         1.0
     };
 
+    let last_el_own = state.last_turn_elements[own_pi].clone();
+    let last_el_opp = state.last_turn_elements[opp_pi].clone();
+    let mut last_el_both = last_el_own.clone();
+    for (k, v) in &last_el_opp {
+        *last_el_both.entry(k.clone()).or_insert(0) += *v;
+    }
+    let last_en_own = state.last_turn_energy[own_pi].max(0);
+    let last_en_opp = state.last_turn_energy[opp_pi].max(0);
+
     let mut ctx = Ctx {
-        event,        bloodline_self: ss.bloodline.clone(),
+        event,
+        bloodline_self: ss.bloodline.clone(),
         bloodline_opp: os.bloodline.clone(),
+        is_mixed_blood_self: ss.is_mixed_blood(),
+        is_mixed_blood_opp: os.is_mixed_blood(),
         elements_self: elements_self.clone(),
         elements_opp: elements_opp.clone(),
+        weight_self: 0.0,
+        weight_opp: 0.0,
+        counters_self: ss.counters.clone(),
+        counters_opp: os.counters.clone(),
         hp_self,
         hp_self_ratio,
         hp_self_max,
@@ -358,7 +408,8 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         damage_reduction_self: (dr_mod_self + skill_mods.get("damage_reduction").copied().unwrap_or(0.0)).min(1.0),
         damage_reduction_opp: dr_mod_opp,
         power_mult_self: 1.0 + (pm_mod_self - 1.0)
-            + (skill_mods.get("power_mult").copied().unwrap_or(1.0) - 1.0),
+            + (skill_mods.get("power_mult").copied().unwrap_or(1.0) - 1.0)
+            + mark_power_mult_own,
         damage_mult_self: 1.0 + (dm_mod_self - 1.0)
             + (skill_mods.get("damage_mult").copied().unwrap_or(1.0) - 1.0),
         energy_cost_mult_self: ecm_mod_self,
@@ -378,7 +429,14 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         is_charging_opp,
         times_entered_self: ss.counters.get("times_entered").copied().unwrap_or(0),
         times_left_self: ss.counters.get("times_left").copied().unwrap_or(0),
-        elements_used_count_self: o.elements_used_count_self,
+        elements_used_count_self: if o.elements_used_count_self != 0 {
+            o.elements_used_count_self
+        } else {
+            ss.counters
+                .iter()
+                .filter(|(k, v)| **v != 0 && k.starts_with("used_elem:"))
+                .count() as i64
+        },
         skills_energy_sum_self,
         just_entered: ss.entry_turn == o.turn && o.turn >= 0,
         skill_elements_self,
@@ -404,7 +462,20 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         mark_stacks_opp,
         mark_bonus_own,
         mark_count_both: mark_count_own + mark_count_opp,
-        skill_count_own: o.skill_count_own.clone(),
+        skill_count_own: if !o.skill_count_own.is_empty() {
+            o.skill_count_own.clone()
+        } else {
+            let mut sc = IMap::new();
+            for s in &state.players[own_pi].team {
+                for bs in &s.skills {
+                    let nm = bs.name();
+                    if !nm.is_empty() {
+                        *sc.entry(nm).or_insert(0) += 1;
+                    }
+                }
+            }
+            sc
+        },
         team_counters_own: state
             .team_counters
             .get(own_team)
@@ -426,8 +497,16 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         lives_opp: state.players[opp_pi].lives,
         burst_triggered_count_own: o.burst_triggered_count_own,
         moe_team_stacks,
+        last_turn_element_own: last_el_own,
+        last_turn_element_opp: last_el_opp,
+        last_turn_element_both: last_el_both,
+        last_turn_energy_sum_own: last_en_own,
+        last_turn_energy_sum_opp: last_en_opp,
+        last_turn_energy_sum_both: last_en_own + last_en_opp,
+        is_night: state.globals.is_night,
         power_self,
-        adjacent_power_sum: o.adjacent_power_sum,
+        adjacent_power_sum: if o.adjacent_power_sum != 0 { o.adjacent_power_sum } else { adj_power_sum },
+        adjacent_power_diff: adj_power_diff,
         power_opp,
         skill_type_self: skill_type_self.clone(),
         element_self: element_self.clone(),

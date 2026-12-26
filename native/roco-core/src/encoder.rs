@@ -30,7 +30,7 @@ pub const ELEMENT_ORDER: [&str; 18] = [
 ];
 const ABNORMAL_ORDER: [&str; 7] = ["灼烧", "冻结", "中毒", "寄生", "萌化", "晕眩", "眩晕"];
 const ABNORMAL_MAX: [f64; 7] = [50.0, 20.0, 10.0, 10.0, 3.0, 1.0, 1.0];
-const WEATHER_ORDER: [&str; 4] = ["none", "rain", "sand", "snow"];
+const WEATHER_ORDER: [&str; 5] = ["none", "rain", "sand", "snow", "thunder"];
 const DEVOTION_ORDER: [&str; 5] = ["奉献1", "奉献2", "奉献3", "奉献4", "奉献5"];
 
 fn skill_type_onehot(skill_type: &str) -> usize {
@@ -375,7 +375,7 @@ fn fill_skill_entities(skills: &[BattleSkill], out: &mut EncodedState) {
     }
 }
 
-/// py _fill_global_entity。印记特征恒 0（py `g.marks` 属性不存在，见模块注释）。
+/// py _fill_global_entity。同步 global_stats[4..8] 双方正/负印记总层数。
 fn fill_global_entity(
     state: &BattleState,
     own_team: usize,
@@ -389,11 +389,29 @@ fn fill_global_entity(
     out.global_stats[1] = (g.weather_turns as f32 / 8.0).min(1.0);
     out.global_stats[2] = own.lives as f32 / 6.0;
     out.global_stats[3] = opp.lives as f32 / 6.0;
-    // stats[4..8] 印记特征：恒 0（py 死特征，勿"修复"）
-    out.global_stats[4] = 0.0;
-    out.global_stats[5] = 0.0;
-    out.global_stats[6] = 0.0;
-    out.global_stats[7] = 0.0;
+
+    let own_key = if own_team == 0 { "A" } else { "B" };
+    let opp_key = if own_team == 0 { "B" } else { "A" };
+    let sum_marks = |team: &str| -> (f32, f32) {
+        let mut pos = 0i64;
+        let mut neg = 0i64;
+        if let Some(marks) = g.mark_effects.get(team) {
+            for mk in marks {
+                if mk.is_positive() {
+                    pos += mk.stacks;
+                } else {
+                    neg += mk.stacks;
+                }
+            }
+        }
+        (pos as f32 / 50.0, neg as f32 / 50.0)
+    };
+    let (own_pos, own_neg) = sum_marks(own_key);
+    let (opp_pos, opp_neg) = sum_marks(opp_key);
+    out.global_stats[4] = own_pos;
+    out.global_stats[5] = own_neg;
+    out.global_stats[6] = opp_pos;
+    out.global_stats[7] = opp_neg;
 
     for (base, p) in [(8usize, own), (11usize, opp)] {
         match &p.item {
@@ -934,28 +952,9 @@ pub fn collect_ast_token_ids(active: Option<&Sprite>, ids: &mut Vec<i32>, values
             od.insert("cond".to_string(), cond.clone());
         }
         if !then.is_empty() {
-            // py observer.py _index：注册时对共享 then 树原地烘焙（编码器经
-            // 共享 dict 看到烘焙后形态）——source 恒注入；scope 仅当 listen
-            // ∩ POST_EVENT_TRIGGERS 非空且 then[0] 为 dict 时注入
-            // （post 系触发点才烘 scope，pre 系保持 parser 默认）。
-            let mut then_clone = then.clone();
-            if !e.source.is_empty() {
-                bake_inject(&mut then_clone, "source", &e.source);
-            }
-            // py 注册期 listen = 显式 listen，缺省时由 cond 推断
-            //（trait_loader/compiler 语义，rust load_traits 同源 infer_triggers）
-            let effective_listen: Vec<String> = if !listen.is_empty() {
-                listen.clone()
-            } else {
-                crate::cond::infer_triggers(cond).into_iter().collect()
-            };
-            let listen_is_post = effective_listen
-                .iter()
-                .any(|l| POST_EVENT_TRIGGERS.contains(&l.as_str()));
-            if listen_is_post && then_clone.first().is_some_and(|v| v.is_object()) {
-                bake_inject(&mut then_clone, "scope", &e.scope);
-            }
-            od.insert("then".to_string(), serde_json::Value::Array(then_clone));
+            // py az/encoder.py 直接读 ObserverEffect.then 原树（ObserverRegistry._index
+            // 已改为独立编译为 IR，不再原地向 ObserverEffect.then 注入 source/scope）。
+            od.insert("then".to_string(), serde_json::Value::Array(then.clone()));
         }
         if !listen.is_empty() {
             // py 侧 listen 是 frozenset，list(frozenset) 为哈希序（跨进程

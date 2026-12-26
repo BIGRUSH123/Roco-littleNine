@@ -143,6 +143,7 @@ impl VmEngine {
             prev_damage_taken_opp: p.prev_damage_taken_opp,
             was_countered: p.was_countered,
             counter_succeeded: p.counter_succeeded,
+            devotion_triggered: p.devotion_triggered,
             opp_switched: p.opp_switched,
             burst_triggered_count_own: state
                 .burst_names
@@ -340,6 +341,22 @@ impl VmEngine {
         self_skill_idx: Option<usize>,
         rng: &mut PyRandom,
     ) {
+        self.fire_post_event_ex(state, trigger, ctx, team, self_idx, opp_idx, self_skill_idx, rng, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fire_post_event_ex(
+        &mut self,
+        state: &mut BattleState,
+        trigger: &str,
+        ctx: &Ctx,
+        team: &'static str,
+        self_idx: usize,
+        opp_idx: usize,
+        self_skill_idx: Option<usize>,
+        rng: &mut PyRandom,
+        ko_side_self: bool,
+    ) {
         let owner: Option<(&'static str, usize)> = Some((team, self_idx));
         let candidates: Vec<Observer> = self
             .registry
@@ -401,7 +418,11 @@ impl VmEngine {
             // owner 过滤
             if let Some(own) = obs.owner {
                 if trigger == "post_ko" {
-                    if own != (team, self_idx) && own != (crate::battle_state::BattleState::opponent_of(team), opp_idx) {
+                    if ko_side_self {
+                        if own != (team, self_idx) {
+                            continue;
+                        }
+                    } else if own != (team, self_idx) && own != (crate::battle_state::BattleState::opponent_of(team), opp_idx) {
                         continue;
                     }
                 } else if SINGLE_OWNER_TRIGGERS.contains(&trigger) {
@@ -410,15 +431,16 @@ impl VmEngine {
                     }
                 }
             }
-            // post_damage/post_ko 且 owner 为防守方 → 视角交换
+            // post_damage/post_ko 且 owner 为防守方 → 视角交换（ko_side_self 时不交换）
             let swap = matches!(trigger, "post_damage" | "post_ko")
+                && !(trigger == "post_ko" && ko_side_self)
                 && obs.owner.is_some()
                 && obs.owner.unwrap() == (crate::battle_state::BattleState::opponent_of(team), opp_idx);
             let eff_ctx;
             let (r_team, r_self, r_opp, r_swapped) = if swap {
                 eff_ctx = ctx.swapped_view();
-                // py：仅交换 self/opp 精灵，team 保持原 acting 方
-                (team, opp_idx, self_idx, true)
+                // py battle.py 451-455：同时交换 self/opp 精灵与 team（用于 devotion/marks/lives）
+                (crate::battle_state::BattleState::opponent_of(team), opp_idx, self_idx, false)
             } else {
                 eff_ctx = ctx.clone();
                 (team, self_idx, opp_idx, false)
@@ -487,7 +509,7 @@ impl VmEngine {
                         "sprite_opp".into()
                     };
                 }
-                Mutation::EnergyChange { target, delta } => {
+                Mutation::EnergyChange { target, delta, .. } => {
                     let target_of = if target == "sprite_self" { "sprite_self" } else { "sprite_opp" };
                     ctx.event.energy_changed_of = target_of.into();
                     ctx.event.skills_energy_changed_of = target_of.into();
@@ -566,7 +588,7 @@ impl VmEngine {
                     if !fired.contains("post_ko") {
                         fired.insert("post_ko".into());
                         ctx.event.target_fainted = true;
-                        self.fire_post_event(state, "post_ko", &ctx, team, self_idx, opp_idx, self_skill_idx, rng);
+                        self.fire_post_event_ex(state, "post_ko", &ctx, team, self_idx, opp_idx, self_skill_idx, rng, true);
                     }
                     break;
                 }
@@ -668,6 +690,7 @@ impl VmEngine {
                             amount,
                             element: belement,
                             attack_type: btype,
+                            hits: ctx.combo_self.max(1),
                         });
                     }
                 }
@@ -689,7 +712,7 @@ impl VmEngine {
                 for m in journal {
                     match m {
                         Mutation::Redirect { .. } => {}
-                        Mutation::Damage { target, amount, element, attack_type }
+                        Mutation::Damage { target, amount, element, attack_type, hits }
                             if target != rt =>
                         {
                             out.push(Mutation::Damage {
@@ -697,6 +720,7 @@ impl VmEngine {
                                 amount,
                                 element,
                                 attack_type,
+                                hits,
                             });
                         }
                         other => out.push(other),
@@ -820,6 +844,22 @@ impl VmEngine {
         }
         self.fire_post_event(state, trigger, ctx, team, self_idx, opp_idx, self_skill_idx, rng);
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fire_trigger_ko_self(
+        &mut self,
+        state: &mut BattleState,
+        ctx: &Ctx,
+        team: &'static str,
+        self_idx: usize,
+        opp_idx: usize,
+        rng: &mut PyRandom,
+    ) {
+        if !self.registry.has_candidates("post_ko") {
+            return;
+        }
+        self.fire_post_event_ex(state, "post_ko", ctx, team, self_idx, opp_idx, None, rng, true);
+    }
 }
 
 fn opp_team_key(team: &str) -> &'static str {
@@ -935,7 +975,10 @@ pub fn adjust_damage_in_journal(journal: Vec<Mutation>, ctx: &Ctx) -> Vec<Mutati
         })
         .collect();
     let has_mod = entries.iter().any(|(s, _, _)| {
-        matches!(s.as_str(), "power" | "power_mult" | "damage_mult" | "damage_reduction" | "combo")
+        matches!(
+            s.as_str(),
+            "power" | "power_mult" | "damage_mult" | "damage_reduction" | "combo" | "combo_set" | "combo_mult"
+        )
     });
     if !has_mod && ctx.combo_mult_self <= 0.0 {
         return journal;
@@ -945,7 +988,8 @@ pub fn adjust_damage_in_journal(journal: Vec<Mutation>, ctx: &Ctx) -> Vec<Mutati
     let mut power_mult_base = 1.0f64;
     let mut dr_base = ctx.damage_reduction_opp;
     let mut combo_set = 0i64;
-    let mut power_base: Option<f64> = None;
+    let mut combo_mult = ctx.combo_mult_self;
+    let mut power_set = 0.0f64;
     for (s, v, md) in &entries {
         if md.as_str() != "set" {
             continue;
@@ -954,10 +998,12 @@ pub fn adjust_damage_in_journal(journal: Vec<Mutation>, ctx: &Ctx) -> Vec<Mutati
             power_mult_base = v.as_num().unwrap_or(1.0);
         } else if s.as_str() == "damage_reduction" {
             dr_base = v.as_num().unwrap_or(0.0);
-        } else if s.as_str() == "combo" {
+        } else if matches!(s.as_str(), "combo" | "combo_set") {
             combo_set = v.as_num().unwrap_or(0.0) as i64;
+        } else if s.as_str() == "combo_mult" {
+            combo_mult = v.as_num().unwrap_or(0.0);
         } else if s.as_str() == "power" && v.as_num().unwrap_or(0.0) != 0.0 {
-            power_base = Some(v.as_num().unwrap_or(0.0));
+            power_set = v.as_num().unwrap_or(0.0);
         }
     }
     let mut power_mult = power_mult_base;
@@ -981,7 +1027,12 @@ pub fn adjust_damage_in_journal(journal: Vec<Mutation>, ctx: &Ctx) -> Vec<Mutati
                 "multiply" => damage_reduction = 1.0 - (1.0 - damage_reduction) * (1.0 - n),
                 _ => {}
             },
-            "combo" if md.as_str() == "add" => combo_add += n as i64,
+            "combo" | "combo_set" if md.as_str() == "add" => combo_add += n as i64,
+            "combo_mult" => match md.as_str() {
+                "add" => combo_mult += n,
+                "multiply" => combo_mult = (1.0 + combo_mult) * n - 1.0,
+                _ => {}
+            },
             "power" => match md.as_str() {
                 "add" => power_add += n,
                 "multiply" => power_mult *= n,
@@ -990,21 +1041,31 @@ pub fn adjust_damage_in_journal(journal: Vec<Mutation>, ctx: &Ctx) -> Vec<Mutati
             _ => {}
         }
     }
-    if power_add > 0.0 && ctx.power_self > 0 {
-        let effective = ctx.power_self as f64 + power_add;
+    let total_power_delta = power_set + power_add;
+    if total_power_delta != 0.0 && ctx.power_self > 0 {
+        let effective = (ctx.power_self as f64 + total_power_delta).max(0.0);
         power_mult *= effective / ctx.power_self as f64;
     }
     let base_dr = ctx.damage_reduction_opp;
     let dr_delta = (damage_reduction - base_dr).max(0.0);
+    let dr_factor = if dr_delta > 0.0 {
+        if base_dr < 1.0 {
+            ((1.0 - damage_reduction) / (1.0 - base_dr)).max(0.0)
+        } else {
+            0.0
+        }
+    } else {
+        1.0
+    };
 
-    let combo_base = (ctx.combo_self).max(1);
+    let combo_base = ctx.combo_self.max(1);
     let effective_combo = if combo_set > 0 {
         (combo_set + combo_add).max(1)
     } else {
         (combo_base + combo_add).max(1)
     };
-    let effective_combo = if ctx.combo_mult_self > 0.0 {
-        crate::damage::py_round(effective_combo as f64 * (1.0 + ctx.combo_mult_self)).max(1)
+    let effective_combo = if combo_mult > 0.0 {
+        crate::damage::py_round(effective_combo as f64 * (1.0 + combo_mult)).max(1)
     } else {
         effective_combo
     };
@@ -1012,17 +1073,13 @@ pub fn adjust_damage_in_journal(journal: Vec<Mutation>, ctx: &Ctx) -> Vec<Mutati
     let mut out = Vec::with_capacity(journal.len());
     for m in journal {
         match m {
-            Mutation::Damage { target, amount, element, attack_type } => {
+            Mutation::Damage { target, amount, element, attack_type, hits } => {
                 let mut amount = crate::damage::py_round(
                     amount as f64 * power_mult * damage_mult,
                 );
-                if effective_combo != combo_base && combo_base > 0 {
-                    amount = crate::damage::py_round(
-                        amount as f64 * effective_combo as f64 / combo_base as f64,
-                    );
-                }
+                let new_hits = if hits > 0 { effective_combo } else { hits };
                 if dr_delta > 0.0 {
-                    amount = crate::damage::py_round(amount as f64 * (1.0 - dr_delta));
+                    amount = crate::damage::py_round(amount as f64 * dr_factor);
                 }
                 if amount <= 0 {
                     out.push(Mutation::Damage {
@@ -1030,6 +1087,7 @@ pub fn adjust_damage_in_journal(journal: Vec<Mutation>, ctx: &Ctx) -> Vec<Mutati
                         amount: 0,
                         element: element.clone(),
                         attack_type: attack_type.clone(),
+                        hits: new_hits,
                     });
                 } else {
                     out.push(Mutation::Damage {
@@ -1037,6 +1095,7 @@ pub fn adjust_damage_in_journal(journal: Vec<Mutation>, ctx: &Ctx) -> Vec<Mutati
                         amount: amount.max(1),
                         element: element.clone(),
                         attack_type: attack_type.clone(),
+                        hits: new_hits,
                     });
                 }
             }

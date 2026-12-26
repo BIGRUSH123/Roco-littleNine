@@ -79,11 +79,18 @@ pub enum Mutation {
         element: String,
         #[serde(rename = "type")]
         attack_type: String,
+        #[serde(default)]
+        hits: i64,
     },
     /// HP 恢复（Heal）
     Heal { target: TargetRef, amount: i64 },
     /// 能量增减（EnergyChange）
-    EnergyChange { target: TargetRef, delta: i64 },
+    EnergyChange {
+        target: TargetRef,
+        delta: i64,
+        #[serde(default)]
+        overflow: bool,
+    },
     /// 印记层数变化（MarkChange）
     MarkChange {
         target_team: String,
@@ -105,7 +112,12 @@ pub enum Mutation {
         scope: String,
     },
     /// 天气变更（WeatherSet）
-    WeatherSet { weather: String, turns: i64 },
+    WeatherSet {
+        weather: String,
+        turns: i64,
+        #[serde(default)]
+        extend: bool,
+    },
     /// 驱散（Dispel）
     Dispel {
         target: TargetRef,
@@ -180,6 +192,10 @@ pub enum Mutation {
         effects: Vec<IrPayload>,
         #[serde(default)]
         source: String,
+        #[serde(rename = "from", default = "default_explicit")]
+        from_: String,
+        #[serde(default = "default_one_val")]
+        count: Val,
     },
     /// 重放已用技能（Replay）
     Replay {
@@ -262,6 +278,81 @@ pub enum Mutation {
         #[serde(default = "default_true")]
         reset_on_fire: bool,
     },
+    /// 重放选择技能分支（ReplayChoice）
+    ReplayChoice {
+        #[serde(default = "default_other")]
+        which: String,
+    },
+    /// 机制授予（MechanismGrant：aura/element_convert/morph/grant_choice）
+    MechanismGrant {
+        target: TargetRef,
+        mechanism: String,
+        #[serde(default)]
+        payload: IrPayload,
+        #[serde(default = "default_self_str")]
+        affects: String,
+        #[serde(default = "default_battlefield")]
+        scope: String,
+        #[serde(default)]
+        source: String,
+    },
+    /// 精灵级计数器写（CounterWrite）
+    CounterWrite {
+        target: TargetRef,
+        key: String,
+        delta: i64,
+        #[serde(default = "default_add")]
+        mode: String,
+    },
+    /// 随机属性增益/减益（StatRandom）
+    StatRandom {
+        target: TargetRef,
+        layers: i64,
+        #[serde(default = "default_positive")]
+        direction: String,
+        #[serde(default)]
+        stats: Vec<String>,
+        #[serde(default = "default_battlefield")]
+        scope: String,
+        #[serde(default)]
+        source: String,
+    },
+    /// 属性增益⇄减益转换（StatConvert）
+    StatConvert {
+        #[serde(default = "default_sprite_opp")]
+        target: TargetRef,
+        #[serde(rename = "from", default = "default_positive")]
+        from_: String,
+        #[serde(default)]
+        to: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        source: String,
+    },
+    /// 替换对手当前技能（ReplaceSkill）
+    ReplaceSkill {
+        #[serde(default = "default_skill_opp_current")]
+        target: TargetRef,
+        #[serde(default)]
+        skill: String,
+        #[serde(default = "default_turn")]
+        scope: String,
+    },
+    /// 跨精灵技能轮转（SkillRotate）
+    SkillRotate {
+        #[serde(default = "default_team_own")]
+        target: TargetRef,
+        #[serde(default = "default_one_i")]
+        offset: i64,
+    },
+    /// 手动触发星陨印记（StarfallTrigger）
+    StarfallTrigger {
+        #[serde(default = "default_sprite_opp")]
+        target: TargetRef,
+        #[serde(default = "default_mag_atk")]
+        damage_type: String,
+    },
 }
 
 pub type Journal = Vec<Mutation>;
@@ -269,12 +360,23 @@ pub type Journal = Vec<Mutation>;
 // ── 默认值（与 Python dataclass 对齐）──
 fn default_battlefield() -> String { "battlefield".into() }
 fn default_set() -> String { "set".into() }
+fn default_add() -> String { "add".into() }
 fn default_apply() -> String { "apply".into() }
 fn default_one_f() -> f64 { 1.0 }
 fn default_one_i() -> i64 { 1 }
+fn default_one_val() -> Val { Val::I(1) }
 fn default_steal() -> String { "steal".into() }
 fn default_turn_start() -> String { "turn_start".into() }
 fn default_true() -> bool { true }
 fn default_learnset() -> String { "learnset".into() }
 fn default_sprite_self() -> String { "sprite_self".into() }
+fn default_sprite_opp() -> String { "sprite_opp".into() }
 fn default_persistent() -> String { "persistent".into() }
+fn default_explicit() -> String { "explicit".into() }
+fn default_other() -> String { "other".into() }
+fn default_self_str() -> String { "self".into() }
+fn default_positive() -> String { "positive".into() }
+fn default_skill_opp_current() -> String { "skill_opp_current".into() }
+fn default_turn() -> String { "turn".into() }
+fn default_team_own() -> String { "team_own".into() }
+fn default_mag_atk() -> String { "魔攻".into() }

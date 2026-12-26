@@ -60,6 +60,9 @@ fn load() -> &'static Tables {
                         decay_on_tick: g_bool("decay_on_tick", false),
                         max_stacks: g_i64("max_stacks", 0),
                         tick_per_stack: g_bool("tick_per_stack", true),
+                        absorb_to_source: g_bool("absorb_to_source", false),
+                        release_on_action: g_bool("release_on_action", false),
+                        release_on_damage: g_bool("release_on_damage", false),
                     },
                 };
                 abnormals.insert(k.clone(), eff);
@@ -112,10 +115,45 @@ pub fn devotion_effect(name: &str) -> Option<&'static J> {
     load().devotion_config.get(name)
 }
 
+/// 印记别名归一（对齐 mark_config.py::MARK_ALIASES）。
+pub fn canonical_mark_name(name: &str) -> &str {
+    match name {
+        "棘刺印记" => "棘刺",
+        "风起印记" => "风起",
+        "减速印记" => "减速",
+        "萌芽" => "萌芽印记",
+        "暗涌" => "暗涌印记",
+        "润泽" => "润泽印记",
+        _ => name,
+    }
+}
+
+/// 同系免疫表（对齐 abnormal_config.py::IMMUNE_ELEMENT）。
+pub fn is_element_immune(elements: &[String], abnormal_name: &str) -> bool {
+    let immune_el = match abnormal_name {
+        "中毒" => "毒",
+        "灼烧" => "火",
+        "冻结" => "冰",
+        "寄生" => "草",
+        "引电" => "电",
+        _ => return false,
+    };
+    elements.iter().any(|e| e == immune_el)
+}
+
+/// 情报遮蔽状态（木桶状态 / 月陨星状态）。
+pub fn is_intel_state(name: &str, on: &str) -> bool {
+    if !matches!(name, "木桶状态" | "月陨星状态") {
+        return false;
+    }
+    matches!(on, "" | "action" | "damage")
+}
+
 /// classify_mark：根据名称判断印记正负（默认 negative）。
 pub fn classify_mark(name: &str) -> &'static str {
+    let cname = canonical_mark_name(name);
     let t = load();
-    if t.positive_marks.iter().any(|s| s == name) {
+    if t.positive_marks.iter().any(|s| s == cname) {
         "positive"
     } else {
         "negative"
@@ -151,7 +189,7 @@ mod tests {
 }
 
 pub fn mark_template(name: &str) -> Option<Mark> {
-    load().marks.get(name).cloned()
+    load().marks.get(canonical_mark_name(name)).cloned()
 }
 
 /// 返回模板效果（stacks 已置 0，由调用方设置）。
@@ -172,5 +210,5 @@ pub fn element_mult(element: &str, def_attrs: &[String]) -> f64 {
             mult *= chart.get(attr).copied().unwrap_or(1.0);
         }
     }
-    mult
+    if mult > 3.0 { 3.0 } else { mult }
 }

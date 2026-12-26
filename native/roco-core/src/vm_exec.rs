@@ -118,7 +118,7 @@ fn get_str_opt(effect: &J, key: &str) -> Option<Option<String>> {
 }
 
 fn per_hit_repeat(mut ms: Vec<Mutation>, per_hit: bool, combo: i64) -> Vec<Mutation> {
-    let combo = combo.max(1);
+    let combo = combo.max(1).min(256);
     if per_hit && combo > 1 && !ms.is_empty() {
         let base = ms.clone();
         for _ in 1..combo {
@@ -279,20 +279,26 @@ pub fn process_one(ctx: &Ctx, effect: &J) -> Option<Vec<Mutation>> {
         "when" | "branch" => process_when_block(ctx, effect),
         "mod" => op_mod(ctx, effect),
         "stat_stage" => op_stat_stage(ctx, effect),
+        "stat_random" => op_stat_random(ctx, effect),
+        "stat_convert" => op_stat_convert(ctx, effect),
         "power_mod" => op_power_mod(ctx, effect),
         "mult_mod" => op_mult_mod(ctx, effect),
         "flag_set" => op_flag_set(ctx, effect),
         "heal" => op_heal(ctx, effect),
         "energize" => op_energize(ctx, effect),
         "revive" => op_revive(ctx, effect),
+        "devotion" => op_devotion(ctx, effect),
         "hit" => op_hit(ctx, effect),
         "mark" => op_mark(ctx, effect),
         "abnormal" => op_abnormal(ctx, effect),
         "weather" => op_weather(ctx, effect),
+        "replace_skill" => op_replace_skill(ctx, effect),
         "dispel" => op_dispel(ctx, effect),
         "steal" => op_steal(ctx, effect),
         "tick" => op_tick(ctx, effect),
         "double" => op_double(ctx, effect),
+        "starfall_trigger" => op_starfall_trigger(ctx, effect),
+        "skill_rotate" => op_skill_rotate(ctx, effect),
         "effect_delta" => op_effect_delta(ctx, effect),
         "charge" => op_charge(ctx, effect),
         "escape" => op_escape(ctx, effect),
@@ -303,10 +309,16 @@ pub fn process_one(ctx: &Ctx, effect: &J) -> Option<Vec<Mutation>> {
         "reset" => op_reset(ctx, effect),
         "redirect" => op_redirect(ctx, effect),
         "replay" => op_replay(ctx, effect),
+        "replay_branch" => op_replay_branch(ctx, effect),
         "borrow" => op_borrow(ctx, effect),
         "count" => op_count(ctx, effect),
         "observer" => op_observer(ctx, effect),
-        "team_counter_write" => op_team_counter_write(ctx, effect),
+        "aura" => op_aura(ctx, effect),
+        "element_convert" => op_element_convert(ctx, effect),
+        "morph" => op_morph(ctx, effect),
+        "grant_choice" => op_grant_choice(ctx, effect),
+        "counter" => op_counter(ctx, effect),
+        "team_counter_write" | "team_counter" => op_team_counter_write(ctx, effect),
         "lives" | "lives_change" => op_lives_change(ctx, effect),
         "defer" | "schedule" => op_schedule(ctx, effect),
         "inherit" => op_inherit_effects(ctx, effect),
@@ -386,7 +398,6 @@ fn op_stat_stage(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
             Some(_) => steps = get_i(e, "steps", 0)?,
         }
     }
-    let per_hit = get_bool(e, "per_hit", false)?;
     let ms = vec![Mutation::StatChange {
         target: get_str(e, "target", "sprite_self")?.to_string(),
         stat,
@@ -400,12 +411,74 @@ fn op_stat_stage(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         skill_filter: None,
         skill_where: None,
     }];
-    Some(per_hit_repeat(ms, per_hit, ctx.combo_self))
+    Some(per_hit_repeat(ms, true, ctx.combo_self))
+}
+
+/// RISC stat_random → StatRandom。
+fn op_stat_random(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let raw = if let Some(v) = e.get("value").filter(|v| !v.is_null()) {
+        resolve(ctx, v)?
+    } else if let Some(l) = e.get("layers").filter(|v| !v.is_null()) {
+        resolve(ctx, l)?
+    } else {
+        Val::I(1)
+    };
+    let mut layers = val_i(raw)?;
+    let dir_raw = get_str(e, "direction", "positive")?;
+    let mut direction = if matches!(dir_raw, "positive" | "negative") {
+        dir_raw.to_string()
+    } else {
+        "positive".to_string()
+    };
+    if layers < 0 {
+        layers = -layers;
+        direction = if direction == "positive" { "negative".into() } else { "positive".into() };
+    }
+    let stats: Vec<String> = match e.get("stats").and_then(|x| x.as_array()) {
+        Some(arr) if !arr.is_empty() => arr.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        _ => vec!["atk".into(), "def".into(), "sp_atk".into(), "sp_def".into(), "speed".into()],
+    };
+    Some(vec![Mutation::StatRandom {
+        target: get_str(e, "target", "sprite_self")?.to_string(),
+        layers,
+        direction,
+        stats,
+        scope: get_str(e, "scope", "battlefield")?.to_string(),
+        source: get_str_opt(e, "source")?.unwrap_or_default(),
+    }])
+}
+
+/// RISC stat_convert → StatConvert。
+fn op_stat_convert(_ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let from_raw = e.get("from").or_else(|| e.get("from_")).and_then(|x| x.as_str()).unwrap_or("positive");
+    let from_ = if matches!(from_raw, "positive" | "negative") { from_raw } else { "positive" };
+    let to_raw = get_str(e, "to", "")?;
+    let to = if matches!(to_raw, "positive" | "negative") {
+        to_raw
+    } else if from_ == "positive" {
+        "negative"
+    } else {
+        "positive"
+    };
+    Some(vec![Mutation::StatConvert {
+        target: get_str(e, "target", "sprite_opp")?.to_string(),
+        from_: from_.to_string(),
+        to: to.to_string(),
+        name: get_str_opt(e, "name")?.unwrap_or_default(),
+        source: get_str_opt(e, "source")?.unwrap_or_default(),
+    }])
+}
+
+fn is_self_param_mod(target: &str, stat: &str) -> bool {
+    target == "skill_off_0"
+        && matches!(
+            stat,
+            "power" | "power_mult" | "energy_cost" | "priority" | "combo" | "combo_set" | "combo_mult" | "use_count_bonus"
+        )
 }
 
 /// RISC power_mod → ModifierInjection。
 fn op_power_mod(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
-    let per_hit = get_bool(e, "per_hit", false)?;
     let value = match e.get("value").filter(|v| !v.is_null()) {
         Some(v) => resolve(ctx, v)?,
         None => match e.get("delta").filter(|v| !v.is_null()) {
@@ -413,36 +486,47 @@ fn op_power_mod(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
             None => Val::I(0),
         },
     };
+    let target = get_str(e, "target", "sprite_self")?.to_string();
+    let attr = get_str(e, "attr", "")?;
+    let mode = get_str(e, "mode", "add")?.to_string();
+    let stat = if attr == "combo" && mode == "set" {
+        "combo_set".to_string()
+    } else {
+        attr.to_string()
+    };
+    let self_param = is_self_param_mod(&target, &stat);
     let ms = vec![Mutation::ModifierInjection {
-        target: get_str(e, "target", "sprite_self")?.to_string(),
-        stat: get_str(e, "attr", "")?.to_string(),
+        target,
+        stat,
         value: Val::F(val_f(value)?),
         scope: get_str(e, "scope", "battlefield")?.to_string(),
-        mode: get_str(e, "mode", "add")?.to_string(),
+        mode,
         name: get_str_opt(e, "name")?,
         source: get_str_opt(e, "source")?,
         element: get_str_opt(e, "element")?,
-        per_element: None, // Python parse 无 per_element 字段 → 恒 None
-        on_next: false,
-        if_type: None, // Python parse 无 if_type 字段 → 恒 None
+        per_element: None,
+        on_next: get_bool(e, "on_next", false)?,
+        if_type: None,
         skill_filter: get_str_opt(e, "skill_filter")?,
         skill_where: e.get("skill_where").filter(|v| !v.is_null()).cloned(),
         ttl: get_i(e, "ttl", 0)?,
         then: None,
     }];
-    Some(per_hit_repeat(ms, per_hit, ctx.combo_self))
+    Some(per_hit_repeat(ms, !self_param, ctx.combo_self))
 }
 
 /// RISC mult_mod → ModifierInjection。
 fn op_mult_mod(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
-    let per_hit = get_bool(e, "per_hit", false)?;
     let value = match e.get("value").filter(|v| !v.is_null()) {
         Some(v) => resolve(ctx, v)?,
         None => Val::F(1.0),
     };
+    let target = get_str(e, "target", "sprite_self")?.to_string();
+    let stat = get_str(e, "attr", "")?.to_string();
+    let self_param = is_self_param_mod(&target, &stat);
     let ms = vec![Mutation::ModifierInjection {
-        target: get_str(e, "target", "sprite_self")?.to_string(),
-        stat: get_str(e, "attr", "")?.to_string(),
+        target,
+        stat,
         value: Val::F(val_f(value)?),
         scope: get_str(e, "scope", "battlefield")?.to_string(),
         mode: get_str(e, "mode", "set")?.to_string(),
@@ -460,7 +544,7 @@ fn op_mult_mod(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         ttl: get_i(e, "ttl", 0)?,
         then: None,
     }];
-    Some(per_hit_repeat(ms, per_hit, ctx.combo_self))
+    Some(per_hit_repeat(ms, !self_param, ctx.combo_self))
 }
 
 /// RISC flag_set → ModifierInjection。
@@ -470,7 +554,6 @@ fn op_flag_set(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         None => Val::B(true),
     };
     let value_out = match &value {
-        // Python flag_set 不做 float 转换——bool/int/float 原样保留
         Val::I(_) | Val::F(_) | Val::B(_) => value.clone(),
         other => Val::F(val_f(other.clone())?),
     };
@@ -486,9 +569,9 @@ fn op_flag_set(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         per_element: None,
         on_next: false,
         if_type: None,
-        skill_filter: None,
-        skill_where: None,
-        ttl: 0, // parse 不传 ttl → FlagSetOp.ttl 恒默认 0（威慑.json 案例）
+        skill_filter: get_str_opt(e, "skill_filter")?,
+        skill_where: e.get("skill_where").filter(|v| !v.is_null()).cloned(),
+        ttl: get_i(e, "ttl", 0)?,
         then: None,
     }])
 }
@@ -512,18 +595,20 @@ fn op_heal(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
     } else {
         0
     };
-    if amount > 0 {
-        Some(vec![Mutation::Heal { target, amount }])
+    let ms = if amount > 0 {
+        vec![Mutation::Heal { target, amount }]
     } else if amount < 0 {
-        Some(vec![Mutation::Damage {
+        vec![Mutation::Damage {
             target,
             amount: -amount,
             element: ctx.element_self.clone(),
             attack_type: ctx.skill_type_self.clone(),
-        }])
+            hits: 0,
+        }]
     } else {
-        Some(vec![])
-    }
+        vec![]
+    };
+    Some(per_hit_repeat(ms, true, ctx.combo_self))
 }
 
 /// RISC energize → EnergyChange。
@@ -532,14 +617,44 @@ fn op_energize(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         Some(d) => val_i(resolve(ctx, d)?)?,
         None => 0,
     };
+    let overflow = get_bool(e, "overflow", false)?;
     if delta != 0 {
         Some(vec![Mutation::EnergyChange {
             target: get_str(e, "target", "sprite_self")?.to_string(),
             delta,
+            overflow: overflow && delta > 0,
         }])
     } else {
         Some(vec![])
     }
+}
+
+/// RISC devotion → ModifierInjection(stat="devotion")。
+fn op_devotion(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let value = match e.get("value").filter(|v| !v.is_null()) {
+        Some(v) => val_f(resolve(ctx, v)?)?,
+        None => 1.0,
+    };
+    Some(vec![Mutation::ModifierInjection {
+        target: get_str(e, "target", "sprite_self")?.to_string(),
+        stat: "devotion".into(),
+        value: Val::F(value),
+        scope: get_str(e, "scope", "battlefield")?.to_string(),
+        mode: get_str(e, "mode", "add")?.to_string(),
+        name: get_str_opt(e, "name")?,
+        source: get_str_opt(e, "source")?,
+        element: None,
+        per_element: None,
+        on_next: false,
+        if_type: None,
+        skill_filter: None,
+        skill_where: None,
+        ttl: get_i(e, "ttl", 0)?,
+        then: match e.get("then").filter(|v| !v.is_null()) {
+            Some(J::Array(a)) => Some(a.clone()),
+            _ => None,
+        },
+    }])
 }
 
 /// RISC revive → ModifierInjection(stat="revive")。
@@ -649,6 +764,7 @@ fn op_mod(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
                     amount,
                     element: ctx.element_self.clone(),
                     attack_type: ctx.skill_type_self.clone(),
+                    hits: 0,
                 }]
             } else {
                 vec![]
@@ -657,7 +773,7 @@ fn op_mod(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
     } else if stat == "energy" {
         let delta = val_i(Val::F(value_f))?;
         if delta != 0 {
-            vec![EnergyChange { target: target.clone(), delta }]
+            vec![EnergyChange { target: target.clone(), delta, overflow: false }]
         } else {
             vec![]
         }
@@ -704,7 +820,7 @@ fn op_mod(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         }]
     };
 
-    let combo = ctx.combo_self.max(1);
+    let combo = ctx.combo_self.max(1).min(256);
     if per_hit && combo > 1 && !result.is_empty() {
         let base = result.clone();
         for _ in 1..combo {
@@ -752,21 +868,32 @@ fn op_hit(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
             stage_mult(ctx.stat_stages_opp.get("sp_def").copied().unwrap_or(0)),
         )
     };
+    let stab_mult = if !element.is_empty() && ctx.elements_self.iter().any(|e| e == &element) {
+        1.25
+    } else {
+        1.0
+    };
+    let type_mult = crate::statics::element_mult(&element, &ctx.elements_opp);
+    let weather_mult = if crate::cond::normalize_weather(&ctx.weather) == "rain" && element.contains('水') {
+        1.75
+    } else {
+        1.0
+    };
     let amount = calc_damage(
         val_i(power)?,
         atk_base,
         def_base,
         atk_stage,
         def_stage,
-        1.0,
-        1.0,
-        1.0,
+        stab_mult,
+        type_mult,
+        weather_mult,
         ctx.damage_reduction_opp,
         ctx.power_mult_self,
         1.0,
         0,
         ctx.damage_mult_self,
-        ctx.combo_self,
+        1,
         ctx.mark_bonus_own,
     );
     Some(vec![Mutation::Damage {
@@ -774,6 +901,7 @@ fn op_hit(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         amount,
         element,
         attack_type: type_,
+        hits: ctx.combo_self.max(1).min(256),
     }])
 }
 
@@ -798,11 +926,16 @@ fn py_str_f64(f: f64) -> String {
 fn op_mark(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
     let target = get_str(e, "target", "sprite_self")?;
     let action = get_str(e, "action", "apply")?.to_string();
-    let delta = match e.get("stacks").filter(|v| !v.is_null()) {
-        Some(s) => val_i(crate::resolve::scalar_of(s)?)?,
-        None => val_i(resolve(ctx, e.get("value").unwrap_or(&J::from(1)))?)?,
+    let delta = if let Some(v) = e.get("value").filter(|v| !v.is_null()) {
+        val_i(resolve(ctx, v)?)?
+    } else if let Some(s) = e.get("stacks").filter(|v| !v.is_null()) {
+        val_i(resolve(ctx, s)?)?
+    } else {
+        1
     };
-    let mut team = if matches!(target, "team_own" | "own_team" | "sprite_self") {
+    let mut team = if target == "team_both" {
+        "both"
+    } else if matches!(target, "team_own" | "own_team" | "sprite_self") {
         "own"
     } else {
         "opp"
@@ -815,7 +948,6 @@ fn op_mark(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
             "opp"
         };
     }
-    let per_hit = get_bool(e, "per_hit", false)?;
     let ms = vec![Mutation::MarkChange {
         target_team: team.to_string(),
         name: get_str(e, "name", "")?.to_string(),
@@ -824,32 +956,36 @@ fn op_mark(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         ratio: get_f(e, "ratio", 1.0)?,
         source_abnormal: get_str_opt(e, "source_abnormal")?,
     }];
-    Some(per_hit_repeat(ms, per_hit, ctx.combo_self))
+    Some(per_hit_repeat(ms, true, ctx.combo_self))
 }
 
 /// abnormal：施加异常层数。
 fn op_abnormal(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
     let target = get_str(e, "target", "sprite_self")?.to_string();
     let name = get_str(e, "name", "")?.to_string();
-    // parse：stacks 为查询/公式 → value=stacks、stacks=0（typed 处理器
-    // 只读 stacks，不 resolve value —— delta 恒 0 的 Python 怪癖，须镜像）
-    let delta = match e.get("stacks") {
-        None | Some(J::Null) => 1,
-        Some(sv) if sv.is_object() && sv.get("q").is_some() => 0,
-        Some(J::String(s)) if s.starts_with('=') => 0,
-        Some(J::String(s)) => s.parse::<i64>().ok()?,
-        Some(J::Number(_)) => get_i(e, "stacks", 1)?,
-        Some(_) => return None,
+    let delta = if let Some(v) = e.get("value").filter(|v| !v.is_null()) {
+        val_i(resolve(ctx, v)?)?
+    } else if let Some(sv) = e.get("stacks").filter(|v| !v.is_null()) {
+        if (sv.is_object() && sv.get("q").is_some())
+            || (sv.is_string() && sv.as_str().unwrap_or("").starts_with('='))
+        {
+            val_i(resolve(ctx, sv)?)?
+        } else if let Some(s) = sv.as_str() {
+            s.parse::<i64>().ok()?
+        } else {
+            get_i(e, "stacks", 1)?
+        }
+    } else {
+        1
     };
     let scope = get_str(e, "scope", "battlefield")?.to_string();
-    let per_hit = get_bool(e, "per_hit", false)?;
     let ms = vec![Mutation::AbnormalChange {
         target,
         name,
         delta,
         scope,
     }];
-    Some(per_hit_repeat(ms, per_hit, ctx.combo_self))
+    Some(per_hit_repeat(ms, true, ctx.combo_self))
 }
 
 fn op_weather(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
@@ -857,6 +993,7 @@ fn op_weather(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
     Some(vec![Mutation::WeatherSet {
         weather: get_str(e, "weather", "")?.to_string(),
         turns: get_i(e, "turns", 8)?,
+        extend: get_bool(e, "extend", false)?,
     }])
 }
 
@@ -960,7 +1097,7 @@ fn op_interrupt(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
 fn op_exchange(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
     let _ = ctx;
     Some(vec![Mutation::Exchange {
-        target: "sprite_opp".into(), // parse 无 target 字段 → 运行时恒此值
+        target: get_str(e, "target", "sprite_opp")?.to_string(),
         what: get_str(e, "what", "")?.to_string(),
     }])
 }
@@ -1215,11 +1352,144 @@ fn op_burst_grant(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         Some(J::Array(a)) => a.clone(),
         _ => vec![],
     };
+    let from_ = e
+        .get("from")
+        .or_else(|| e.get("from_"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("explicit")
+        .to_string();
+    let count = match e.get("count").filter(|v| !v.is_null()) {
+        Some(v) => crate::resolve::scalar_of(v).unwrap_or(Val::I(1)),
+        None => Val::I(1),
+    };
     Some(vec![Mutation::BurstGrant {
         target: get_str(e, "target", "sprite_self")?.to_string(),
         skill_where: e.get("skill_where").filter(|v| !v.is_null()).cloned(),
         skill_filter: get_str_opt(e, "skill_filter")?,
         effects: then,
         source: get_str_opt(e, "source")?.unwrap_or_default(),
+        from_,
+        count,
+    }])
+}
+
+fn op_replay_branch(_ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let which = get_str(e, "which", "other")?;
+    let which = if which.is_empty() { "other" } else { which };
+    Some(vec![Mutation::ReplayChoice {
+        which: which.to_string(),
+    }])
+}
+
+fn op_replace_skill(_ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let skill = get_str(e, "skill", "")?;
+    if skill.is_empty() {
+        return Some(vec![]);
+    }
+    Some(vec![Mutation::ReplaceSkill {
+        target: get_str(e, "target", "skill_opp_current")?.to_string(),
+        skill: skill.to_string(),
+        scope: get_str(e, "scope", "turn")?.to_string(),
+    }])
+}
+
+fn op_skill_rotate(_ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let offset = get_i(e, "offset", 1).unwrap_or(1);
+    Some(vec![Mutation::SkillRotate {
+        target: get_str(e, "target", "team_own")?.to_string(),
+        offset,
+    }])
+}
+
+fn op_starfall_trigger(_ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let dt = get_str(e, "damage_type", "魔攻")?;
+    let dt = if dt.is_empty() { "魔攻" } else { dt };
+    Some(vec![Mutation::StarfallTrigger {
+        target: get_str(e, "target", "sprite_opp")?.to_string(),
+        damage_type: dt.to_string(),
+    }])
+}
+
+fn op_grant_mechanism(e: &J, mechanism: &str, payload: J) -> Option<Vec<Mutation>> {
+    Some(vec![Mutation::MechanismGrant {
+        target: get_str(e, "target", "sprite_self")?.to_string(),
+        mechanism: mechanism.to_string(),
+        payload,
+        affects: get_str(e, "affects", "self")?.to_string(),
+        scope: get_str(e, "scope", "battlefield")?.to_string(),
+        source: get_str_opt(e, "source")?.unwrap_or_default(),
+    }])
+}
+
+fn op_aura(_ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let per_unit = get_i(e, "per_unit", 1)?;
+    let per_unit = if per_unit == 0 { 1 } else { per_unit };
+    let payload = serde_json::json!({
+        "stat": get_str(e, "stat", "")?,
+        "count": get_str(e, "count", "")?,
+        "per_unit": per_unit,
+        "count_params": e.get("count_params").cloned().unwrap_or(J::Null),
+    });
+    op_grant_mechanism(e, "aura", payload)
+}
+
+fn op_element_convert(_ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let from_el = e.get("from").or_else(|| e.get("from_element")).and_then(|x| x.as_str()).unwrap_or("");
+    let to_el = e.get("to").or_else(|| e.get("to_element")).and_then(|x| x.as_str()).unwrap_or("");
+    let payload = serde_json::json!({
+        "from": from_el,
+        "to": to_el,
+        "skill_filter": e.get("skill_filter").cloned().unwrap_or(J::Null),
+        "skill_where": e.get("skill_where").cloned().unwrap_or(J::Null),
+    });
+    op_grant_mechanism(e, "element_convert", payload)
+}
+
+fn op_morph(_ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let category = e
+        .get("category")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or_else(|| J::String("same_element".into()));
+    let payload = serde_json::json!({
+        "category": category,
+        "skill_filter": e.get("skill_filter").cloned().unwrap_or(J::Null),
+        "skill_where": e.get("skill_where").cloned().unwrap_or(J::Null),
+    });
+    op_grant_mechanism(e, "morph", payload)
+}
+
+fn op_grant_choice(_ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let choices = match e.get("choices") {
+        Some(J::Array(a)) => J::Array(a.clone()),
+        _ => J::Array(vec![]),
+    };
+    let payload = serde_json::json!({
+        "choices": choices,
+        "action": get_str(e, "action", "")?,
+        "name": get_str(e, "name", "")?,
+        "skill_filter": e.get("skill_filter").cloned().unwrap_or(J::Null),
+        "skill_where": e.get("skill_where").cloned().unwrap_or(J::Null),
+        "element": e.get("element").cloned().unwrap_or(J::Null),
+    });
+    op_grant_mechanism(e, "grant_choice", payload)
+}
+
+fn op_counter(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let mode = get_str(e, "mode", "add")?.to_string();
+    let raw = if mode == "set" {
+        e.get("value").filter(|v| !v.is_null()).or_else(|| e.get("delta").filter(|v| !v.is_null()))
+    } else {
+        e.get("delta").filter(|v| !v.is_null()).or_else(|| e.get("value").filter(|v| !v.is_null()))
+    };
+    let delta = match raw {
+        Some(v) => val_i(resolve(ctx, v)?)?,
+        None => 0,
+    };
+    Some(vec![Mutation::CounterWrite {
+        target: get_str(e, "target", "sprite_self")?.to_string(),
+        key: get_str(e, "key", "")?.to_string(),
+        delta,
+        mode,
     }])
 }

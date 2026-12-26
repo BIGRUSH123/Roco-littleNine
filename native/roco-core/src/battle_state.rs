@@ -88,6 +88,8 @@ pub struct BattleSkill {
     pub mech_energy_reduction: i64,
     #[serde(default)]
     pub burst_effects: Vec<IrPayload>,
+    #[serde(default)]
+    pub morph_temp: bool,
 }
 
 fn one_f() -> f64 { 1.0 }
@@ -109,11 +111,25 @@ impl BattleSkill {
             element_override: String::new(),
             mech_energy_reduction: 0,
             burst_effects: vec![],
+            morph_temp: false,
         }
     }
 
-    fn effective_base(&self) -> &crate::data::skills::SkillJson {
+    pub fn effective_base(&self) -> &crate::data::skills::SkillJson {
         self.replaced_by.as_ref().unwrap_or(&self.base)
+    }
+
+    /// 变身产物的能耗修正（如 复写 energy_delta = -2）；非变身槽位返回 0。
+    pub fn henshin_cost_delta(&self) -> i64 {
+        if self.morph_temp || self.replaced_by.is_none() {
+            return 0;
+        }
+        self.base
+            .morph
+            .as_ref()
+            .and_then(|v| v.get("energy_delta"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
     }
 
     pub fn name(&self) -> String {
@@ -157,6 +173,14 @@ impl BattleSkill {
     pub fn combo(&self) -> i64 {
         let base_combo = if self.nullified { -1 } else { self.effective_base().combo };
         base_combo + self.modifiers.get("combo").copied().unwrap_or(0.0) as i64
+    }
+
+    pub fn combo_keyword(&self) -> bool {
+        let b = self.effective_base();
+        match b.combo_keyword {
+            Some(flag) => flag,
+            None => b.combo >= 2,
+        }
     }
 
     pub fn power(&self) -> i64 {
@@ -264,6 +288,12 @@ pub enum EffectKind {
         max_stacks: i64,
         #[serde(default = "default_true")]
         tick_per_stack: bool,
+        #[serde(default)]
+        absorb_to_source: bool,
+        #[serde(default)]
+        release_on_action: bool,
+        #[serde(default)]
+        release_on_damage: bool,
     },
     StatBuff {
         #[serde(default)]
@@ -285,18 +315,29 @@ pub enum EffectKind {
     },
     /// MarkEffect 的精灵级副本（印记本体在 GlobalState）
     Mark,
+    /// GrantEffect：机制授予声明（aura / element_convert / morph / grant_choice）
+    Grant {
+        #[serde(default)]
+        mechanism: String,
+        #[serde(default = "default_self_affects")]
+        affects: String,
+        #[serde(default)]
+        payload: IrPayload,
+    },
 }
 
 fn one_i() -> i64 { 1 }
 fn default_true() -> bool { true }
 fn default_add() -> String { "add".into() }
 fn default_sprite_self() -> String { "sprite_self".into() }
+fn default_self_affects() -> String { "self".into() }
 
 impl Effect {
     pub fn is_stat_buff(&self) -> bool { matches!(self.kind, EffectKind::StatBuff { .. }) }
     pub fn is_abnormal(&self) -> bool { matches!(self.kind, EffectKind::Abnormal { .. }) }
     pub fn is_state(&self) -> bool { matches!(self.kind, EffectKind::State { .. }) }
     pub fn is_modifier(&self) -> bool { matches!(self.kind, EffectKind::Modifier { .. }) }
+    pub fn is_grant(&self) -> bool { matches!(self.kind, EffectKind::Grant { .. }) }
 
     pub fn steps(&self) -> i64 {
         match &self.kind {
@@ -419,6 +460,10 @@ pub struct Sprite {
     #[serde(default)]
     pub pending_modifiers: Vec<PendingModifier>,
     #[serde(default)]
+    pub pending_energy_gain_delta: Vec<(i64, String)>,
+    #[serde(default)]
+    pub energy_gain_delta_turn: i64,
+    #[serde(default)]
     pub trait_suppressed: bool,
     /// 属性缓存（py Sprite._stat_cache_dirty / _cached_*）：None=脏。
     /// 仅 invalidate_stat_cache 时清空——transform 后保持旧值（py 既有行为）
@@ -444,6 +489,9 @@ pub struct Sprite {
     /// 直改修正追踪：技能名 → {attr: 累计 delta}（_remove_direct_mods 用）
     #[serde(default)]
     pub direct_mod_tracked: BTreeMap<String, BTreeMap<String, f64>>,
+    /// 直改 set 模式原值追踪：技能名 → {attr: Option<prev>}（_remove_direct_mods 用）
+    #[serde(default)]
+    pub direct_mod_set_prev: BTreeMap<String, BTreeMap<String, Option<f64>>>,
 }
 
 fn ten_i() -> i64 { 10 }
@@ -480,7 +528,12 @@ impl Sprite {
         }
         let base = self.initial_stats.get(stat_key).copied().unwrap_or(0);
         if stat_key == "speed" {
-            (base + total_steps * SPEED_STEP).max(0)
+            let mut total = (base + total_steps * SPEED_STEP + self.sum_steps("speed_flat")) as f64;
+            let ratio = self.modifiers.get("speed").copied().unwrap_or(0.0);
+            if ratio != 0.0 {
+                total *= 1.0 + ratio;
+            }
+            crate::damage::py_round(total).max(0)
         } else {
             crate::damage::py_round(base as f64 * (1.0 + total_steps as f64 / STEP_PCT)).max(0)
         }
@@ -512,9 +565,57 @@ impl Sprite {
         10
     }
 
+    pub fn energy_gain_delta(&self) -> i64 {
+        for e in &self.active_effects {
+            if let EffectKind::Modifier { attr, value, .. } = &e.kind {
+                if attr == "energy_gain_delta" {
+                    return *value as i64 + self.energy_gain_delta_turn;
+                }
+            }
+        }
+        if let Some(&v) = self.modifiers.get("energy_gain_delta") {
+            return v as i64 + self.energy_gain_delta_turn;
+        }
+        self.energy_gain_delta_turn
+    }
+
+    pub fn queue_energy_gain_delta(&mut self, delta: i64, source: String) {
+        if delta != 0 {
+            self.pending_energy_gain_delta.push((delta, source));
+        }
+    }
+
+    pub fn arm_pending_energy_gain(&mut self) -> i64 {
+        if self.pending_energy_gain_delta.is_empty() {
+            return 0;
+        }
+        let total: i64 = self.pending_energy_gain_delta.iter().map(|(d, _)| *d).sum();
+        self.pending_energy_gain_delta.clear();
+        self.energy_gain_delta_turn += total;
+        total
+    }
+
+    pub fn clear_turn_energy_gain(&mut self) {
+        self.energy_gain_delta_turn = 0;
+    }
+
     pub fn gain_energy(&mut self, amount: i64) -> i64 {
-        let room = (self.max_energy() - self.energy).max(0);
-        let actual = room.min(amount);
+        self.gain_energy_opt(amount, false)
+    }
+
+    pub fn gain_energy_opt(&mut self, amount: i64, overflow: bool) -> i64 {
+        if amount <= 0 {
+            return 0;
+        }
+        let adj = (amount + self.energy_gain_delta()).max(0);
+        if adj <= 0 {
+            return 0;
+        }
+        let actual = if overflow {
+            adj
+        } else {
+            (self.max_energy() - self.energy).max(0).min(adj)
+        };
         self.energy += actual;
         actual
     }
@@ -705,7 +806,7 @@ impl Sprite {
             return false;
         }
         let fhp = self.frozen_hp();
-        if fhp > 0 && self.current_hp <= fhp {
+        if fhp > 0 && self.current_hp < fhp {
             self.current_hp = 0;
             return true;
         }
@@ -808,10 +909,25 @@ impl Sprite {
         };
         let len_before = self.active_effects.len();
         let mut changed = false;
+        let had_grant_removed = self.active_effects.iter().any(|e| {
+            e.is_grant() && scopes.contains(&e.scope.as_str())
+        });
         self.active_effects
             .retain(|e| !scopes.contains(&e.scope.as_str()));
         if len_before != self.active_effects.len() {
             changed = true;
+        }
+        if had_grant_removed {
+            let has_aura = self.active_effects.iter().any(|e| {
+                matches!(&e.kind, EffectKind::Grant { mechanism, .. } if mechanism == "aura")
+            });
+            if !has_aura {
+                for (k, v) in self.counters.iter_mut() {
+                    if k.starts_with("aura:") {
+                        *v = 0;
+                    }
+                }
+            }
         }
         let mod_scopes = self.mod_scopes.clone();
         for (mod_key, mod_scope) in &mod_scopes {
@@ -1041,6 +1157,23 @@ impl Sprite {
     pub fn modifier(&self, key: &str, default: f64) -> f64 {
         self.modifiers.get(key).copied().unwrap_or(default)
     }
+
+    /// 混血判定（bloodline.py::is_mixed_blood）。
+    pub fn is_mixed_blood(&self) -> bool {
+        let bl = self.bloodline.trim();
+        if bl.is_empty() {
+            return false;
+        }
+        if matches!(bl, "首领" | "污染" | "奇异") {
+            return true;
+        }
+        !self.species.elements().iter().any(|e| e == bl)
+    }
+
+    /// 解除情报遮蔽状态（木桶状态 / 月陨星状态）。
+    pub fn release_intel_states(&mut self, on: &str) {
+        self.active_effects.retain(|e| !crate::statics::is_intel_state(&e.name, on));
+    }
 }
 
 fn effect_is_category(e: &Effect, category: &str) -> bool {
@@ -1146,6 +1279,8 @@ pub struct Mark {
     #[serde(default)]
     pub power_bonus: i64,
     #[serde(default)]
+    pub power_mult: f64,
+    #[serde(default)]
     pub damage_mult: f64,
     #[serde(default)]
     pub speed_penalty: i64,
@@ -1156,11 +1291,21 @@ pub struct Mark {
     #[serde(default)]
     pub turn_end_damage_pct: f64,
     #[serde(default)]
+    pub turn_end_damage_element: String,
+    #[serde(default)]
     pub switch_damage_pct: f64,
     #[serde(default)]
     pub switch_energy_loss: i64,
     #[serde(default)]
     pub starfall_damage: i64,
+    #[serde(default)]
+    pub leave_random_debuffs: i64,
+    #[serde(default)]
+    pub buff_bonus_layers: i64,
+    #[serde(default)]
+    pub trigger_energy_cost: i64,
+    #[serde(default)]
+    pub trigger_dual_atk_steps: i64,
     #[serde(default)]
     pub condition: String,
 }
@@ -1178,7 +1323,17 @@ pub struct GlobalState {
     #[serde(default)]
     pub weather_turns: i64,
     #[serde(default)]
+    pub is_night: bool,
+    #[serde(default)]
     pub mark_effects: BTreeMap<String, Vec<Mark>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TurnSkillInfo {
+    pub name: String,
+    pub element: String,
+    pub skill_type: String,
+    pub energy_cost: Option<i64>,
 }
 
 // ── 延迟 / 调度 ──
@@ -1332,6 +1487,19 @@ pub struct BattleState {
     pub skill_tags: BTreeMap<u64, IMap>,
     #[serde(default)]
     pub devotion_effect_cache: BTreeMap<String, Vec<IrPayload>>,
+    // ── 上回合/本回合系别与能耗寄存器 ──
+    #[serde(default)]
+    pub last_turn_elements: [IMap; 2],
+    #[serde(default)]
+    pub last_turn_energy: [i64; 2],
+    #[serde(default)]
+    pub turn_elements: [IMap; 2],
+    #[serde(default)]
+    pub turn_energy: [i64; 2],
+    #[serde(default)]
+    pub turn_skills: [Option<TurnSkillInfo>; 2],
+    #[serde(default)]
+    pub replaced_restore: BTreeSet<(String, usize)>,
     /// py battle._mcts_sim：MCTS 仿真模式（跳过 UI 显示效果创建与事件字符串）。
     /// 不参与序列化与摘要——只影响 replayer 的显示效果分支。
     #[serde(skip)]
@@ -1404,8 +1572,21 @@ impl BattleState {
                     base: ss.base.clone(),
                 };
                 let hp = ss.initial_stats.get("hp").copied().unwrap_or(0);
-                let skills: Vec<BattleSkill> =
-                    ss.skills.iter().cloned().map(BattleSkill::from_base).collect();
+                let skills: Vec<BattleSkill> = ss
+                    .skills
+                    .iter()
+                    .cloned()
+                    .map(|mut sk| {
+                        // 对齐 Python battle_from_spec + SkillCompiler：
+                        // Skill.load(d) 保留 spec 内的元数据，仅从 data/skills/<name>.json 刷新 effects/choices/use_devotion
+                        if let Some(live) = crate::data::skills::skill_by_name(&sk.name) {
+                            sk.effects = live.effects;
+                            sk.choices = live.choices;
+                            sk.use_devotion = live.use_devotion;
+                        }
+                        BattleSkill::from_base(sk)
+                    })
+                    .collect();
                 let bloodline = if !ss.bloodline.is_empty() {
                     ss.bloodline.clone()
                 } else {
@@ -1439,6 +1620,8 @@ impl BattleState {
                     last_abnormal_dmg: BTreeMap::new(),
                     pending_effects: vec![],
                     pending_modifiers: vec![],
+                    pending_energy_gain_delta: vec![],
+                    energy_gain_delta_turn: 0,
                     trait_suppressed: false,
                     stat_cache: std::cell::RefCell::new(None),
                     moe_chain: vec![],
@@ -1449,16 +1632,20 @@ impl BattleState {
                     bloodline_skill: ss.bloodline_skill.clone(),
                     trait_direct_effects: vec![],
                     direct_mod_tracked: BTreeMap::new(),
+                    direct_mod_set_prev: BTreeMap::new(),
                 };
                 player.team.push(sprite);
             }
             players.push(player);
         }
+        let norm_weather = crate::cond::normalize_weather(&spec.weather).to_string();
+        let init_weather_turns = if norm_weather.is_empty() { 0 } else { 8 };
         BattleState {
             players: [players.remove(0), players.remove(0)],
             globals: GlobalState {
-                weather: spec.weather.clone(),
-                weather_turns: 0,
+                weather: norm_weather,
+                weather_turns: init_weather_turns,
+                is_night: false,
                 mark_effects: BTreeMap::new(),
             },
             turn: 0,
@@ -1472,6 +1659,7 @@ impl BattleState {
             pending_escape: None,
             borrowed_restore: BTreeMap::new(),
             wish_restore: BTreeMap::new(),
+            replaced_restore: BTreeSet::new(),
             burst_effects: BTreeMap::new(),
             burst_names: BTreeMap::new(),
             counter_values: IMap::new(),
@@ -1479,6 +1667,11 @@ impl BattleState {
             skill_history: BTreeMap::new(),
             skill_tags: BTreeMap::new(),
             devotion_effect_cache: BTreeMap::new(),
+            last_turn_elements: [IMap::new(), IMap::new()],
+            last_turn_energy: [0, 0],
+            turn_elements: [IMap::new(), IMap::new()],
+            turn_energy: [0, 0],
+            turn_skills: [None, None],
             mcts_sim: false,
         }
     }

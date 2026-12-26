@@ -4,43 +4,102 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(from = "SkillJsonRaw")]
 pub struct SkillJson {
-    #[serde(default)]
     pub id: i64,
     pub name: String,
-    #[serde(default)]
     pub element: String,
-    #[serde(default)]
     pub skill_type: String,
-    #[serde(default)]
     pub power: i64,
-    #[serde(default)]
     pub energy_cost: i64,
-    #[serde(default)]
     pub counter: String,
-    #[serde(default)]
     pub priority: i64,
     /// 连击数：-1=不参与连击（JSON 显式写），1=单次，2+=多次。
     /// 缺省 1=单次，与 py SimFactory._build_skill_list 一致（Skill.load
     /// 曾缺省 -1 造成双加载器不一致，已统一为 1）。
-    #[serde(default = "default_combo")]
     pub combo: i64,
-    #[serde(default)]
+    pub combo_keyword: Option<bool>,
     pub effects: Vec<serde_json::Value>,
-    #[serde(default)]
     pub exclusive_to: String,
-    #[serde(default)]
     pub transmission: i64,
-    #[serde(default)]
     pub description: String,
-    #[serde(default)]
     pub usable_while_charging: bool,
-    #[serde(default)]
     pub use_devotion: bool,
+    pub choices: Vec<serde_json::Value>,
+    pub morph: Option<serde_json::Value>,
+    pub qiaobian: Option<serde_json::Value>,
+    pub tag: String,
 }
 
-fn default_combo() -> i64 {
-    1
+#[derive(Deserialize)]
+struct SkillJsonRaw {
+    #[serde(default)]
+    id: i64,
+    name: String,
+    #[serde(default)]
+    element: String,
+    #[serde(default)]
+    skill_type: String,
+    #[serde(default)]
+    power: i64,
+    #[serde(default)]
+    energy_cost: i64,
+    #[serde(default)]
+    counter: String,
+    #[serde(default)]
+    priority: i64,
+    #[serde(default)]
+    combo: Option<i64>,
+    #[serde(default)]
+    combo_keyword: Option<bool>,
+    #[serde(default)]
+    effects: Vec<serde_json::Value>,
+    #[serde(default)]
+    exclusive_to: String,
+    #[serde(default)]
+    transmission: i64,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    usable_while_charging: bool,
+    #[serde(default)]
+    use_devotion: bool,
+    #[serde(default)]
+    choices: Vec<serde_json::Value>,
+    #[serde(default)]
+    morph: Option<serde_json::Value>,
+    #[serde(default)]
+    qiaobian: Option<serde_json::Value>,
+    #[serde(default)]
+    tag: String,
+}
+
+impl From<SkillJsonRaw> for SkillJson {
+    fn from(r: SkillJsonRaw) -> Self {
+        let has_combo_key = r.combo.is_some();
+        Self {
+            id: r.id,
+            name: r.name,
+            element: r.element,
+            skill_type: r.skill_type,
+            power: r.power,
+            energy_cost: r.energy_cost,
+            counter: r.counter,
+            priority: r.priority,
+            combo: r.combo.unwrap_or(1),
+            combo_keyword: r.combo_keyword.or(Some(has_combo_key)),
+            effects: r.effects,
+            exclusive_to: r.exclusive_to,
+            transmission: r.transmission,
+            description: r.description,
+            usable_while_charging: r.usable_while_charging,
+            use_devotion: r.use_devotion,
+            choices: r.choices,
+            morph: r.morph,
+            qiaobian: r.qiaobian,
+            tag: r.tag,
+        }
+    }
 }
 
 /// 从项目 data/skills 目录加载全部技能（文件名 = 技能名）。
@@ -62,12 +121,11 @@ pub fn load_skill_dir(dir: &std::path::Path) -> std::io::Result<Vec<SkillJson>> 
     Ok(out)
 }
 
-/// 按名查技能（形态变换 build_skills / 借用等按名构建场景）。
-/// 相对 CWD 的 data/skills 惰性加载一次（与 VmEngine::new("data") 同约定）。
-pub fn skill_by_name(name: &str) -> Option<SkillJson> {
+/// 全局技能缓存（按技能名索引，惰性加载一次）。
+pub fn all_skills() -> &'static std::collections::BTreeMap<String, SkillJson> {
     static CACHE: std::sync::OnceLock<std::collections::BTreeMap<String, SkillJson>> =
         std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(|| {
+    CACHE.get_or_init(|| {
         let mut m = std::collections::BTreeMap::new();
         if let Ok(list) = load_skill_dir(std::path::Path::new("data/skills")) {
             for s in list {
@@ -75,8 +133,18 @@ pub fn skill_by_name(name: &str) -> Option<SkillJson> {
             }
         }
         m
-    });
-    cache.get(name).cloned()
+    })
+}
+
+/// 按名查技能（形态变换 build_skills / 借用等按名构建场景）。
+/// 相对 CWD 的 data/skills 惰性加载一次（与 VmEngine::new("data") 同约定）。
+pub fn skill_by_name(name: &str) -> Option<SkillJson> {
+    all_skills().get(name).cloned()
+}
+
+/// 按 ID 查技能名（愿力血脉技能查表）。
+pub fn skill_by_id(id: i64) -> Option<SkillJson> {
+    all_skills().values().find(|s| s.id == id).cloned()
 }
 
 /// 按名批量构建 BattleSkill（py battle.build_skills）。
