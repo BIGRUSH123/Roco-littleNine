@@ -326,13 +326,17 @@ class ObserverRegistry:
     # ── Firing ──
 
     def candidates_for(self, trigger: str):
-        """Return observers that can fire for trigger."""
+        """Return an immutable snapshot of observers that can fire for trigger.
+
+        Returning a tuple prevents live-list iteration bugs if a triggered
+        observer registers/unregisters observers for the same trigger mid-loop.
+        """
         candidates = self._by_trigger.get(trigger, ())
         if not self._fallback:
-            return candidates
+            return tuple(candidates) if candidates else ()
         if not candidates:
-            return self._fallback
-        return (obs for obs in self._observers if not obs.listen or trigger in obs.listen)
+            return tuple(self._fallback)
+        return tuple(obs for obs in self._observers if not obs.listen or trigger in obs.listen)
 
     def candidates_for_owner(self, trigger: str, owner_id: int | None):
         """Return observers for trigger that pass a single-owner filter.

@@ -485,6 +485,7 @@ class BattleMechanicsMixin:
             sprite.species = boss_species
             self._invalidate_ctx_team_cache()
             sprite.initial_stats = dict(result.final_stats)
+            sprite._invalidate_stat_cache()
             sprite.max_hp = result.final_stats['hp']
             sprite.current_hp = max(1, round(result.final_stats['hp'] * hp_ratio))
             sprite.bloodline_skills = dict(boss_species.bloodline_skills)

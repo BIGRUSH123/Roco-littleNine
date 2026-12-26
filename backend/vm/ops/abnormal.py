@@ -18,7 +18,7 @@ def op_abnormal(ctx: Ctx, effect) -> list[Mutation]:
         scope=effect.scope,
     )]
 
-    combo = max(1, ctx.combo_self)
+    combo = min(max(1, ctx.combo_self), 256)
     if combo > 1 and result:
         result = result * combo
 

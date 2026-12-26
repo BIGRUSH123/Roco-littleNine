@@ -481,9 +481,11 @@ class SkillResolver:
         # 此前只读 use.modifiers（旧 kind 层，IR 语料下恒空）→ 这两类修正对估伤
         # 完全不可见（实测：精灵级 power_mult=1.5 时实战 39→59、估伤恒 33）。
         skill_mods = getattr(bs, '_modifiers', None) or {}
+        mark_pm = globals_.mark_power_mult(attacker_team, bs) - 1.0
         power_mult = (1.0
                       + (float(attacker.power_mult_modifier) - 1.0)
-                      + (float(skill_mods.get('power_mult', 1.0) or 1.0) - 1.0)) * use.power_mult
+                      + (float(skill_mods.get('power_mult', 1.0) or 1.0) - 1.0)
+                      + mark_pm) * use.power_mult
         damage_mult = (1.0
                        + (float(attacker.damage_mult_modifier) - 1.0)
                        + (float(skill_mods.get('damage_mult', 1.0) or 1.0) - 1.0)) * use.damage_mult
@@ -571,7 +573,7 @@ class SkillResolver:
         mult = 1.0
         for de in def_elems:
             mult *= chart.get(de, 1.0)
-        return mult
+        return 3.0 if mult > 3.0 else mult
 
     @staticmethod
     def _get_stab(skill: Skill, attacker: Sprite) -> float:
@@ -599,7 +601,7 @@ class SkillResolver:
         mult = 1.0
         for attr in attrs:
             mult *= _TYPE_CHART.get(elem, {}).get(attr, 1.0)
-        return mult
+        return 3.0 if mult > 3.0 else mult
 
     @staticmethod
     def turn_end(

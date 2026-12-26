@@ -13,7 +13,7 @@ MARK_TEMPLATES: dict[str, MarkEffect] = {
     # ── Positive marks ──
     "攻击印记": MarkEffect(
         name="攻击印记", source="印记", category="positive", scope="persistent",
-        power_bonus=10,
+        power_mult=0.10,
     ),
     "蓄电印记": MarkEffect(
         name="蓄电印记", source="印记", category="positive", scope="persistent",
@@ -37,9 +37,11 @@ MARK_TEMPLATES: dict[str, MarkEffect] = {
     ),
     "龙噬印记": MarkEffect(
         name="龙噬印记", source="印记", category="positive", scope="persistent",
+        trigger_energy_cost=3, trigger_dual_atk_steps=4,
     ),
     "蓄势印记": MarkEffect(
         name="蓄势印记", source="印记", category="positive", scope="persistent",
+        power_mult=0.30, energy_mod=-1, condition="is_attack",
     ),
 
     # ── Negative marks ──

@@ -350,7 +350,7 @@ class CombatReplayerMixin:
         mult = 1.0
         for attr in (attrs.split(',') if attrs else []):
             mult *= _TYPE_CHART.get(element, {}).get(attr.strip(), 1.0)
-        return mult
+        return 3.0 if mult > 3.0 else mult
 
     def _apply_starfall_trigger(self, m: StarfallTrigger) -> str:
         """手动触发星陨印记（starfall_trigger op）。"""

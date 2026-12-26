@@ -76,7 +76,7 @@ def op_mark(ctx: Ctx, effect) -> list[Mutation]:
         source_abnormal=getattr(effect, "source_abnormal", None),
     )]
 
-    combo = max(1, ctx.combo_self)
+    combo = min(max(1, ctx.combo_self), 256)
     if combo > 1 and result:
         result = result * combo
 

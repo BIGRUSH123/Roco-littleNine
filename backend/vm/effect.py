@@ -139,9 +139,10 @@ class MarkEffect(EffectObject):
 
     # Per-stack behavior fields (0 = no effect)
     power_bonus: int = 0                  # +N 威力 per stack
+    power_mult: float = 0.0               # +N% 威力倍率 per stack（攻击印记 +10%、蓄势印记 +30%）
     damage_mult: float = 0.0              # +N% 伤害倍率 per stack
     speed_penalty: int = 0                # -N 速度 per stack
-    energy_mod: int = 0                   # -N 能耗 per stack
+    energy_mod: int = 0                   # -N 能耗 per stack（负值表示能耗+N，如蓄势印记 -1）
     turn_end_energy: int = 0              # +N 能量 per stack at turn end
     turn_end_damage_pct: float = 0.0      # N% maxHP damage per stack at turn end
     turn_end_damage_element: str = ""     # 回合末伤害的系别（走克制；中毒印记=毒）
@@ -150,6 +151,8 @@ class MarkEffect(EffectObject):
     starfall_damage: int = 0              # N 威力幻系魔法伤害 per stack
     leave_random_debuffs: int = 0         # 离场时换入者获得 N 层随机属性减益 per stack（暗涌）
     buff_bonus_layers: int = 0            # 携带方获得增益时额外 +N 层 per stack（萌芽）
+    trigger_energy_cost: int = 0          # 释放指定能耗技能后触发（龙噬印记=3）
+    trigger_dual_atk_steps: int = 0       # 触发后获得双攻步数 per stack（龙噬印记=4，即双攻+40%）
 
     condition: str = ""                   # "is_attack" | "is_first" | "not_first" | ""
 

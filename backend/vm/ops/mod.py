@@ -68,8 +68,9 @@ def op_stat_stage(ctx: Ctx, op) -> list[Mutation]:
         target=op.target, stat=stat, steps=steps, scope=op.scope, source=op.source,
     )]
     # 连击技能的效果一律按「每次释放」各结算一次（连击 = 释放次数）
-    if ctx.combo_self > 1:
-        result = result * ctx.combo_self
+    combo = min(max(1, ctx.combo_self), 256)
+    if combo > 1:
+        result = result * combo
     return result
 
 
@@ -99,8 +100,9 @@ def op_power_mod(ctx: Ctx, op) -> list[Mutation]:
         "power", "power_mult", "energy_cost", "priority",
         "combo", "combo_set", "combo_mult", "use_count_bonus",
     ))
-    if not self_param and ctx.combo_self > 1:
-        result = result * ctx.combo_self
+    combo = min(max(1, ctx.combo_self), 256)
+    if not self_param and combo > 1:
+        result = result * combo
     return result
 
 
@@ -123,8 +125,9 @@ def op_mult_mod(ctx: Ctx, op) -> list[Mutation]:
         "power", "power_mult", "energy_cost", "priority",
         "combo", "combo_set", "combo_mult", "use_count_bonus",
     ))
-    if not self_param and ctx.combo_self > 1:
-        result = result * ctx.combo_self
+    combo = min(max(1, ctx.combo_self), 256)
+    if not self_param and combo > 1:
+        result = result * combo
     return result
 
 
@@ -159,7 +162,7 @@ def op_heal(ctx: Ctx, op) -> list[Mutation]:
     else:
         amount = 0
     # 治疗也按每次释放各结算一次（聚盐「2连击，每次连击自己回复8%生命」= 16%）
-    combo = max(1, ctx.combo_self)
+    combo = min(max(1, ctx.combo_self), 256)
     if amount > 0:
         return [Heal(target=op.target, amount=amount)] * combo
     elif amount < 0:

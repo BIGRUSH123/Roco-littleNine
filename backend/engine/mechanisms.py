@@ -119,6 +119,8 @@ def forecast_lethal(enemy: Sprite, me: Sprite) -> bool:
         type_mult = 1.0
         for el in my_elements:
             type_mult *= chart.get(el, 1.0)
+        if type_mult > 3.0:
+            type_mult = 3.0
         # 连击 = N 次独立命中：单段伤害 × 段数（与实战同序；此前把段数并进公式，
         # 等于只在末尾取整一次）
         from backend.sim.battleskill import effective_combo

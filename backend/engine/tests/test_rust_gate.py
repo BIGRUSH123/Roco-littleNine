@@ -45,7 +45,7 @@ def battle_from_spec(spec: dict) -> Battle:
             from backend.common.models import SpeciesStats
 
             raw_species = {k: v for k, v in ss.items() if k in
-                           ("name", "number", "attributes", "bloodline", "ability",
+                           ("name", "number", "appearance", "attributes", "bloodline", "ability",
                             "ability_id", "pre_species", "bloodline_skills")}
             raw_species["bloodline_skills"] = dict(raw_species.get("bloodline_skills") or {})
             species = SpeciesStats(**raw_species)

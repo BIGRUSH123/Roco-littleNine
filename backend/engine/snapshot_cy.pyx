@@ -277,7 +277,7 @@ cpdef double get_element_advantage_cy(
     for def_elem in def_elements:
         mult *= chart.get(def_elem, 1.0)
 
-    return mult
+    return 3.0 if mult > 3.0 else mult
 
 
 @cython.boundscheck(False)
@@ -505,7 +505,11 @@ cpdef build_ctx_cy(
     cdef dict mark_stacks_opp = {}
     cdef int mark_count_opp = 0
     cdef double mark_bonus_own = 0.0
+    cdef double mark_power_mult_own = 0.0
     cdef str weather = ""
+    _cur_sk = (getattr(battle_skill, 'replaced_by', None) or getattr(battle_skill, 'base', None)) if battle_skill is not None else self_skill
+    _cur_sk_type = getattr(_cur_sk, 'skill_type', '') if _cur_sk is not None else ''
+    cdef bint _cur_is_attack = bool(getattr(_cur_sk, 'is_attack', False)) or _cur_sk_type in ('物攻', '魔攻', '动态攻击')
 
     # 导入 MarkEffect 类型
     from backend.vm.effect import MarkEffect
@@ -520,6 +524,10 @@ cpdef build_ctx_cy(
                 cond = m.condition
                 if cond == '' or (cond == 'is_first' and is_first) or (cond == 'not_first' and not is_first):
                     mark_bonus_own += m.damage_mult * m.stacks
+            if m.power_mult:
+                cond = m.condition
+                if cond == '' or (cond == 'is_attack' and _cur_is_attack):
+                    mark_power_mult_own += m.power_mult * m.stacks
         for m in globals_.mark_effects.get(opp_team, ()):
             if not isinstance(m, MarkEffect):
                 continue
@@ -620,7 +628,7 @@ cpdef build_ctx_cy(
     # ── 计算 modifier 合并值 ──
     cdef double damage_reduction_self = min(1.0,
         damage_reduction_mod_self + skill_mods.get("damage_reduction", 0.0))
-    cdef double power_mult_self = 1.0 + (power_mult_mod_self - 1.0) + (skill_mods.get("power_mult", 1.0) - 1.0)
+    cdef double power_mult_self = 1.0 + (power_mult_mod_self - 1.0) + (skill_mods.get("power_mult", 1.0) - 1.0) + mark_power_mult_own
     cdef double damage_mult_self = 1.0 + (damage_mult_mod_self - 1.0) + (skill_mods.get("damage_mult", 1.0) - 1.0)
 
     # ── Build Ctx ──

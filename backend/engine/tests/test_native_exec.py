@@ -26,7 +26,7 @@ except ImportError:
 from backend.engine.tests.test_native_resolve import _ctx_json, _make_ctx
 from backend.vm.executor import execute as py_execute
 
-PAYLOAD_KEYS = {"then", "effects", "cond", "elif_", "skill_where", "listen"}
+PAYLOAD_KEYS = {"then", "effects", "cond", "elif_", "skill_where", "listen", "payload"}
 
 # Rust serde snake_case tag → Python dataclass 类名
 RUST_TO_PY = {
@@ -62,6 +62,14 @@ RUST_TO_PY = {
     "transform": "TransformMutation",
     "trait_interaction": "TraitInteractionMutation",
     "gain_skills": "GainSkillsMutation",
+    "replay_choice": "ReplayChoice",
+    "mechanism_grant": "MechanismGrant",
+    "counter_write": "CounterWrite",
+    "stat_random": "StatRandom",
+    "stat_convert": "StatConvert",
+    "replace_skill": "ReplaceSkill",
+    "skill_rotate": "SkillRotate",
+    "starfall_trigger": "StarfallTrigger",
 }
 
 
@@ -104,8 +112,8 @@ def _norm_rust(json_str: str) -> tuple:
     d = json.loads(json_str)
     # Rust serde tag 形如 {"op": "stat_change", ...}（snake_case 类型名）
     op = RUST_TO_PY[d.pop("op")]
-    # 字段名对齐 Python dataclass（Replay.from_ 在 Rust serde 里叫 "from"）
-    if op == "Replay" and "from" in d:
+    # 字段名对齐 Python dataclass（from_ 在 Rust serde 里叫 "from"）
+    if op in ("Replay", "BurstGrant", "StatConvert") and "from" in d:
         d["from_"] = d.pop("from")
     fields = {}
     for k, v in d.items():

@@ -5,7 +5,9 @@ from __future__ import annotations
 import gc
 import multiprocessing as mp
 import os
+import queue
 import random
+import sys
 import threading
 import time
 import traceback
@@ -390,6 +392,8 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
     )
     req_q = connect_info["request_queue"]
     reply_conn = connect_info["reply_conn"]
+    reply_timeout_s = float(connect_info.get("reply_timeout_s", 300.0))
+    stuck_timeout_s = float(connect_info.get("stuck_timeout_s", 90.0))
     chunk_count = 0
 
     try:
@@ -402,10 +406,87 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
                 continue
 
             n_slots = min(envs_per_worker, len(chunk))
-            batcher = CooperativeVecBatcher(worker_id, shm_buf, req_q, reply_conn, active_count=n_slots)
+            batcher = CooperativeVecBatcher(
+                worker_id,
+                shm_buf,
+                req_q,
+                reply_conn,
+                active_count=n_slots,
+                reply_timeout_s=reply_timeout_s,
+            )
             outputs: list[Any] = [None] * len(chunk)
             cursor = [0]
             err_tb: list[str] = []
+            slot_tids: dict[int, int] = {}
+            slot_meta: dict[int, str] = {}
+            last_beat = [time.monotonic()]
+            stop_mon = threading.Event()
+
+            orig_eval = batcher.evaluate
+
+            def _beat_eval(slot, model_id, state, mask, _orig=orig_eval, _beat=last_beat):
+                _beat[0] = time.monotonic()
+                res = _orig(slot, model_id, state, mask)
+                _beat[0] = time.monotonic()
+                return res
+
+            batcher.evaluate = _beat_eval  # type: ignore[method-assign]
+
+            def _stuck_monitor(
+                _stop=stop_mon,
+                _beat=last_beat,
+                _tids=slot_tids,
+                _meta=slot_meta,
+                _wid=worker_id,
+                _limit=stuck_timeout_s,
+                _res_q=res_q,
+            ) -> None:
+                if _limit <= 0:
+                    return
+                poll_s = min(5.0, max(0.2, _limit / 4.0))
+                while not _stop.wait(poll_s):
+                    idle = time.monotonic() - _beat[0]
+                    if idle >= _limit:
+                        frames = sys._current_frames()
+                        lines = [
+                            f"VecEnv worker {_wid} stuck for {idle:.1f}s without eval/game progress",
+                            f"active_slots={_meta}",
+                        ]
+                        spinning = []
+                        for s_idx, tid in sorted(_tids.items()):
+                            fr = frames.get(tid)
+                            if fr is None:
+                                continue
+                            st = "".join(traceback.format_stack(fr))
+                            if (
+                                "cond.wait" not in st
+                                and "acquire_exec" not in st
+                                and "_exec_lock.acquire" not in st
+                            ):
+                                spinning.append(
+                                    f"--- SPINNING slot={s_idx} tid={tid} meta={_meta.get(s_idx)} ---\n{st}"
+                                )
+                        if spinning:
+                            lines.extend(spinning)
+                        else:
+                            for s_idx, tid in sorted(_tids.items()):
+                                fr = frames.get(tid)
+                                if fr is not None:
+                                    lines.append(
+                                        f"--- slot={s_idx} tid={tid} meta={_meta.get(s_idx)} ---\n"
+                                        + "".join(traceback.format_stack(fr))
+                                    )
+                        dump = "\n".join(lines)
+                        with suppress(Exception):
+                            sys.stderr.write(dump + "\n")
+                            sys.stderr.flush()
+                        with suppress(Exception):
+                            _res_q.put((False, dump))
+                            time.sleep(0.5)
+                        os._exit(99)
+
+            mon_thread = threading.Thread(target=_stuck_monitor, daemon=True)
+            mon_thread.start()
 
             def _slot_runner(
                 slot: int,
@@ -414,7 +495,11 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
                 _outputs=outputs,
                 _cursor=cursor,
                 _err_tb=err_tb,
+                _tids=slot_tids,
+                _meta=slot_meta,
+                _beat=last_beat,
             ) -> None:
+                _tids[slot] = threading.get_ident()
                 _batcher.acquire_exec()
                 exc: BaseException | None = None
                 try:
@@ -423,16 +508,25 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
                             break
                         idx = _cursor[0]
                         _cursor[0] += 1
+                        t_info = _chunk[idx]
+                        _meta[slot] = (
+                            f"r={t_info.get('roster_idx')} bseed={t_info.get('battle_seed')} "
+                            f"pseed={t_info.get('policy_seed')} side={t_info.get('side')} "
+                            f"opp={t_info.get('opp_spec')} la={t_info.get('lead_a', 0)} lb={t_info.get('lead_b', 0)}"
+                        )
+                        _beat[0] = time.monotonic()
                         _outputs[idx] = _run_one_game_core(
-                            _chunk[idx],
+                            t_info,
                             factory,
                             lambda ref, _s=slot, _b=_batcher: VecRemoteEvaluator(_b, _s, ref),
                         )
+                        _beat[0] = time.monotonic()
                 except BaseException as err:
                     exc = err
                     if not _err_tb:
                         _err_tb.append(traceback.format_exc())
                 finally:
+                    _meta.pop(slot, None)
                     _batcher.release_exec()
                     _batcher.mark_thread_done(exc)
 
@@ -444,6 +538,7 @@ def _vec_worker_loop(connect_info: dict, cmd_q, res_q) -> None:
                 t.start()
             for t in threads:
                 t.join()
+            stop_mon.set()
 
             err = batcher.error
             if err is not None:
@@ -471,10 +566,13 @@ class SpireVecWorkerPool:
         *,
         max_batch_size: int = 256,
         wait_ms: float = 0.8,
+        reply_timeout_s: float = 300.0,
+        collect_timeout_s: float = 600.0,
     ):
         self.num_workers = max(1, int(num_workers))
         self.envs_per_worker = max(1, int(envs_per_worker))
         self.device = device
+        self._collect_timeout_s = max(1.0, float(collect_timeout_s))
         self._ctx = mp.get_context("spawn")
         self.server = SpireGPUInferenceServer(
             self.num_workers,
@@ -483,6 +581,7 @@ class SpireVecWorkerPool:
             ctx=self._ctx,
             max_batch_size=max_batch_size,
             wait_ms=wait_ms,
+            reply_timeout_s=reply_timeout_s,
         )
         self._cmd_qs: list = []
         self._res_qs: list = []
@@ -596,12 +695,53 @@ class SpireVecWorkerPool:
             self._cmd_qs[wid].put([t for _, t in pairs])
 
         ordered: list[Any] = [None] * len(tasks)
-        for wid in range(n_active):
-            ok, payload = self._res_qs[wid].get()
-            if not ok:
-                raise RuntimeError(f"VecEnv worker {wid} failed: {payload}")
-            for (orig_idx, _), res in zip(chunks[wid], payload, strict=True):
-                ordered[orig_idx] = res
+        pending: set[int] = set(range(n_active))
+        deadline = time.monotonic() + self._collect_timeout_s
+        while pending:
+            if self.server.error is not None:
+                raise RuntimeError(
+                    f"SpireGPUInferenceServer crashed during collect: {self.server.error!r}"
+                ) from self.server.error
+            progressed = False
+            for wid in list(pending):
+                try:
+                    ok, payload = self._res_qs[wid].get_nowait()
+                except queue.Empty:
+                    proc = self._procs[wid]
+                    if not proc.is_alive():
+                        try:
+                            ok, payload = self._res_qs[wid].get(timeout=0.5)
+                        except queue.Empty:
+                            raise RuntimeError(
+                                f"VecEnv worker {wid} died unexpectedly (exitcode={proc.exitcode})"
+                            ) from None
+                    else:
+                        continue
+                pending.remove(wid)
+                progressed = True
+                if not ok:
+                    raise RuntimeError(f"VecEnv worker {wid} failed: {payload}")
+                for (orig_idx, _), res in zip(chunks[wid], payload, strict=True):
+                    ordered[orig_idx] = res
+            if not pending:
+                break
+            if time.monotonic() >= deadline:
+                alive_map = {wid: self._procs[wid].is_alive() for wid in sorted(pending)}
+                raise TimeoutError(
+                    f"SpireVecWorkerPool.collect timed out after {self._collect_timeout_s:.1f}s "
+                    f"(pending workers={alive_map}, server_err={self.server.error!r})"
+                )
+            if not progressed:
+                first_wid = min(pending)
+                try:
+                    ok, payload = self._res_qs[first_wid].get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                pending.remove(first_wid)
+                if not ok:
+                    raise RuntimeError(f"VecEnv worker {first_wid} failed: {payload}")
+                for (orig_idx, _), res in zip(chunks[first_wid], payload, strict=True):
+                    ordered[orig_idx] = res
         return ordered
 
 

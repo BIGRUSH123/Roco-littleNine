@@ -36,7 +36,7 @@ def _get_element_advantage(atk_element: str, def_elements: list[str]) -> float:
     mult = 1.0
     for de in def_elements:
         mult *= chart.get(de, 1.0)
-    return mult
+    return 3.0 if mult > 3.0 else mult
 
 
 def _compute_speed_self(ss: Sprite, stat_stages: dict[str, int]) -> int:
@@ -312,6 +312,10 @@ def build_ctx(
     mark_stacks_opp: dict[str, int] = {}
     mark_count_opp = 0
     mark_bonus_own = 0.0
+    mark_power_mult_own = 0.0
+    _cur_sk = (getattr(battle_skill, 'replaced_by', None) or getattr(battle_skill, 'base', None)) if battle_skill is not None else self_skill
+    _cur_sk_type = getattr(_cur_sk, 'skill_type', '') if _cur_sk is not None else ''
+    _cur_is_attack = bool(getattr(_cur_sk, 'is_attack', False)) or _cur_sk_type in ('物攻', '魔攻', '动态攻击')
     if g:
         for m in g.mark_effects.get(own_team, ()):
             if not isinstance(m, MarkEffect):
@@ -322,6 +326,10 @@ def build_ctx(
                 cond = m.condition
                 if cond == '' or (cond == 'is_first' and is_first) or (cond == 'not_first' and not is_first):
                     mark_bonus_own += m.damage_mult * m.stacks
+            if m.power_mult:
+                cond = m.condition
+                if cond == '' or (cond == 'is_attack' and _cur_is_attack):
+                    mark_power_mult_own += m.power_mult * m.stacks
         for m in g.mark_effects.get(opp_team, ()):
             if not isinstance(m, MarkEffect):
                 continue
@@ -450,7 +458,8 @@ def build_ctx(
             + skill_mods.get("damage_reduction", 0.0)),
         power_mult_self=1.0
             + (power_mult_mod_self - 1.0)
-            + (skill_mods.get("power_mult", 1.0) - 1.0),
+            + (skill_mods.get("power_mult", 1.0) - 1.0)
+            + mark_power_mult_own,
         damage_mult_self=1.0
             + (damage_mult_mod_self - 1.0)
             + (skill_mods.get("damage_mult", 1.0) - 1.0),

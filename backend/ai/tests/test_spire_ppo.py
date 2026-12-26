@@ -2192,3 +2192,107 @@ def test_same_turn_multi_action_item_encoding_and_gae_zero_discount():
     assert recs[0]["return"] == pytest.approx(recs[1]["return"], abs=1e-6)
     assert recs[1]["return"] == pytest.approx(expected_ret_1, abs=1e-6)
 
+
+def test_vec_server_deadlock_guards_timeout_crash_and_worker_death():
+    """验证 VecEnv IPC 防死锁保护：超时唤醒、服务端崩溃关闭全管道、worker 意外死亡秒级报错。"""
+    import multiprocessing as mp
+    import queue as py_queue
+    import threading
+    import time
+
+    from backend.ai.models.spire.spire_encoder import encode_spire_state
+    from backend.ai.models.spire.spire_vec_server import SpireSharedBuffer
+    from backend.ai.search.mcts_actions import get_valid_actions
+    from backend.sim.factory import SimFactory
+
+    factory = SimFactory()
+    rosters, _ = build_roster_pool("meta_mirror", num_rosters=1, seed=601, team_size=6)
+    b = factory.build_battle(
+        factory.build_player("A", rosters[0][0], item=rosters[0][2]),
+        factory.build_player("B", rosters[0][1], item=rosters[0][3]),
+    )
+    st = encode_spire_state(b, perspective="A")
+    _, mask = get_valid_actions(b.player_a, b)
+
+    # 1) CooperativeVecBatcher 回复超时：同进程全部并发线程应在 ~0.5s 内收到 TimeoutError，绝不死锁
+    shm = SpireSharedBuffer(1, 2, create=True)
+    r_conn, s_conn = mp.Pipe(duplex=False)
+    try:
+        req_q: py_queue.Queue = py_queue.Queue()
+        batcher = CooperativeVecBatcher(0, shm, req_q, r_conn, active_count=2, reply_timeout_s=0.5)
+        errs: list[BaseException] = []
+
+        def _call(slot: int):
+            batcher.acquire_exec()
+            try:
+                batcher.evaluate(slot, "m", st, mask)
+            except BaseException as exc:
+                errs.append(exc)
+            finally:
+                batcher.release_exec()
+                batcher.mark_thread_done()
+
+        t0 = time.monotonic()
+        ts = [threading.Thread(target=_call, args=(s,)) for s in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(timeout=5.0)
+        elapsed = time.monotonic() - t0
+        assert all(not t.is_alive() for t in ts)
+        assert elapsed < 3.0
+        assert len(errs) == 2 and all(isinstance(e, TimeoutError) for e in errs)
+
+        # 2) 服务端关闭管道（模拟异常退出）：worker 立即收到 RuntimeError 而非阻塞
+        s_conn.close()
+        batcher2 = CooperativeVecBatcher(0, shm, req_q, r_conn, active_count=1, reply_timeout_s=5.0)
+        batcher2.acquire_exec()
+        try:
+            with pytest.raises(RuntimeError, match="pipe closed"):
+                batcher2.evaluate(0, "m", st, mask)
+        finally:
+            batcher2.release_exec()
+    finally:
+        r_conn.close()
+        s_conn.close()
+        shm.close(unlink=True)
+
+    # 3) SpireVecWorkerPool：服务端推理异常（未注册 model_id）与 worker 强杀均在数秒内抛错退出
+    task_bad = {
+        "model_path": "nonexistent_model_id",
+        "pair": 0,
+        "side": "A",
+        "roster_idx": 0,
+        "matchup": rosters[0],
+        "lineup_hash": "h0",
+        "battle_seed": 11,
+        "policy_seed": 22,
+        "max_turns": 6,
+        "stochastic": True,
+        "record": False,
+        "opp_spec": ("rule_fast", "default"),
+        "gamma": 0.99,
+        "gae_lambda": 0.95,
+        "pbrs_scale": 1.0,
+        "lives_weight": 0.4,
+        "hp_weight": 0.2,
+    }
+    t0 = time.monotonic()
+    with (
+        SpireVecWorkerPool(2, 2, "cpu", reply_timeout_s=3.0, collect_timeout_s=10.0) as pool,
+        pytest.raises(RuntimeError),
+    ):
+        pool.collect([dict(task_bad, pair=i) for i in range(4)])
+    assert time.monotonic() - t0 < 15.0
+
+    # 4) 强杀 worker 进程：collect 必须立刻检测 is_alive()==False 抛错，不得死等
+    net = SpireBattleNet(d_model=32, num_layers=1, nhead=2, value_bins=11, second_pass_layers=0)
+    t0 = time.monotonic()
+    with SpireVecWorkerPool(1, 2, "cpu", reply_timeout_s=3.0, collect_timeout_s=10.0) as pool:
+        pool.register_model("m", net)
+        pool._procs[0].terminate()
+        pool._procs[0].join(timeout=3.0)
+        with pytest.raises(RuntimeError, match="died unexpectedly"):
+            pool.collect([dict(task_bad, model_path="m")])
+    assert time.monotonic() - t0 < 10.0
+

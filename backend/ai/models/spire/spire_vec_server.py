@@ -222,6 +222,7 @@ class SpireGPUInferenceServer:
         ctx,
         max_batch_size: int = 512,
         wait_ms: float = 1.0,
+        reply_timeout_s: float = 300.0,
         use_bf16: bool = False,
         use_cuda_graph: bool = True,
     ):
@@ -232,6 +233,7 @@ class SpireGPUInferenceServer:
         self.device = device
         self.max_batch_size = max(1, int(max_batch_size))
         self.wait_s = max(0.0, float(wait_ms) / 1000.0)
+        self.reply_timeout_s = max(0.5, float(reply_timeout_s))
         self._is_cuda = self.device.startswith("cuda")
         self._use_amp = bool(use_bf16 and self._is_cuda and torch.cuda.is_bf16_supported())
         self._use_cuda_graph = bool(use_cuda_graph and self._is_cuda and not self._use_amp)
@@ -275,6 +277,7 @@ class SpireGPUInferenceServer:
             "envs_per_worker": self.envs_per_worker,
             "request_queue": self.request_queue,
             "reply_conn": self._worker_reply_recv[worker_id],
+            "reply_timeout_s": self.reply_timeout_s,
         }
 
     def register_model(self, model_id: str, model: SpireBattleNet) -> None:
@@ -475,6 +478,10 @@ class SpireGPUInferenceServer:
                 for wid in worker_ids:
                     with suppress(Exception):
                         self._server_reply_send[wid].send(False)
+                # 关闭全部 worker 回复管道：确保未落入本批的其他 worker 下次 recv() 立刻 EOF 唤醒而非永久阻塞
+                for conn in self._server_reply_send:
+                    with suppress(Exception):
+                        conn.close()
                 self._stop.set()
                 break
 
@@ -493,11 +500,14 @@ class CooperativeVecBatcher:
         request_queue,
         reply_conn,
         active_count: int,
+        *,
+        reply_timeout_s: float = 300.0,
     ):
         self.worker_id = int(worker_id)
         self.shm_buf = shm_buf
         self.request_queue = request_queue
         self.reply_conn = reply_conn
+        self._reply_timeout_s = max(0.5, float(reply_timeout_s))
 
         self._exec_lock = threading.Lock()
         self._cond = threading.Condition()
@@ -523,12 +533,28 @@ class CooperativeVecBatcher:
         payload = (self.worker_id, self._waiting)
         self._waiting = {}
         self._waiting_total = 0
-        self.request_queue.put(payload)
-        ok = self.reply_conn.recv()
-        if not ok:
-            self.error = RuntimeError(f"SpireGPUInferenceServer failed for worker {self.worker_id}")
-        self._generation += 1
-        self._cond.notify_all()
+        try:
+            self.request_queue.put(payload, timeout=self._reply_timeout_s)
+            if not self.reply_conn.poll(self._reply_timeout_s):
+                self.error = TimeoutError(
+                    f"SpireGPUInferenceServer reply timed out after {self._reply_timeout_s:.1f}s "
+                    f"(worker {self.worker_id})"
+                )
+            else:
+                ok = self.reply_conn.recv()
+                if not ok:
+                    self.error = RuntimeError(
+                        f"SpireGPUInferenceServer failed for worker {self.worker_id}"
+                    )
+        except (EOFError, BrokenPipeError, OSError) as exc:
+            self.error = RuntimeError(
+                f"SpireGPUInferenceServer pipe closed for worker {self.worker_id}: {exc}"
+            )
+        except BaseException as exc:
+            self.error = exc
+        finally:
+            self._generation += 1
+            self._cond.notify_all()
 
     def evaluate(
         self,

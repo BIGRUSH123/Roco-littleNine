@@ -42,6 +42,7 @@ def _species_dict(ss) -> dict:
     return {
         "name": ss.name,
         "number": ss.number,
+        "appearance": getattr(ss, "appearance", ""),
         "attributes": ss.attributes,
         "bloodline": ss.bloodline,
         "ability": ss.ability,
@@ -51,7 +52,14 @@ def _species_dict(ss) -> dict:
     }
 
 
-def _leader_forms(species_db, number: str, appearance: str = ""):
+def _leader_forms(
+    species_db,
+    number: str,
+    appearance: str = "",
+    *,
+    nature: str | None = None,
+    iv: dict[str, int] | None = None,
+):
     """首领形态候选列表（与 Python 侧动作 17-21 同序）。
 
     Rust 引擎需要完整候选列表 + 每个候选的六维，才能实现「玩家选形态」的
@@ -64,7 +72,7 @@ def _leader_forms(species_db, number: str, appearance: str = ""):
     calc = StatsCalc()
     out = []
     for s in species_db.leader_form_candidates(number, appearance):
-        result = calc.compute(s)
+        result = calc.compute(s, nature=nature, iv=iv)
         out.append({
             **_species_dict(s),
             "initial_stats": dict(result.final_stats),
@@ -73,9 +81,16 @@ def _leader_forms(species_db, number: str, appearance: str = ""):
     return out
 
 
-def _find_leader_form(species_db, number: str):
+def _find_leader_form(
+    species_db,
+    number: str,
+    appearance: str = "",
+    *,
+    nature: str | None = None,
+    iv: dict[str, int] | None = None,
+):
     """兼容旧接口：返回首个候选（无候选返回 None）。"""
-    forms = _leader_forms(species_db, number)
+    forms = _leader_forms(species_db, number, appearance, nature=nature, iv=iv)
     return forms[0] if forms else None
 
 
@@ -105,16 +120,22 @@ def _build_sprite_spec(species_db, spec: dict) -> dict:
             p = Path("data/skills") / f"{sk_name}.json"
             if p.exists():
                 bloodline_skill = json.loads(p.read_text(encoding="utf-8"))
+    iv_dict = dict(spec.get("iv") or {})
+    nature_val = spec.get("nature")
+    forms = _leader_forms(
+        species_db, species.number, species.appearance,
+        nature=nature_val, iv=iv_dict or None,
+    )
     return {
         **_species_dict(species),
         "initial_stats": dict(result.final_stats),
-        "nature": spec.get("nature"),
-        "iv": dict(spec.get("iv") or {}),
+        "nature": nature_val,
+        "iv": iv_dict,
         "energy": 10,
         "skills": skills_raw,
         "bloodline": bloodline,
-        "leader_forms": _leader_forms(species_db, species.number, species.appearance),
-        "leader_form": _find_leader_form(species_db, species.number),
+        "leader_forms": forms,
+        "leader_form": forms[0] if forms else None,
         "bloodline_skill": bloodline_skill,
     }
 

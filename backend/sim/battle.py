@@ -238,7 +238,8 @@ class Battle(BattleMechanicsMixin):
         if hasattr(skill.base, 'element') and skill.base.element and self.globals.weather:
             cost = round(cost * self.globals.weather_energy_mod(skill.base.element))
 
-        cost -= self.globals.mark_energy_mod(team)
+        eff_skill = skill.replaced_by or skill.base
+        cost -= self.globals.mark_energy_mod(team, eff_skill)
         # 巧变产物：能耗-1（wiki: 使用后会变为指定范围内的随机技能，且能耗-1）
         if getattr(skill, '_morph_temp', False):
             cost -= 1
@@ -571,7 +572,7 @@ class Battle(BattleMechanicsMixin):
                 if "mod_scopes" in s:
                     sprite._mod_scopes = s["mod_scopes"].copy()
                 if "pending_mods" in s:
-                    sprite._pending_modifiers = list(s["pending_mods"])
+                    sprite._pending_modifiers = [copy(m) for m in s["pending_mods"]]
                 if "pending_energy_gain" in s:
                     sprite._pending_energy_gain_delta = list(s["pending_energy_gain"])
                 if "energy_gain_turn" in s:
@@ -1516,10 +1517,11 @@ class Battle(BattleMechanicsMixin):
             return 'B'
         speed_a = s_a.effective_stat('speed') - self.globals.mark_speed_penalty('A')
         speed_b = s_b.effective_stat('speed') - self.globals.mark_speed_penalty('B')
-        if speed_a > speed_b:
-            return 'A'
-        if speed_b > speed_a:
-            return 'B'
+        if speed_a != speed_b:
+            from backend.common.constants import normalize_weather
+            if normalize_weather(self.globals.weather) == 'dream':
+                return 'A' if speed_a < speed_b else 'B'
+            return 'A' if speed_a > speed_b else 'B'
         return 'A' if random.random() < 0.5 else 'B'
 
     def _resolve_single_action(self, team: str, action: Action,
@@ -2131,6 +2133,26 @@ class Battle(BattleMechanicsMixin):
             self.inc_team_counter(team, 'defense_skill')
         elif record.skill_type not in ('物攻', '魔攻', '动态攻击'):
             self.inc_team_counter(team, 'status_skill')
+
+        # 龙噬印记等「释放指定能耗技能后获得双攻增益」印记触发
+        if not user.is_fainted:
+            from backend.vm.effect import MarkEffect, StatBuffEffect
+            for me in self.globals.mark_effects.get(team, ()):
+                if (isinstance(me, MarkEffect) and me.stacks > 0
+                        and me.trigger_energy_cost > 0
+                        and cost == me.trigger_energy_cost
+                        and me.trigger_dual_atk_steps):
+                    steps = me.trigger_dual_atk_steps * me.stacks
+                    user.add_effect(StatBuffEffect(
+                        name=f'{me.name}·物攻↑', source=me.name,
+                        stat_key='atk', steps=steps, scope='battlefield',
+                    ))
+                    user.add_effect(StatBuffEffect(
+                        name=f'{me.name}·魔攻↑', source=me.name,
+                        stat_key='sp_atk', steps=steps, scope='battlefield',
+                    ))
+                    if not mcts_sim:
+                        events.append(f'{user.name} {me.name}触发: 双攻+{steps * 10}%')
 
         # 本回合技能信息（合拍：回合末比对系别/类型/能耗；name 供
         # flag_set flag:"cooldown" target:"skill_opp_current" 定位被打断的技能）

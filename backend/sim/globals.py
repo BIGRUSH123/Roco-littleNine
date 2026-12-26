@@ -33,7 +33,7 @@ class GlobalEffects:
     """全局战场效果：天气 + 双方印记 + 场地。"""
 
     # 天气
-    weather: str = ''           # "" | "rain" | "sand" | "snow"
+    weather: str = ''           # "" | "rain" | "sand" | "snow" | "thunder" | "dream"
     weather_turns: int = 0
 
     # 世界状态：王国入夜（安眠 等特性以 is_night 条件读取）
@@ -113,7 +113,7 @@ class GlobalEffects:
         return None
 
     def mark_power_bonus(self, team: str, skill: Skill) -> int:
-        """印记威力加成。"""
+        """印记固定威力加成。"""
         total = 0
         for me in self.mark_effects.get(team, []):
             if isinstance(me, MarkEffect) and me.is_positive and me.power_bonus:
@@ -121,6 +121,17 @@ class GlobalEffects:
                     continue
                 total += me.power_bonus * me.stacks
         return total
+
+    def mark_power_mult(self, team: str, skill: Skill | None = None) -> float:
+        """印记威力倍率加成（如攻击印记 +10%/层、蓄势印记 攻击技能 +30%/层）。"""
+        bonus = 0.0
+        is_atk = bool(getattr(skill, 'is_attack', False)) if skill is not None else False
+        for me in self.mark_effects.get(team, []):
+            if isinstance(me, MarkEffect) and me.power_mult:
+                if me.condition == 'is_attack' and not is_atk:
+                    continue
+                bonus += me.power_mult * me.stacks
+        return 1.0 + bonus
 
     def mark_damage_mult(self, team: str, is_first: bool) -> float:
         """印记伤害倍率。"""
@@ -141,11 +152,14 @@ class GlobalEffects:
                 total += me.speed_penalty * me.stacks
         return total
 
-    def mark_energy_mod(self, team: str) -> int:
-        """印记能耗减免。"""
+    def mark_energy_mod(self, team: str, skill: Skill | None = None) -> int:
+        """印记能耗减免（正值减耗，负值加耗；带 is_attack 条件的仅作用于攻击技能）。"""
         total = 0
+        is_atk = bool(getattr(skill, 'is_attack', False)) if skill is not None else False
         for me in self.mark_effects.get(team, []):
             if isinstance(me, MarkEffect) and me.energy_mod:
+                if me.condition == 'is_attack' and not is_atk:
+                    continue
                 total += me.energy_mod * me.stacks
         return total
 
@@ -346,7 +360,7 @@ class GlobalEffects:
             attr = attr.strip()
             if attr:
                 mult *= _TYPE_CHART.get(element, {}).get(attr, 1.0)
-        return mult
+        return 3.0 if mult > 3.0 else mult
 
     def set_weather(self, weather: str, turns: int = WEATHER_DURATION) -> None:
         from backend.common.constants import normalize_weather

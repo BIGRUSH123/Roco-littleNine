@@ -24,7 +24,7 @@ def _type_mult(element: str, defender_elements) -> float:
         attr = str(attr).strip()
         if attr:
             mult *= chart.get(attr, 1.0)
-    return mult
+    return 3.0 if mult > 3.0 else mult
 
 
 def _stab_mult(element: str, attacker_elements) -> float:
