@@ -2,14 +2,15 @@
   "source": "https://rocopvp.tzrain.wiki/api/popular/teams",
   "fetched_at": "2026-09-19T17:31:14+00:00",
   "generated_at": "2026-09-19T17:32:07+00:00",
-  "raw_count": 87,
-  "usable_count": 87,
-  "selected_count": 41,
+  "raw_count": 107,
+  "usable_count": 107,
+  "selected_count": 61,
   "selection_notes": [
     "首领血脉队 8/8",
     "精灵上限 4 下仅 35 支，放宽到 5",
     "flex 替补位 40 个",
-    "手工增补：粉粉钥鹿鹤（B站阵容，来源非站点；重建 meta_teams 时会丢）"
+    "手工增补：粉粉钥鹿鹤（B站阵容，来源非站点；重建 meta_teams 时会丢）",
+    "新赛季增补：从 rocoduel.com（lane=new/hot）导入 20 支不同体系 train 队（2026-12-27）"
   ],
   "teams": [
     {
@@ -6247,10 +6248,2729 @@
         }
       ],
       "split": "holdout"
+    },
+    {
+      "name": "平衡队",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "应对平衡"
+      ],
+      "archetype": "平衡队",
+      "source_id": "rocoduel_h278LQNm",
+      "like_count": 0,
+      "sprites": [
+        {
+          "name": "翠顶夫人",
+          "skills": [
+            "力量增效",
+            "风隐",
+            "水环",
+            "水刃"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "音速犬",
+          "skills": [
+            "热身",
+            "火云车",
+            "当头棒喝",
+            "跌落"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "草",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "寂灭骨龙",
+          "skills": [
+            "先发制人",
+            "隼鳞",
+            "吓退",
+            "偷袭"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "尖嘴狐仙",
+          "skills": [
+            "焚烧烙印",
+            "炎枪",
+            "火焰护盾",
+            "冰点"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "化蝶（喵喵的样子）",
+          "skills": [
+            "晒太阳",
+            "麻痹",
+            "掩护",
+            "破罐破摔"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "海豹船长",
+          "skills": [
+            "斩断",
+            "听桥",
+            "水刃",
+            "取念"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "愿力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "疯狂水世界 国际服测试",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "雨天水队"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_ThVYzBNF",
+      "like_count": 3,
+      "sprites": [
+        {
+          "name": "水灵",
+          "skills": [
+            "润泽",
+            "离子震荡",
+            "水泡盾",
+            "气泡"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "def"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "贝古斯",
+          "skills": [
+            "灵媒",
+            "磁暴",
+            "燃尽",
+            "倾泻"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "def"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "冰钻布鲁斯",
+          "skills": [
+            "力量增效",
+            "先发制人",
+            "火焰冲锋",
+            "暴风雪"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "彩蝶鲨",
+          "skills": [
+            "灵媒",
+            "天洪",
+            "贮藏",
+            "回旋风暴"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "荆棘电环",
+          "skills": [
+            "晒太阳",
+            "冰点",
+            "速冻",
+            "倾泻"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "踏实",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "古卷执政官",
+          "skills": [
+            "先发制人",
+            "蓄能轰击",
+            "防反",
+            "大爆炸"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "def"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "踏实",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "愿力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "黑猫狼王队",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "黑猫狼王"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_ZVWGxZfe",
+      "like_count": 0,
+      "sprites": [
+        {
+          "name": "黑猫巫师",
+          "skills": [
+            "魔法增效",
+            "嗜痛",
+            "魔能爆",
+            "彗星"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "普通",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "恶魔狼",
+          "skills": [
+            "蝙蝠",
+            "有效预防",
+            "惊吓盒子",
+            "吞噬"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "开朗",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "卡瓦重（雪山附近的样子）",
+          "skills": [
+            "速冻",
+            "顶端优势",
+            "冰雹",
+            "摇篮曲"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "画间沉铁兽",
+          "skills": [
+            "先发制人",
+            "冰爪",
+            "截拳",
+            "有效预防"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "秩序鱿墨",
+          "skills": [
+            "风墙",
+            "能量刃",
+            "超级糖果",
+            "倾泻"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "声波缇塔",
+          "skills": [
+            "地刺",
+            "齿轮扭矩",
+            "轴承支撑",
+            "啮合传递"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "仪式星陨",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "仪式星陨"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_WTps8CF1",
+      "like_count": 5,
+      "sprites": [
+        {
+          "name": "贝古斯",
+          "skills": [
+            "四维降解",
+            "离子震荡",
+            "燃尽",
+            "焚烧烙印"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "sp_def"
+          ],
+          "bloodline": "幻",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "玳塔",
+          "skills": [
+            "冥想",
+            "休息回复",
+            "超维投射",
+            "错乱"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "普通",
+          "nature_fixed": "沉默",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "怖哭菇",
+          "skills": [
+            "吓退",
+            "星链",
+            "错乱",
+            "冥想"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "沉默",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "仪式巨像",
+          "skills": [
+            "四维降解",
+            "灵媒",
+            "硬化",
+            "热砂"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "胆小",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "离心舞者",
+          "skills": [
+            "翼击",
+            "离子震荡",
+            "多维击打",
+            "轴承支撑"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "幻",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "加油蟹",
+          "skills": [
+            "水幕冲击",
+            "超级糖果",
+            "示弱",
+            "击鼓传花"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "萌",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "三三配队",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "梦想三三"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_zVDbGMoC",
+      "like_count": 0,
+      "sprites": [
+        {
+          "name": "飞飞钥",
+          "skills": [
+            "飞羽",
+            "拟寄生",
+            "风隐",
+            "倾泻"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "沉默",
+          "role": "tank",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "梦想三三",
+          "skills": [
+            "叠势",
+            "追打",
+            "防御反击",
+            "气沉丹田"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "沉默",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "椰浆布丁",
+          "skills": [
+            "天洪",
+            "离子震荡",
+            "打雪仗",
+            "泡沫幻影"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "寂灭骨龙",
+          "skills": [
+            "龙威",
+            "坟场搏击",
+            "隼鳞",
+            "报复"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "电球咩咩",
+          "skills": [
+            "加大功率",
+            "落雷",
+            "闪击折返",
+            "风墙"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "瞌睡王",
+          "skills": [
+            "能量刃",
+            "有效预防",
+            "气沉丹田",
+            "斩断"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "武",
+          "nature_fixed": "固执",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "酷猫平衡队",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "酷猫平衡"
+      ],
+      "archetype": "平衡队",
+      "source_id": "rocoduel_Suev6zD2",
+      "like_count": 0,
+      "sprites": [
+        {
+          "name": "魔力猫",
+          "skills": [
+            "藤绞",
+            "斩断",
+            "重击",
+            "纤维化"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "开朗",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "荆棘电环",
+          "skills": [
+            "欺诈契约",
+            "冰点",
+            "倾泻",
+            "防御"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "踏实",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "绒光优优",
+          "skills": [
+            "虹光冲击",
+            "流沙",
+            "热砂",
+            "硬化"
+          ],
+          "iv_fixed": [
+            "sp_atk",
+            "def",
+            "speed"
+          ],
+          "bloodline": "光",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "影狸",
+          "skills": [
+            "幽灵爆发",
+            "毒孢子",
+            "毒液渗透",
+            "黑手"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "海枝枝（杏黄百合）",
+          "skills": [
+            "天洪",
+            "嘲弄",
+            "灵媒",
+            "润泽"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "贝古斯",
+          "skills": [
+            "能量守恒",
+            "燃尽",
+            "磁暴",
+            "倾泻"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "def"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "仙龙迪迪",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "仙龙迪迪"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_ouvPKwai",
+      "like_count": 0,
+      "sprites": [
+        {
+          "name": "霹雳迪迪",
+          "skills": [
+            "放晴",
+            "落雷",
+            "取念",
+            "色散"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "绒仙子",
+          "skills": [
+            "光刃",
+            "扇风",
+            "啮合传递",
+            "草虫冲击"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "克莱因龙",
+          "skills": [
+            "休息回复",
+            "绵里藏针",
+            "魔法增效",
+            "捧杀"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "飞飞钥",
+          "skills": [
+            "飞羽",
+            "能量守恒",
+            "风隐",
+            "倾泻"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "def"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "踏实",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "权杖-V",
+          "skills": [
+            "无畏之心",
+            "冰晶坠",
+            "钢铁洪流",
+            "泥浆铠甲"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "锤头鹳",
+          "skills": [
+            "潮涌",
+            "晒太阳",
+            "取念",
+            "恶意逃离"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "愿力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "灭龙大队",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "地石灭龙"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_BE5UFXse",
+      "like_count": 1,
+      "sprites": [
+        {
+          "name": "布克棱岩",
+          "skills": [
+            "壁垒",
+            "嗜痛",
+            "岩土暴击",
+            "地刺"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "平和",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "晶石蜗（莲花刚玉的样子）",
+          "skills": [
+            "壁垒",
+            "刺盾",
+            "升龙咆哮",
+            "破罐破摔"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "def"
+          ],
+          "bloodline": "龙",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "古啦多",
+          "skills": [
+            "壁垒",
+            "刺盾",
+            "撒娇",
+            "升龙咆哮"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "sp_def"
+          ],
+          "bloodline": "龙",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "波多西",
+          "skills": [
+            "壁垒",
+            "地刺",
+            "齿轮切开",
+            "轴承支撑"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "瞌睡王",
+          "skills": [
+            "冰雹",
+            "有效预防",
+            "后发制人",
+            "斩断"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "武",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "火焰猿",
+          "skills": [
+            "吹火",
+            "焚烧烙印",
+            "地刺",
+            "爆米花爆破"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "Team 0",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "亚龙混搭"
+      ],
+      "archetype": "平衡队",
+      "source_id": "rocoduel_2NLxELzf",
+      "like_count": 1,
+      "sprites": [
+        {
+          "name": "咔咔鸟",
+          "skills": [
+            "旋转突击",
+            "羽化加速",
+            "龙卷风",
+            "快速移动"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "普通",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "伊兰亚龙",
+          "skills": [
+            "升龙咆哮",
+            "龙威",
+            "架势",
+            "绵里藏针"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "聪明",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "瞌睡王",
+          "skills": [
+            "能量刃",
+            "有效预防",
+            "气沉丹田",
+            "回旋踢"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "武",
+          "nature_fixed": "平和",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "魔力猫",
+          "skills": [
+            "防御",
+            "徒长",
+            "藤绞",
+            "孢子"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "草",
+          "nature_fixed": "悠闲",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "嘟嘟锅",
+          "skills": [
+            "毒液渗透",
+            "防御",
+            "毒孢子",
+            "霜降"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "沉默",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "朔夜伊芙",
+          "skills": [
+            "咆哮",
+            "啮合传递",
+            "撕咬",
+            "击鼓传花"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "王队",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "独角兽狼王"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_7mXCYQxc",
+      "like_count": 0,
+      "sprites": [
+        {
+          "name": "恶魔狼",
+          "skills": [
+            "吞噬",
+            "先发制人",
+            "火焰切割",
+            "蝙蝠"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "开朗",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "火羽",
+          "skills": [
+            "高温回火",
+            "焚烧烙印",
+            "幽灵爆发",
+            "回旋风暴"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "白金独角兽",
+          "skills": [
+            "冷风",
+            "气泡",
+            "虹光冲击",
+            "叶绿光束"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "聪明",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "黑猫巫师",
+          "skills": [
+            "乱打",
+            "嗜痛",
+            "彗星",
+            "午夜噪音"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_def",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "胆小",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "伊兰亚龙",
+          "skills": [
+            "超导",
+            "大爆炸",
+            "叶绿光束",
+            "绵里藏针"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "聪明",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "卡瓦重（雪山附近的样子）",
+          "skills": [
+            "械斗",
+            "筛管奔流",
+            "暴风雪",
+            "速冻"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "三翼平衡攻",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "三翼平衡攻"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_axMw3CbQ",
+      "like_count": 1,
+      "sprites": [
+        {
+          "name": "岚鸟（春天的样子）",
+          "skills": [
+            "龙卷风",
+            "筛管奔流",
+            "水刃",
+            "先发制人"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "权杖-V",
+          "skills": [
+            "无畏之心",
+            "泥浆铠甲",
+            "钢铁洪流",
+            "冰晶坠"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "sp_def"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "皇家狮鹫（崖间地的样子）",
+          "skills": [
+            "光之矛",
+            "缠丝劲",
+            "羽化加速",
+            "啄击"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "罗隐",
+          "skills": [
+            "蝙蝠",
+            "地刺",
+            "先发制人",
+            "泥浆铠甲"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "武",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "火羽",
+          "skills": [
+            "高温回火",
+            "焚烧烙印",
+            "幽灵爆发",
+            "回旋风暴"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "霹雳迪迪",
+          "skills": [
+            "加大功率",
+            "镜像反射",
+            "落雷",
+            "色散"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "愿力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "罗隐狮鹫平衡队",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "罗隐狮鹫"
+      ],
+      "archetype": "平衡队",
+      "source_id": "rocoduel_gWBEmLiH",
+      "like_count": 2,
+      "sprites": [
+        {
+          "name": "罗隐",
+          "skills": [
+            "地震",
+            "蝙蝠",
+            "泥浆铠甲",
+            "先发制人"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "sp_def"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "固执",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "皇家狮鹫（崖间地的样子）",
+          "skills": [
+            "光之矛",
+            "缠丝劲",
+            "羽化加速",
+            "啄击"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "椰浆布丁",
+          "skills": [
+            "寒风吹",
+            "水炮",
+            "泡沫幻影",
+            "洗礼"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "speed"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "胆小",
+          "role": "support",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "贝古斯",
+          "skills": [
+            "燃尽",
+            "能量守恒",
+            "取念",
+            "焚烧烙印"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "def"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "伊贝粉粉",
+          "skills": [
+            "光合作用",
+            "光能聚集",
+            "纤维化",
+            "藤绞"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "草",
+          "nature_fixed": "平和",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "迪莫",
+          "skills": [
+            "棘突",
+            "折射",
+            "气泡",
+            "寒风吹"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "沉默",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "虫鸣队",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "虫鸣体系"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_aSUBrKUy",
+      "like_count": 2,
+      "sprites": [
+        {
+          "name": "风滚暮虫（枯叶的样子）",
+          "skills": [
+            "虫网",
+            "虫鸣",
+            "防反",
+            "盛开"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "胆小",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "锤头鹳",
+          "skills": [
+            "水弹枪",
+            "风起",
+            "晒太阳",
+            "恶意逃离"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "卡瓦重（雪山附近的样子）",
+          "skills": [
+            "筛管奔流",
+            "速冻",
+            "冰晶坠",
+            "冰捆缚"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "化蝶（喵喵的样子）",
+          "skills": [
+            "虫刺",
+            "蛰针",
+            "掩护",
+            "羽化加速"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "sp_def"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "飞飞钥",
+          "skills": [
+            "飞羽",
+            "磁暴",
+            "倾泻",
+            "风隐"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "def"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "未完虫",
+          "skills": [
+            "蛰针",
+            "虫击",
+            "虫鸣",
+            "羽化加速"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "沉默",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "双龙队",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "双龙体系"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_Z1WFiiXG",
+      "like_count": 1,
+      "sprites": [
+        {
+          "name": "泥吼牙",
+          "skills": [
+            "倾泻",
+            "落石",
+            "泥浆铠甲",
+            "羽刃"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "武",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "克莱因龙",
+          "skills": [
+            "魔法增效",
+            "休息回复",
+            "绵里藏针",
+            "捧杀"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "权杖-V",
+          "skills": [
+            "无畏之心",
+            "钢铁洪流",
+            "冰晶坠",
+            "泥浆铠甲"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "绒光优优",
+          "skills": [
+            "天光",
+            "硬化",
+            "退化",
+            "热砂"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "寂灭骨龙",
+          "skills": [
+            "偷袭",
+            "先发制人",
+            "隼鳞",
+            "力量增效"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "sp_def"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "伊贝粉粉",
+          "skills": [
+            "光合作用",
+            "光能聚集",
+            "纤维化",
+            "藤绞"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "踏实",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "愿力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "Experimental",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "光水石实验"
+      ],
+      "archetype": "科研",
+      "source_id": "rocoduel_AkANzQCe",
+      "like_count": 0,
+      "sprites": [
+        {
+          "name": "迪莫",
+          "skills": [
+            "棘突",
+            "折射",
+            "恶能量",
+            "潮涌"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "恶",
+          "nature_fixed": "莽撞",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "红绒十字",
+          "skills": [
+            "贪婪",
+            "烈焰风暴",
+            "爆裂飞弹",
+            "破罐破摔"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "恶",
+          "nature_fixed": "沉默",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "水灵",
+          "skills": [
+            "掩护",
+            "涌泉",
+            "水炮",
+            "冰天雪地"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "虫",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "卷毛鸭",
+          "skills": [
+            "崩拳",
+            "抽枝",
+            "一拳",
+            "水环"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "草",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "寂灭骨龙",
+          "skills": [
+            "蜡质膜",
+            "龙之利爪",
+            "吹炎",
+            "报复"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "草",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "巨灵石",
+          "skills": [
+            "徒长",
+            "幽灵爆发",
+            "勾魂",
+            "陨石"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "草",
+          "nature_fixed": "聪明",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "愿力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "42-10 CBT Team",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "窃光蚊平衡"
+      ],
+      "archetype": "排位",
+      "source_id": "rocoduel_o1UMWujc",
+      "like_count": 1,
+      "sprites": [
+        {
+          "name": "窃光蚊",
+          "skills": [
+            "先发制人",
+            "倾泻",
+            "光之矛",
+            "蝙蝠"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "光",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "寂灭骨龙",
+          "skills": [
+            "偷袭",
+            "吓退",
+            "隼鳞",
+            "幻象"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "龙",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "冰钻布鲁斯",
+          "skills": [
+            "力量增效",
+            "跺地",
+            "有效预防",
+            "丢冰块"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "翠顶夫人",
+          "skills": [
+            "力量增效",
+            "水环",
+            "潮涌",
+            "风矢"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "speed"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "开朗",
+          "role": "support",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "燃薪虫",
+          "skills": [
+            "高温回火",
+            "藤绞",
+            "火焰护盾",
+            "引燃"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "恶",
+          "nature_fixed": "平和",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "波多西",
+          "skills": [
+            "壁垒",
+            "地刺",
+            "齿轮切开",
+            "轴承支撑"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "愿力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "高脚平衡轮转",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "高脚轮转"
+      ],
+      "archetype": "平衡队",
+      "source_id": "rocoduel_tCvvGWjB",
+      "like_count": 1,
+      "sprites": [
+        {
+          "name": "高脚鹬",
+          "skills": [
+            "远行",
+            "气泡",
+            "倾泻",
+            "风隐"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "胆小",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "石冠王蜥（本来的样子）",
+          "skills": [
+            "地刺",
+            "遁地",
+            "不动如山",
+            "力量增效"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "霹雳迪迪",
+          "skills": [
+            "放晴",
+            "晒太阳",
+            "落雷",
+            "色散"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "圣剑-X",
+          "skills": [
+            "休息回复",
+            "啮合传递",
+            "齿轮扭矩",
+            "齿轮切开"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "平和",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "伊贝粉粉",
+          "skills": [
+            "光合作用",
+            "光能聚集",
+            "富养化",
+            "藤绞"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "草",
+          "nature_fixed": "踏实",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "海枝枝（杏黄百合）",
+          "skills": [
+            "天洪",
+            "嘲弄",
+            "恐吓"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "Oops! All Drawbacks",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "机械冰火反制"
+      ],
+      "archetype": "科研",
+      "source_id": "rocoduel_DqDFKWfU",
+      "like_count": 1,
+      "sprites": [
+        {
+          "name": "圣剑-X",
+          "skills": [
+            "鸣沙陷阱",
+            "啮合传递",
+            "休息回复",
+            "齿轮扭矩"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "平和",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "鳗尾兽",
+          "skills": [
+            "聚盐",
+            "抽枝",
+            "地刺",
+            "雪替身"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "平和",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "布克棱岩",
+          "skills": [
+            "雪替身",
+            "复写",
+            "地刺",
+            "石锁"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "雪巨人",
+          "skills": [
+            "冰晶坠",
+            "先发制人",
+            "火焰护盾",
+            "惊吓盒子"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "火焰猿",
+          "skills": [
+            "冰爪",
+            "焚烧烙印",
+            "地刺",
+            "火云车"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "sp_def"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "瞌睡王",
+          "skills": [
+            "能量刃",
+            "应激反应",
+            "火焰冲锋",
+            "斩断"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "def"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "Alpha Poison",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "首领毒队"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_HBvzdKod",
+      "like_count": 3,
+      "sprites": [
+        {
+          "name": "千棘盔（本来的样子）",
+          "skills": [
+            "泡沫幻影",
+            "打湿",
+            "鸩毒",
+            "疫病吐息"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "沉默",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "裘卡",
+          "skills": [
+            "防御",
+            "阻断",
+            "毒孢子",
+            "毒囊"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "毒",
+          "nature_fixed": "沉默",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "琉璃水母",
+          "skills": [
+            "泡沫幻影",
+            "甩水",
+            "天洪",
+            "疫病吐息"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "沉默",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "厉毒修萝",
+          "skills": [
+            "三连破",
+            "种皮爆裂",
+            "缠丝劲",
+            "趁火打劫"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "武",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "石冠王蜥（本来的样子）",
+          "skills": [
+            "地刺",
+            "风墙",
+            "石锁",
+            "遁地"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "平和",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "黑羽夫人",
+          "skills": [
+            "泡沫幻影",
+            "水刃",
+            "飞羽",
+            "风隐"
+          ],
+          "iv_fixed": [
+            "hp",
+            "def",
+            "sp_def"
+          ],
+          "bloodline": "恶",
+          "nature_fixed": "踏实",
+          "role": "tank",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
+    },
+    {
+      "name": "Roulette Vargheim",
+      "tags": [
+        "rocoduel",
+        "新赛季",
+        "冰水狼王"
+      ],
+      "archetype": "体系队",
+      "source_id": "rocoduel_TuDWBBua",
+      "like_count": 1,
+      "sprites": [
+        {
+          "name": "音速犬",
+          "skills": [
+            "闪燃",
+            "灼伤",
+            "焚烧烙印",
+            "跌落"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "固执",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "海豹船长",
+          "skills": [
+            "水刃",
+            "听桥",
+            "硬门",
+            "斩断"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "武",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "恶魔狼",
+          "skills": [
+            "吞噬",
+            "先发制人",
+            "借用",
+            "蝙蝠"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "开朗",
+          "role": "closer",
+          "lead": false,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "海枝枝（杏黄百合）",
+          "skills": [
+            "打鼾",
+            "天洪",
+            "嘲弄",
+            "午夜噪音"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "冰钻布鲁斯",
+          "skills": [
+            "力量增效",
+            "先发制人",
+            "丢冰块",
+            "冰雹"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "卡瓦重（雪山附近的样子）",
+          "skills": [
+            "筛管奔流",
+            "晒太阳",
+            "冰雹",
+            "速冻"
+          ],
+          "iv_fixed": [
+            "hp",
+            "atk",
+            "speed"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ],
+      "item": "进化之力",
+      "item_source": "rocoduel",
+      "split": "train"
     }
   ],
   "split_counts": {
-    "train": 33,
+    "train": 53,
     "holdout": 8
   }
 }

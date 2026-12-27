@@ -836,8 +836,8 @@ def test_meta_teams_strict_holdout_isolation_and_perturbed_suite(sim_factory: Si
     all_teams = load_meta_teams()
     train_teams = load_meta_teams(split="train")
     holdout_teams = load_meta_teams(split="holdout")
-    assert len(all_teams) == 41
-    assert len(train_teams) == 33
+    assert len(all_teams) == 61
+    assert len(train_teams) == 53
     assert len(holdout_teams) == 8
     assert len(train_teams) + len(holdout_teams) == len(all_teams)
     train_names = {t["name"] for t in train_teams}
