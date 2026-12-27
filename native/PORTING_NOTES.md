@@ -2301,3 +2301,16 @@ Rust 同步待办（重要，追加）：
    否则动作索引与形态错位。
 5. `spec["leader_forms"]`（候选列表）已加入 `rust_selfplay_hook._build_sprite_spec`，
    Rust 侧需解析该字段（旧的单数 `leader_form` 保留兼容）。
+
+## 11. 双端结构整理与全特性迁入 IR（2026-12-28）
+
+### `476ec33`：`aura_applied` 拆分、双端常量一致性 lint、`turn.rs` 模块化
+- **光环状态独立追踪**：Python `sprite.py` / `mechanisms.py` 与 Rust `battle_state.rs` / `mechanisms.rs` 均改用独立 `aura_applied` 表与 `(prefix, source, stat)` 结构化键（不再向 `modifiers` 混写带冒号拼接键），并同步 `battle.py` 备份恢复与 `clear_effects`。
+- **双端常量静态校验**：新增 `backend/tests/test_dual_engine_constants_parity.py`，校验 `SINGLE_OWNER_TRIGGERS`、`WEATHER_ALIASES`、`COUNT_SOURCES`。
+- **`turn.rs` 拆分**：`native/roco-core/src/turn.rs`（4,091 → 2,318 行）拆出 `turn/switch.rs`、`turn/transmission.rs`、`turn/end.rs`、`turn/item.rs`，通过 `#[path = "turn/..."]` + `pub use` 保持对外 `crate::turn::*` 接口零变更。
+
+### `b4fcef1`：剩余 8 个硬编码特性全部迁入声明式 IR
+- 8 个特性（`盘根木` / `瞳中倒影` / `不死鸟` / `机械变式` / `焰色反应` / `正模标本` / `无忧无虑` / `星地善良`）统一改由 `data/traits/*.json` 顶层字段声明（详见 `data/IR_GUIDE.md`「特性顶层声明式规则」）。
+- Python 侧新增带缓存的 `backend/engine/trait_loader.py:get_sprite_trait_data()`；Rust 侧在 `native/roco-core/src/engine.rs` 新增进程级 `OnceLock<RwLock<HashMap<...>>>` 缓存的 `VmEngine::trait_json()` 与 `trait_json_global()`（供无 `&VmEngine` 引用的 `Replayer` 使用，且 `turn/item.rs::load_traits` 复用同一缓存）。
+- `test_dual_engine_constants_parity.py` 新增 `test_no_hardcoded_trait_branches`，静态确保 `backend/sim/` 与 `native/roco-core/src/` 非注释代码零残留特性名/ID 硬编码分支。
+- 验证：Python 测试 + lint `113 passed`，Rust 重编后全图鉴双端逐比特对拍 `20 passed`（0 差异）。

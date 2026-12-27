@@ -1006,9 +1006,9 @@
     无该语境时为空操作）。
   - `"entering"`：本次的**换入者**。`post_enemy_leave` 下就是 `replayer.opp`（与默认等价，
     但把「与更换入场的精灵」写进数据，意图可审计）；`post_leave` 下引擎不提供（空操作）。
-- **与内联实现的关系**：`瞳中倒影` 的「**自己**离场时与换入者交换血量百分比」由
-  `sim/battle_mechanics.py:_resolve_switch` 内联（那是唯一知道「换入者是谁」的位置），
-  数据面不要为这一半再写 observer（会重复交换）；数据面只负责「**其他精灵**离场时」这一半。
+- **与顶层声明字段的关系**：`瞳中倒影` 的「**自己**离场时与换入者交换血量百分比」由特性 JSON
+  顶层 `"on_leave_exchange_hp_ratio": true` 声明（Python `battle_mechanics.py` / Rust `turn/switch.rs`
+  通用读取）；数据面不要为这一半再写 observer（会重复交换），`effects[]` 只负责「**其他精灵**离场时」这一半。
 
 #### `reset` — 重置
 
@@ -1619,24 +1619,28 @@ Observer 是 IR 第一公民，显式声明触发条件、可选计数器和生�
 > 若需要新的计数源或新的巧变池类别，各自注册一个函数即可（见 §三 3A `aura` / 3E `morph`）。
 
 
-### 引擎钩子（非 IR，引擎层拦截）
+### 特性顶层声明式规则（已全部迁入 IR，零硬编码分支）
 
-需要在**伤害/能量落地前**改写引擎行为的特性，不走 Skill VM。机制：
-`backend/sim/traits/trait_engine.py:register_hook(name, callback, trait_name)`，
-回调实现放在 `backend/sim/traits/_hooks.py`（由 `sim/traits/__init__.py` import 完成注册）。
+全部 261 个特性均已迁入 `data/traits/*.json`（其中无法直接由 Skill VM `effects[]` 表达的引擎级拦截规则，
+统一通过特性 JSON **顶层声明式字段**配置，由 Python `backend/engine/trait_loader.py:get_sprite_trait_data()`
+与 Rust `native/roco-core/src/engine.rs:VmEngine::trait_json()` / `trait_json_global()` 带缓存通用读取）：
 
-| hook 点 | 触发位置 | 已注册特性 |
-|---------|---------|-----------|
-| `on_fatal_damage` | `engine/replayer.py:_apply_damage` 伤害落地前；回调返回 True 表示已拦截 | 不死鸟（每场1次：锁1血 + 敌方15层灼烧） |
-| `post_entry` | `sim/traits/__init__.py:dispatch_entry` | 无数据注册（保留扩展点） |
-| `after_transmission` | `backend/sim/pipeline.py` | 无数据注册（保留扩展点） |
-| `turn_end_bench_check` | `backend/sim/battle.py` 回合末 | 星地善良（引擎内联查找，非 hook 回调） |
+| 顶层字段 | 类型 / 结构 | 触发位置（Python ↔ Rust） | 示例特性 |
+|---------|------------|--------------------------|---------|
+| `initial_energy` | `int` | `sim/traits/__init__.py:dispatch_entry` | 盗魂铃、结晶水 |
+| `initial_hp_pct` | `float` | `dispatch_entry` ↔ `turn/switch.rs` | 盘根木（`0.1`） |
+| `on_leave_exchange_hp_ratio` | `bool` | `battle_mechanics.py` ↔ `turn/switch.rs` | 瞳中倒影 |
+| `on_fatal_damage` | `{ once, keep_hp, apply_opponent }` | `sim/traits/_hooks.py`（`_ir_on_fatal_damage`）↔ `replayer.rs` | 不死鸟 |
+| `skill_shift_energy_delta` | `int` | `battle_mechanics.py` ↔ `turn/transmission.rs` | 机械变式（`-1`） |
+| `abnormal_decay_convert` | `{ from, to, tick_damage_pct, tick_element }` | `sim/resolver.py` ↔ `turn/end.rs` | 焰色反应 |
+| `team_faint_revive` | `{ delay, into, exclude_self }` | `battle_mechanics.py` / `battle.py` ↔ `turn/switch.rs` | 正模标本 |
+| `uncapped_moe` | `bool` | `sim/sprite.py` ↔ `battle_state.rs` / `replayer.rs` | 无忧无虑 |
+| `bench_swap_on_zero_energy` | `bool` | `sim/battle.py` ↔ `turn/end.rs` | 星地善良 |
 
-> 其余引擎特化（不经过 hook 机制，按特性名内联）：
-> - `石头大餐/盛宴`：`blood_price` 修正值在能量 Gate 内联消费（`sim/battle.py`）
-> - `焰色反应`：`sim/resolver.py` 灼烧衰减分支内联
-> - `瞳中倒影`：`sim/battle_mechanics.py` 换宠流程内联
-> - `盘根木`：`dispatch_entry` 首次入场 HP 10% 内联
+> **防回归约束**：`backend/tests/test_dual_engine_constants_parity.py::test_no_hardcoded_trait_branches`
+> 会静态扫描 `backend/sim/` 与 `native/roco-core/src/` 的非注释代码，确保不得重新引入按特定特性名或 ID 的硬编码分支。
+> 其余引擎特化说明：`石头大餐/盛宴` 通过通用 `blood_price` 修正值在能量 Gate 消费（`sim/battle.py`）。
+> 保留的 `trait_engine.py` hook 扩展点（`post_entry` / `after_transmission` / `turn_end_bench_check`）当前均无特性级硬编码注册。
 
 ---
 
