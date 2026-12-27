@@ -708,8 +708,14 @@ def build_roster_pool(
                 raise ValueError(f"meta_teams 只有 {len(meta)} 支队，不足以切分 {num_rosters} 支训练队")
             n_meta_train = num_rosters
 
-        order = list(range(len(meta)))
-        rng.shuffle(order)
+        # 优先把协同进化新准入的队伍（source=coevo_gen*）纳入训练集，避免被随机划去 transfer 导致漏练
+        coevo_indices = [
+            i for i, t in enumerate(meta) if str(t.get("source", "")).startswith("coevo_gen")
+        ]
+        other_indices = [i for i in range(len(meta)) if i not in set(coevo_indices)]
+        rng.shuffle(coevo_indices)
+        rng.shuffle(other_indices)
+        order = coevo_indices + other_indices
         train_indices = order[:n_meta_train]
         if roster_mode == "mixed":
             transfer_indices = order[n_meta_train:]

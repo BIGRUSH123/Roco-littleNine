@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 import torch
-import torch.nn.functional as F
+import torch.nn.functional as F  # noqa: N812
 
 _ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_ROOT))
@@ -250,7 +250,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, args.epochs))
 
-    best_val_loss = float("inf")
+    best_select_score = float("inf")
     best_metrics: dict[str, Any] = {}
     out_path = Path(args.out)
 
@@ -298,53 +298,61 @@ def cmd_train(args: argparse.Namespace) -> int:
             tr_n += len(batch)
 
         # 精细培养成对排序更新（CRN Pairwise Delta Loss + 辅助 BCE）
+        # 临时关闭 id_dropout，避免 base 与 mut 两次独立随机丢 ID 制造远超 2%–5% 培养差的虚假噪声
         pair_loss_sum = 0.0
         pair_n = 0
         if cult_train and args.pair_loss_weight > 0.0:
-            p_order = list(range(len(cult_train)))
-            rng.shuffle(p_order)
-            p_bs = max(8, args.batch_size // 2)
-            for i in range(0, len(p_order), p_bs):
-                p_batch = [cult_train[k] for k in p_order[i : i + p_bs]]
-                t_base = collate_encoded_teams([x["enc_base"] for x in p_batch], device)
-                t_mut = collate_encoded_teams([x["enc_mut"] for x in p_batch], device)
-                t_opp = collate_encoded_teams([x["enc_opp"] for x in p_batch], device)
-                y_base = torch.tensor([x["wr_base"] for x in p_batch], dtype=torch.float32, device=device)
-                y_mut = torch.tensor([x["wr_mut"] for x in p_batch], dtype=torch.float32, device=device)
-                d_true = torch.tensor([x["delta_wr"] for x in p_batch], dtype=torch.float32, device=device)
+            saved_id_dropout = model.team_encoder.id_dropout
+            model.team_encoder.id_dropout = 0.0
+            try:
+                p_order = list(range(len(cult_train)))
+                rng.shuffle(p_order)
+                p_bs = max(8, args.batch_size // 2)
+                for i in range(0, len(p_order), p_bs):
+                    p_batch = [cult_train[k] for k in p_order[i : i + p_bs]]
+                    t_base = collate_encoded_teams([x["enc_base"] for x in p_batch], device)
+                    t_mut = collate_encoded_teams([x["enc_mut"] for x in p_batch], device)
+                    t_opp = collate_encoded_teams([x["enc_opp"] for x in p_batch], device)
+                    y_base = torch.tensor([x["wr_base"] for x in p_batch], dtype=torch.float32, device=device)
+                    y_mut = torch.tensor([x["wr_mut"] for x in p_batch], dtype=torch.float32, device=device)
+                    d_true = torch.tensor([x["delta_wr"] for x in p_batch], dtype=torch.float32, device=device)
 
-                lg_base = model.forward_logits(t_base, t_opp)
-                lg_mut = model.forward_logits(t_mut, t_opp)
-                p_base = torch.sigmoid(lg_base)
-                p_mut = torch.sigmoid(lg_mut)
-                d_pred = p_mut - p_base
+                    lg_base = model.forward_logits(t_base, t_opp)
+                    lg_mut = model.forward_logits(t_mut, t_opp)
+                    p_base = torch.sigmoid(lg_base)
+                    p_mut = torch.sigmoid(lg_mut)
+                    d_pred = p_mut - p_base
 
-                delta_loss = F.huber_loss(d_pred, d_true, delta=0.10)
-                aux_bce = 0.5 * (
-                    F.binary_cross_entropy_with_logits(lg_base, y_base)
-                    + F.binary_cross_entropy_with_logits(lg_mut, y_mut)
-                )
-                total_p_loss = float(args.pair_loss_weight) * delta_loss + 0.35 * aux_bce
+                    delta_loss = F.huber_loss(d_pred, d_true, delta=0.10)
+                    aux_bce = 0.5 * (
+                        F.binary_cross_entropy_with_logits(lg_base, y_base)
+                        + F.binary_cross_entropy_with_logits(lg_mut, y_mut)
+                    )
+                    total_p_loss = float(args.pair_loss_weight) * delta_loss + 0.35 * aux_bce
 
-                opt.zero_grad()
-                total_p_loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                opt.step()
+                    opt.zero_grad()
+                    total_p_loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    opt.step()
 
-                pair_loss_sum += float(delta_loss.item()) * len(p_batch)
-                pair_n += len(p_batch)
+                    pair_loss_sum += float(delta_loss.item()) * len(p_batch)
+                    pair_n += len(p_batch)
+            finally:
+                model.team_encoder.id_dropout = saved_id_dropout
 
         scheduler.step()
         tr_loss = tr_loss_sum / max(1, tr_n)
         val_loss, val_m = _eval_loader(model, val_enc, args.batch_size, device)
         cult_m = _eval_cultivation_loader(model, cult_val, args.batch_size, device)
 
+        select_score = val_loss + (0.5 * float(cult_m["delta_mae"]) if cult_m else 0.0)
         marker = ""
-        if val_loss < best_val_loss:
-            best_val_loss = val_loss
+        if select_score < best_select_score:
+            best_select_score = select_score
             best_metrics = {
                 "epoch": epoch,
                 "val_loss": round(val_loss, 4),
+                "select_score": round(select_score, 4),
                 **val_m,
                 **({"cultivation_val": cult_m} if cult_m else {}),
             }

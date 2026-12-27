@@ -179,6 +179,12 @@ def main() -> int:
 
     # Stage 2 代理模型训练
     parser.add_argument("--surrogate-epochs", type=int, default=25)
+    parser.add_argument(
+        "--surrogate-lr",
+        type=float,
+        default=0.0,
+        help="代理模型学习率（0 表示自动：热启动 1e-4 防遗忘，从零训练 3e-4）",
+    )
     parser.add_argument("--pair-loss-weight", type=float, default=1.5)
 
     # Stage 3 搜索与真机准入（含随机生态位加权 + 天敌反制轨 + train 随机抽样准入）
@@ -191,13 +197,18 @@ def main() -> int:
     parser.add_argument("--min-admit-wr", type=float, default=0.58)
     parser.add_argument("--max-admit-per-gen", type=int, default=3)
 
-    # Stage 4 增量 Rust PPO
+    # Stage 4 增量 Rust PPO（默认参数与 7M pfsp_strong 基座完全对齐，防续训遗忘）
     parser.add_argument("--skip-ppo", action="store_true", help="跳过局内 PPO 更新，仅跑局外主动学习与精细培养迭代")
-    parser.add_argument("--ppo-updates", type=int, default=20, help="每代增量 PPO 更新步数")
-    parser.add_argument("--ppo-games-per-update", type=int, default=48)
-    parser.add_argument("--ppo-workers", type=int, default=8)
-    parser.add_argument("--ppo-envs-per-worker", type=int, default=24)
+    parser.add_argument("--ppo-updates", type=int, default=300, help="每代增量 PPO 更新步数")
+    parser.add_argument("--ppo-games-per-update", type=int, default=384)
+    parser.add_argument("--ppo-workers", type=int, default=7)
+    parser.add_argument("--ppo-envs-per-worker", type=int, default=16)
     parser.add_argument("--ppo-num-rosters", type=int, default=40)
+    parser.add_argument("--ppo-opponent", default="pfsp_strong", help="PPO 对手模式（与基座对齐默认 pfsp_strong）")
+    parser.add_argument("--ppo-eval-opponent", default="rule_v3", help="PPO 选模验证对手")
+    parser.add_argument("--ppo-lr", type=float, default=2e-5, help="增量续训学习率（默认 2e-5 防遗忘）")
+    parser.add_argument("--ppo-batch-size", type=int, default=512)
+    parser.add_argument("--ppo-eval-every", type=int, default=25)
     args = parser.parse_args()
 
     py = sys.executable
@@ -211,6 +222,10 @@ def main() -> int:
         cur_pool.write_text(DEFAULT_META_TEAMS_PATH.read_text(encoding="utf-8"), encoding="utf-8")
 
     active_bt_jsonl = work / "active_backtest.jsonl"
+    macro_train_history: list[Path] = []
+    if args.base_train_jsonl and Path(args.base_train_jsonl).exists():
+        macro_train_history.append(Path(args.base_train_jsonl))
+    cult_train_history: list[Path] = []
 
     for gen in range(1, args.generations + 1):
         gdir = work / f"gen_{gen:02d}"
@@ -296,12 +311,18 @@ def main() -> int:
                 title=f"[Gen {gen} Stage 1D] CRN 精细培养盲测集采样 ({args.cult_val_pairs} 对 × {args.cult_games} 局)",
             )
 
-        # Stage 2: 训练/微调局外代理（合并本代宏观 + 可选底池 + 历史真机难例）
-        tr_inputs = [str(macro_tr)]
-        if gen == 1 and args.base_train_jsonl and Path(args.base_train_jsonl).exists():
-            tr_inputs.insert(0, args.base_train_jsonl)
+        # Stage 2: 训练/微调局外代理（滚动累积底池 + 历代宏观/精细培养 + 历史真机难例，热启动自动降 lr 防遗忘）
+        if macro_tr.exists() and macro_tr not in macro_train_history:
+            macro_train_history.append(macro_tr)
+        if cult_tr.exists() and cult_tr not in cult_train_history:
+            cult_train_history.append(cult_tr)
+
+        tr_inputs = [str(p) for p in macro_train_history if p.exists()]
         if active_bt_jsonl.exists():
             tr_inputs.append(str(active_bt_jsonl))
+
+        warm_start = cur_surrogate is not None and cur_surrogate.exists()
+        eff_surr_lr = args.surrogate_lr if args.surrogate_lr > 0.0 else (1e-4 if warm_start else 3e-4)
 
         train_cmd = [
             py, "native/tools/train_surrogate.py", "train",
@@ -309,17 +330,22 @@ def main() -> int:
             "--val-data", str(macro_ho),
             "--out", str(surr_out),
             "--epochs", str(args.surrogate_epochs),
+            "--lr", str(eff_surr_lr),
             "--pair-loss-weight", str(args.pair_loss_weight),
             "--device", args.device,
             "--seed", str(args.seed + gen),
         ]
-        if cult_tr.exists():
-            train_cmd += ["--cultivation-train", str(cult_tr)]
+        cult_inputs = [str(p) for p in cult_train_history if p.exists()]
+        if cult_inputs:
+            train_cmd += ["--cultivation-train", ",".join(cult_inputs)]
         if cult_ho.exists():
             train_cmd += ["--cultivation-val", str(cult_ho)]
-        if cur_surrogate is not None and cur_surrogate.exists():
+        if warm_start:
             train_cmd += ["--init-from", str(cur_surrogate)]
-        _run_step(train_cmd, title=f"[Gen {gen} Stage 2] 联合训练局外代理 (宏观 BCE + 精细培养 Pairwise Delta)")
+        _run_step(
+            train_cmd,
+            title=f"[Gen {gen} Stage 2] 联合训练局外代理 (宏观×{len(tr_inputs)}文件, 精细培养×{len(cult_inputs)}文件, lr={eff_surr_lr:g})",
+        )
         cur_surrogate = surr_out
 
         # Stage 3: 三轨反坍缩局外搜索（hybrid 随机生态位 + scratch 随机生态位 + counter 天敌反制）
@@ -437,12 +463,13 @@ def main() -> int:
                     )
         cur_pool = next_pool
 
-        # Stage 4: 增量 Rust PPO（π_g → π_{g+1}）
+        # Stage 4: 增量 Rust PPO（π_g → π_{g+1}，与 7M pfsp_strong 基座超参对齐）
         next_ppo = cur_ppo
         if not args.skip_ppo:
             ppo_out = gdir / "ppo"
             ppo_env = dict(os.environ)
             ppo_env["ROCO_META_TEAMS"] = str(cur_pool.resolve())
+            eval_every = max(1, min(args.ppo_eval_every, args.ppo_updates))
             _run_step(
                 [
                     py, "-m", "backend.ai.training.ppo.cli",
@@ -450,23 +477,39 @@ def main() -> int:
                     "--resume", str(cur_ppo),
                     "--roster-mode", "mixed",
                     "--num-rosters", str(args.ppo_num_rosters),
+                    "--random-frac", "0.4",
+                    "--random-lead",
+                    "--opponent", str(args.ppo_opponent),
+                    "--eval-opponent", str(args.ppo_eval_opponent),
+                    "--max-snapshots", "12",
                     "--rust-env",
                     "--batched-gpu",
                     "--bf16-train",
+                    "--warmup-steps", "10",
                     "--updates", str(args.ppo_updates),
                     "--games-per-update", str(args.ppo_games_per_update),
                     "--workers", str(args.ppo_workers),
                     "--envs-per-worker", str(args.ppo_envs_per_worker),
-                    "--eval-every", str(max(1, min(10, args.ppo_updates))),
-                    "--max-eval-pairs", "48",
+                    "--batch-size", str(args.ppo_batch_size),
+                    "--lr", str(args.ppo_lr),
+                    "--entropy-coef", "0.008",
+                    "--entropy-min", "0.003",
+                    "--ema-decay", "0.98",
+                    "--restart-frac", "0.25",
+                    "--eval-every", str(eval_every),
+                    "--max-eval-pairs", "64",
+                    "--seed", str(args.seed + gen * 10007),
                 ],
                 env=ppo_env,
                 title=f"[Gen {gen} Stage 4] 增量 Rust PPO 局内策略进化 (ROCO_META_TEAMS={cur_pool.name})",
             )
             best_pt = ppo_out / "model_best.pt"
+            ema_pt = ppo_out / "model_ema.pt"
             latest_pt = ppo_out / "model_latest.pt"
             if best_pt.exists():
                 next_ppo = best_pt
+            elif ema_pt.exists():
+                next_ppo = ema_pt
             elif latest_pt.exists():
                 next_ppo = latest_pt
             cur_ppo = next_ppo
