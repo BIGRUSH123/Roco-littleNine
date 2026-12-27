@@ -14,10 +14,10 @@
       },
       "then": [
         {
-          "op": "mult_mod",
+          "op": "power_mod",
           "target": "skill_off_0",
-          "attr": "power_mult",
-          "value": 0.5
+          "attr": "power",
+          "value": 50
         }
       ]
     }

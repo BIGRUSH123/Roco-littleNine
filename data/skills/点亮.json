@@ -22,6 +22,7 @@
           "target": "sprite_self",
           "attr": "power_mult",
           "value": 0.5,
+          "mode": "add",
           "element": "光",
           "scope": "permanent"
         }

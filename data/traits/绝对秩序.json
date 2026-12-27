@@ -33,7 +33,8 @@
           "op": "mult_mod",
           "target": "sprite_self",
           "attr": "damage_mult",
-          "value": 0.5
+          "value": 0.5,
+          "mode": "mul"
         }
       ]
     }

@@ -13,8 +13,8 @@ use crate::vm_ctx::Ctx;
 
 // ── @ref 解析（_resolve_trait_ref）──
 
-/// _FORMULA_PATH_MAP：路径 → Ctx/Event 字段。
-fn formula_path_field(path: &str) -> Option<&'static str> {
+/// _FORMULA_PATH_MAP：路径 → Ctx/Event 字段（cond.rs 与 formula.rs 共享单一真源）。
+pub(crate) fn formula_path_field(path: &str) -> Option<&'static str> {
     Some(match path {
         "self.energy" => "energy_self",
         "self.hp" => "hp_self",

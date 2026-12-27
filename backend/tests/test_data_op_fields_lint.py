@@ -182,3 +182,60 @@ def test_all_traits_pass_skill_validate():
         raise AssertionError(
             f"{len(failed)} 个特性未通过编译期校验:\n  " + "\n  ".join(lines)
         )
+
+
+def _iter_conds(node, path="root"):
+    """递归遍历 JSON 中的所有 cond 子树。"""
+    if isinstance(node, dict):
+        if isinstance(node.get("cond"), str):
+            yield path, node
+        for k, v in node.items():
+            if k == "cond":
+                continue
+            yield from _iter_conds(v, f"{path}.{k}")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from _iter_conds(v, f"{path}[{i}]")
+
+
+def test_and_or_conditions_use_conditions_key():
+    """and/or 条件必须使用 `conditions: [...]`，禁止误写 `args` 等未知键。"""
+    bad: list[str] = []
+    for sub in ("skills", "traits"):
+        for p in sorted((_DATA / sub).glob("*.json")):
+            if p.name.startswith("_"):
+                continue
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                continue
+            for path, cnode in _iter_conds(d):
+                ck = cnode.get("cond")
+                if ck not in ("and", "or"):
+                    continue
+                if "conditions" not in cnode or not isinstance(cnode["conditions"], list):
+                    bad.append(f"{sub}/{p.name} {path} cond={ck!r} 缺少 conditions 列表 (keys={sorted(cnode.keys())})")
+                elif "args" in cnode:
+                    bad.append(f"{sub}/{p.name} {path} cond={ck!r} 不应包含 args 键")
+    assert not bad, "and/or 条件键不规范:\n  " + "\n  ".join(bad)
+
+
+def test_mult_mod_small_value_declares_mode():
+    """mult_mod 对 power_mult/damage_mult 传入 (0, 1) 小数时必须显式声明 mode。
+
+    防止把「+50%」（需 mode="add", value=0.5）静默误算成「×0.5」。
+    """
+    bad: list[str] = []
+    for sub, name, ops in _data_ops():
+        for path, op in ops:
+            if op.get("op") != "mult_mod":
+                continue
+            attr = op.get("attr")
+            if attr not in ("power_mult", "damage_mult"):
+                continue
+            val = op.get("value")
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                continue
+            if 0 < val < 1.0 and op.get("mode") not in ("add", "mul"):
+                bad.append(f"{sub}/{name} {path} attr={attr!r} value={val} 缺少显式 mode ('add'|'mul')")
+    assert not bad, "mult_mod 小数值未显式声明 mode（可能静默变成乘法减伤）:\n  " + "\n  ".join(bad)

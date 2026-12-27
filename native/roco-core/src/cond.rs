@@ -531,47 +531,18 @@ fn dispatch(ctx: &Ctx, key: &str, cond: &J) -> Result<bool, ()> {
     Ok(r)
 }
 
-// ── Trait path bridge（cond.py 版 _TRAIT_PATH_MAP，注意与 formula.rs 的不同）──
+// ── Trait path bridge（特有别名 + 委托 formula::formula_path_field 单一真源）──
 
 fn trait_path_field(path: &str) -> Option<&'static str> {
     Some(match path {
-        "self.energy" | "self.energy_self" => "energy_self",
-        "self.hp" => "hp_self",
-        "self.hp_ratio" | "self.hp_self_ratio" => "hp_self_ratio",
-        "self.max_hp" => "hp_self_max",
-        "self.is_charging" | "self._charging" => "is_charging_self",
-        "self.first_action" | "first_action" => "first_action_self",
-        "self.first_action_battle" | "first_action_battle" => "first_action_battle_self",
-        "self.charged" => "charged_self",
-        "self.positive_count" => "positive_count_self",
-        "self.negative_count" => "negative_count_self",
-        "self.level" => "level_self",
-        "self.abnormal_count" => "abnormal_count_self",
-        "self.fainted" => "self_koed",
-        "self.just_entered" => "just_entered",
-        "self.damage_reduction" => "damage_reduction_self",
-        "target.energy" => "energy_opp",
-        "target.hp" => "hp_opp",
-        "target.hp_ratio" => "hp_opp_ratio",
-        "target.max_hp" => "hp_opp_max",
-        "target.positive_count" => "positive_count_opp",
-        "target.negative_count" => "negative_count_opp",
-        "target.level" => "level_opp",
-        "target.abnormal_count" => "abnormal_count_opp",
+        "self.energy_self" => "energy_self",
+        "self.hp_self_ratio" => "hp_self_ratio",
+        "self._charging" => "is_charging_self",
         "target.fainted" => "self_koed",
-        "skill.power" => "power_self",
         "skill.skill_type" => "skill_type_self",
-        "skill.element" => "element_self",
-        "skill.energy_cost" => "energy_cost_self",
-        "skill.combo" => "combo_self",
-        "opponent_skill.power" => "power_opp",
         "use.combo" => "combo_self",
-        "use.is_first" => "is_first",
-        "battle.globals.weather" => "weather",
-        "player_fainted_count" => "fainted_own",
-        "opponent_fainted_count" => "fainted_opp",
-        "effect_name" | "effect.name" => "abnormal_applied_name",
-        _ => return None,
+        "effect.name" => "abnormal_applied_name",
+        _ => return crate::formula::formula_path_field(path),
     })
 }
 
