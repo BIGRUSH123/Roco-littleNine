@@ -153,6 +153,7 @@ def cmd_train(args: argparse.Namespace) -> int:
         intra_layers=args.intra_layers,
         cross_layers=args.cross_layers,
         dropout=args.dropout,
+        id_dropout=args.id_dropout,
     )
     model = TeamMatchupSurrogate(cfg).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
@@ -188,6 +189,9 @@ def cmd_train(args: argparse.Namespace) -> int:
             ta = collate_encoded_teams(enc_a_list, device)
             tb = collate_encoded_teams(enc_b_list, device)
             y = torch.tensor(y_list, dtype=torch.float32, device=device)
+            if args.label_smoothing > 0.0:
+                eps = float(args.label_smoothing)
+                y = y * (1.0 - eps) + 0.5 * eps
             w = torch.tensor(w_list, dtype=torch.float32, device=device)
             w = w / w.mean().clamp_min(1e-6)
 
@@ -256,7 +260,9 @@ def main() -> int:
     p_t.add_argument("--n-heads", type=int, default=4)
     p_t.add_argument("--intra-layers", type=int, default=2)
     p_t.add_argument("--cross-layers", type=int, default=2)
-    p_t.add_argument("--dropout", type=float, default=0.1)
+    p_t.add_argument("--dropout", type=float, default=0.2)
+    p_t.add_argument("--id-dropout", type=float, default=0.15, help="训练时随机置空 species/skill ID 的概率")
+    p_t.add_argument("--label-smoothing", type=float, default=0.04, help="训练胜率标签平滑系数")
     p_t.add_argument("--device", default="cuda")
     p_t.add_argument("--seed", type=int, default=42)
 

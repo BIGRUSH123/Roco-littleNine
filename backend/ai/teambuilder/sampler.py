@@ -438,13 +438,18 @@ def _sample_one_matchup_pair(
         return ta, tb, "holdout_pert_vs_holdout"
 
     r = rng.random()
-    if r < 0.40:
+    if r < 0.25:
         ta, tb = rng.sample(meta_pool, 2)
         return ta, tb, "meta_vs_meta"
-    if r < 0.75:
+    if r < 0.60:
         base_a, tb = rng.sample(meta_pool, 2)
-        ta = perturb_team_from_pruning_table(base_a, table, rng, n_edits=rng.choice([1, 2]))
+        ta = perturb_team_from_pruning_table(base_a, table, rng, n_edits=rng.choice([1, 2, 3]))
         return ta, tb, "pert_vs_meta"
+    if r < 0.80:
+        base_a, base_b = rng.sample(meta_pool, 2)
+        ta = perturb_team_from_pruning_table(base_a, table, rng, n_edits=rng.choice([1, 2]))
+        tb = perturb_team_from_pruning_table(base_b, table, rng, n_edits=rng.choice([1, 2]))
+        return ta, tb, "pert_vs_pert"
     ta = sample_team_from_pruning_table(table, rng, tier1_only=tier1_only, name=f"rnd_{seed}_{idx}")
     tb = rng.choice(meta_pool)
     return ta, tb, "random_vs_meta"

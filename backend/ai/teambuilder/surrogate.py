@@ -35,6 +35,7 @@ class SurrogateConfig:
     intra_layers: int = 2
     cross_layers: int = 2
     dropout: float = 0.1
+    id_dropout: float = 0.0
 
 
 class _CrossAttentionBlock(nn.Module):
@@ -71,6 +72,7 @@ class _SpriteAndTeamEncoder(nn.Module):
     def __init__(self, cfg: SurrogateConfig):
         super().__init__()
         d = cfg.d_model
+        self.id_dropout = float(cfg.id_dropout)
         self.species_emb = nn.Embedding(cfg.num_species, d // 2, padding_idx=0)
         self.bloodline_emb = nn.Embedding(cfg.num_bloodlines, d // 4, padding_idx=0)
         self.skill_emb = nn.Embedding(cfg.num_skills, d // 2, padding_idx=0)
@@ -108,17 +110,30 @@ class _SpriteAndTeamEncoder(nn.Module):
     def forward(self, team: dict[str, torch.Tensor]) -> torch.Tensor:
         # team shapes: species_ids (B, 6), skill_ids (B, 6, 4), bloodline_ids (B, 6),
         # item_id (B,), sprite_cont (B, 6, 39), skill_cont (B, 6, 4, 28)
-        sk_e = self.skill_emb(team["skill_ids"])  # (B, 6, 4, d/2)
+        raw_sk_ids = team["skill_ids"]
+        raw_sp_ids = team["species_ids"]
+        # 先记录真实有效技能位，防止 ID Dropout 把有效技能连续特征也掩蔽掉
+        sk_valid = (raw_sk_ids > 0).unsqueeze(-1)  # (B, 6, 4, 1)
+
+        if self.training and self.id_dropout > 0.0:
+            sk_drop = torch.rand_like(raw_sk_ids, dtype=torch.float32) < self.id_dropout
+            sp_drop = torch.rand_like(raw_sp_ids, dtype=torch.float32) < self.id_dropout
+            sk_ids = raw_sk_ids.masked_fill(sk_drop, 0)
+            sp_ids = raw_sp_ids.masked_fill(sp_drop, 0)
+        else:
+            sk_ids = raw_sk_ids
+            sp_ids = raw_sp_ids
+
+        sk_e = self.skill_emb(sk_ids)  # (B, 6, 4, d/2)
         sk_in = torch.cat([sk_e, team["skill_cont"]], dim=-1)
         sk_h = self.skill_proj(sk_in)  # (B, 6, 4, d)
 
         # 对有效技能做注意力池化（pad 位置 mask 为 -1e9）
-        sk_valid = (team["skill_ids"] > 0).unsqueeze(-1)  # (B, 6, 4, 1)
         sk_logits = self.skill_attn_score(sk_h).masked_fill(~sk_valid, -1e9)
         sk_weights = torch.softmax(sk_logits, dim=2)
         sk_pooled = (sk_h * sk_weights).sum(dim=2)  # (B, 6, d)
 
-        sp_e = self.species_emb(team["species_ids"])
+        sp_e = self.species_emb(sp_ids)
         bl_e = self.bloodline_emb(team["bloodline_ids"])
         sp_in = torch.cat([sp_e, bl_e, team["sprite_cont"], sk_pooled], dim=-1)
         tokens = self.sprite_proj(sp_in)  # (B, 6, d)
