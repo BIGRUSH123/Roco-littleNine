@@ -273,3 +273,43 @@ def compute_surrogate_metrics(preds: np.ndarray, targets: np.ndarray) -> dict[st
         "dir_acc": round(dir_acc, 4),
         "n": int(len(targets)),
     }
+
+
+def compute_cultivation_pair_metrics(
+    pred_deltas: np.ndarray,
+    true_deltas: np.ndarray,
+    *,
+    min_abs_delta: float = 0.05,
+) -> dict[str, float]:
+    """评估代理模型对「同 6 宠单点培养改动（技能/血脉/性格/个体）」的成对分辨能力。"""
+    pd = np.asarray(pred_deltas, dtype=np.float64)
+    td = np.asarray(true_deltas, dtype=np.float64)
+    if len(td) == 0:
+        return {"pair_dir_acc": 0.0, "delta_mae": 0.0, "delta_spearman": 0.0, "n_decisive": 0, "n": 0}
+
+    delta_mae = float(np.mean(np.abs(pd - td)))
+    decisive = np.abs(td) >= float(min_abs_delta)
+    if np.any(decisive):
+        pair_dir_acc = float(np.mean((pd[decisive] >= 0.0) == (td[decisive] >= 0.0)))
+    else:
+        pair_dir_acc = 0.0
+
+    def _rankdata(x: np.ndarray) -> np.ndarray:
+        order = np.argsort(x, kind="mergesort")
+        ranks = np.empty_like(order, dtype=np.float64)
+        ranks[order] = np.arange(len(x), dtype=np.float64)
+        return ranks
+
+    rp, rt = _rankdata(pd), _rankdata(td)
+    if np.std(rp) > 1e-9 and np.std(rt) > 1e-9:
+        delta_spearman = float(np.corrcoef(rp, rt)[0, 1])
+    else:
+        delta_spearman = 0.0
+
+    return {
+        "pair_dir_acc": round(pair_dir_acc, 4),
+        "delta_mae": round(delta_mae, 4),
+        "delta_spearman": round(delta_spearman, 4),
+        "n_decisive": int(np.sum(decisive)),
+        "n": int(len(td)),
+    }

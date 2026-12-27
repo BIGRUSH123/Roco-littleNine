@@ -27,6 +27,7 @@ from backend.ai.teambuilder.encoding import (
     TeamBuildVocab,
     _sample_single_sprite_from_table,
     encode_team,
+    perturb_cultivation_only,
     perturb_team_from_pruning_table,
     sample_team_from_pruning_table,
 )
@@ -50,9 +51,14 @@ class SearchConfig:
     top_k: int = 5
     cvar_alpha: float = 0.25
     cvar_weight: float = 0.25
+    opponent_weight_mode: str = "uniform"  # "uniform" | "dirichlet"（随机生态位加权防坍缩）
+    dirichlet_alpha: float = 1.0
+    immigrant_ratio: float = 0.15  # 每代演化注入全新随机合法队的比例（Random Immigrants）
     min_species_jaccard_dist: float = 0.34  # Top-K 多样性阈值（至少 ~2 宠不同）
     polish_steps: int = 12
     polish_neighbors: int = 8
+    cultivation_polish_steps: int = 8  # Phase B 锁宠精细培养精修轮数（技能/血脉/性格/个体）
+    lock_species: bool = False  # True 时全程锁死 6 宠物种，仅优化培养配置
     tier1_only: bool = True
     batch_size: int = 256
     seed: int = 42
@@ -222,6 +228,7 @@ class SurrogateMetaEvaluator:
         device: str = "cuda",
         cvar_alpha: float = 0.25,
         cvar_weight: float = 0.25,
+        opponent_weights: np.ndarray | None = None,
         batch_size: int = 256,
     ):
         self.model = model
@@ -235,6 +242,12 @@ class SurrogateMetaEvaluator:
         self.cvar_weight = float(cvar_weight)
         self.batch_size = max(16, int(batch_size))
         self._enc_opps = [encode_team(t, vocab, factory) for t in opponent_pool]
+        if opponent_weights is not None and len(opponent_weights) == len(opponent_pool):
+            w = np.asarray(opponent_weights, dtype=np.float64)
+            w = np.clip(w, 1e-8, None)
+            self.opponent_weights: np.ndarray | None = w / float(w.sum())
+        else:
+            self.opponent_weights = None
 
     def evaluate_candidates(self, candidates: list[dict[str, Any]]) -> list[CandidateEvaluation]:
         if not candidates or not self._enc_opps:
@@ -266,11 +279,12 @@ class SurrogateMetaEvaluator:
         for ci, team in enumerate(candidates):
             wrs = mat[ci]
             mean_wr = float(wrs.mean())
+            weighted_wr = float(np.dot(wrs, self.opponent_weights)) if self.opponent_weights is not None else mean_wr
             sorted_idx = np.argsort(wrs)
             cvar_wr = float(wrs[sorted_idx[:k_cvar]].mean())
             min_wr = float(wrs[sorted_idx[0]])
             win_share = float((wrs > 0.5).mean())
-            fitness = (1.0 - self.cvar_weight) * mean_wr + self.cvar_weight * cvar_wr
+            fitness = (1.0 - self.cvar_weight) * weighted_wr + self.cvar_weight * cvar_wr
 
             worst = [(self.opponent_names[int(j)], round(float(wrs[j]), 4)) for j in sorted_idx[:3]]
             best = [(self.opponent_names[int(j)], round(float(wrs[j]), 4)) for j in sorted_idx[-3:][::-1]]
@@ -331,6 +345,11 @@ def search_teams_with_surrogate(
     cfg = cfg or SearchConfig()
     table = table or load_pruning_table()
     rng = random.Random(cfg.seed)
+    opp_weights: np.ndarray | None = None
+    if cfg.opponent_weight_mode == "dirichlet" and len(opponent_pool) > 1:
+        np_rng = np.random.default_rng(cfg.seed + 31337)
+        alpha = max(0.05, float(cfg.dirichlet_alpha))
+        opp_weights = np_rng.dirichlet(np.full(len(opponent_pool), alpha, dtype=np.float64))
 
     meta_eval = SurrogateMetaEvaluator(
         model,
@@ -340,6 +359,7 @@ def search_teams_with_surrogate(
         device=device,
         cvar_alpha=cfg.cvar_alpha,
         cvar_weight=cfg.cvar_weight,
+        opponent_weights=opp_weights,
         batch_size=cfg.batch_size,
     )
 
@@ -349,8 +369,12 @@ def search_teams_with_surrogate(
         base = _sanitize_team_constraints(seed_team, table, rng, tier1_only=cfg.tier1_only)
         population.append(base)
         for i in range(cfg.pop_size - 1):
-            mut = perturb_team_from_pruning_table(base, table, rng, n_edits=rng.choice([1, 1, 2]))
-            population.append(_sanitize_team_constraints(mut, table, rng, tier1_only=cfg.tier1_only))
+            if cfg.lock_species:
+                mut, _ = perturb_cultivation_only(base, table, rng, n_edits=rng.choice([1, 1, 2]))
+                population.append(mut)
+            else:
+                mut = perturb_team_from_pruning_table(base, table, rng, n_edits=rng.choice([1, 1, 2]))
+                population.append(_sanitize_team_constraints(mut, table, rng, tier1_only=cfg.tier1_only))
     elif cfg.mode == "hybrid" and seed_pool:
         n_seed = cfg.pop_size // 2
         for i in range(n_seed):
@@ -381,12 +405,25 @@ def search_teams_with_surrogate(
 
     # 2) 演化主循环
     for gen in range(1, cfg.generations + 1):
-        elites = _select_diverse_top_k(evals, cfg.elite_k, min_dist=0.17)
+        if cfg.lock_species:
+            elites = sorted(evals, key=lambda e: e.fitness, reverse=True)[: cfg.elite_k]
+        else:
+            elites = _select_diverse_top_k(evals, cfg.elite_k, min_dist=0.17)
         next_pop: list[dict[str, Any]] = [copy.deepcopy(e.team) for e in elites]
 
-        n_immigrants = max(1, int(cfg.pop_size * 0.12)) if cfg.mode != "polish" else 0
+        imm_ratio = max(0.0, min(0.5, float(cfg.immigrant_ratio)))
+        n_immigrants = (
+            max(1, int(round(cfg.pop_size * imm_ratio)))
+            if (imm_ratio > 0.0 and cfg.mode != "polish" and not cfg.lock_species)
+            else 0
+        )
+        n_immigrants = min(n_immigrants, max(0, cfg.pop_size - len(next_pop)))
         while len(next_pop) < cfg.pop_size - n_immigrants:
-            if len(elites) >= 2 and rng.random() < 0.35 and cfg.mode != "polish":
+            if cfg.lock_species:
+                parent = rng.choice(elites).team
+                n_ed = 1 if rng.random() < 0.70 else 2
+                child, _ = perturb_cultivation_only(parent, table, rng, n_edits=n_ed)
+            elif len(elites) >= 2 and rng.random() < 0.35 and cfg.mode != "polish":
                 pa, pb = rng.sample(elites, 2)
                 child = crossover_teams(pa.team, pb.team, table, rng, tier1_only=cfg.tier1_only)
                 if rng.random() < 0.5:
@@ -418,26 +455,45 @@ def search_teams_with_surrogate(
                 flush=True,
             )
 
-    # 3) 对 Top-K 多样性精英执行局部坐标精修（1-edit 爬山）
-    top_elites = _select_diverse_top_k(archive, cfg.top_k, min_dist=cfg.min_species_jaccard_dist)
+    # 3) 对 Top-K 精英执行局部坐标精修 + Phase B 锁宠精细培养精修
+    if cfg.lock_species:
+        top_elites = sorted(archive, key=lambda e: e.fitness, reverse=True)[: cfg.top_k]
+    else:
+        top_elites = _select_diverse_top_k(archive, cfg.top_k, min_dist=cfg.min_species_jaccard_dist)
+
     polished: list[CandidateEvaluation] = []
     for rank_idx, cur in enumerate(top_elites, start=1):
         best_ev = cur
-        for _ in range(cfg.polish_steps):
+        if not cfg.lock_species:
+            for _ in range(cfg.polish_steps):
+                neighbors = [
+                    _sanitize_team_constraints(
+                        perturb_team_from_pruning_table(best_ev.team, table, rng, n_edits=1),
+                        table,
+                        rng,
+                        tier1_only=cfg.tier1_only,
+                    )
+                    for _ in range(cfg.polish_neighbors)
+                ]
+                nb_evals = meta_eval.evaluate_candidates(neighbors)
+                top_nb = max(nb_evals, key=lambda e: e.fitness)
+                if top_nb.fitness > best_ev.fitness + 1e-5:
+                    best_ev = top_nb
+
+        # Phase B：锁死 6 宠物种，专项精修技能 / 血脉 / 个体 / 性格
+        c_steps = cfg.polish_steps if cfg.lock_species else cfg.cultivation_polish_steps
+        for _ in range(max(0, c_steps)):
             neighbors = [
-                _sanitize_team_constraints(
-                    perturb_team_from_pruning_table(best_ev.team, table, rng, n_edits=1),
-                    table,
-                    rng,
-                    tier1_only=cfg.tier1_only,
-                )
+                perturb_cultivation_only(best_ev.team, table, rng, n_edits=1)[0]
                 for _ in range(cfg.polish_neighbors)
             ]
             nb_evals = meta_eval.evaluate_candidates(neighbors)
             top_nb = max(nb_evals, key=lambda e: e.fitness)
             if top_nb.fitness > best_ev.fitness + 1e-5:
                 best_ev = top_nb
-        best_ev.team["name"] = f"searched_{cfg.mode}_top{rank_idx}"
+
+        tag = f"{cfg.mode}_lock" if cfg.lock_species else cfg.mode
+        best_ev.team["name"] = f"searched_{tag}_top{rank_idx}"
         polished.append(best_ev)
 
     polished.sort(key=lambda e: e.fitness, reverse=True)
@@ -551,3 +607,99 @@ def verify_candidates_rust(
             }
         )
     return summaries
+
+
+def verify_cultivation_delta_rust(
+    base_team: dict[str, Any],
+    polished_team: dict[str, Any],
+    opponent_pool: list[dict[str, Any]],
+    *,
+    model_path: str | Path,
+    factory: SimFactory,
+    games_per_opponent: int = 8,
+    num_envs: int = 64,
+    device: str = "cuda",
+    seed: int = 2026,
+    max_turns: int = 80,
+) -> dict[str, Any]:
+    """用 CRN（共用随机种子）真机回测对比同一套 6 宠「培养精修前 vs 精修后」的真实胜率增益。"""
+    evaluator = load_frozen_spire_evaluator(model_path, device=device)
+    t0 = time.perf_counter()
+
+    tasks = []
+    opp_meta: dict[int, dict[str, Any]] = {}
+    for oi, opp in enumerate(opponent_pool):
+        pair_seed = seed * 1000 + oi
+        opp_meta[oi] = {
+            "opp_name": str(opp.get("name", f"opp_{oi}")),
+            "base_scores": [],
+            "base_turns": [],
+            "pol_scores": [],
+            "pol_turns": [],
+        }
+        tasks.extend(
+            _make_matchup_game_tasks(
+                2 * oi,
+                base_team,
+                opp,
+                factory=factory,
+                num_games=games_per_opponent,
+                seed=pair_seed,
+            )
+        )
+        tasks.extend(
+            _make_matchup_game_tasks(
+                2 * oi + 1,
+                polished_team,
+                opp,
+                factory=factory,
+                num_games=games_per_opponent,
+                seed=pair_seed,
+            )
+        )
+
+    def _on_done(mid: int, score_a: float, turns: int) -> None:
+        oi = mid // 2
+        if mid % 2 == 0:
+            opp_meta[oi]["base_scores"].append(score_a)
+            opp_meta[oi]["base_turns"].append(turns)
+        else:
+            opp_meta[oi]["pol_scores"].append(score_a)
+            opp_meta[oi]["pol_turns"].append(turns)
+
+    _run_games_batched(
+        tasks,
+        evaluator=evaluator,
+        num_envs=num_envs,
+        max_turns=max_turns,
+        stochastic=True,
+        on_game_done=_on_done,
+    )
+
+    per_opp = []
+    base_wrs, pol_wrs = [], []
+    improved = 0
+    for oi in range(len(opponent_pool)):
+        m = opp_meta[oi]
+        rb = _summarize_matchup(m["base_scores"], m["base_turns"])["win_rate_a"]
+        rp = _summarize_matchup(m["pol_scores"], m["pol_turns"])["win_rate_a"]
+        base_wrs.append(rb)
+        pol_wrs.append(rp)
+        if rp > rb + 1e-6:
+            improved += 1
+        per_opp.append((m["opp_name"], rb, rp, round(rp - rb, 4)))
+
+    base_mean = float(np.mean(base_wrs)) if base_wrs else 0.0
+    pol_mean = float(np.mean(pol_wrs)) if pol_wrs else 0.0
+    elapsed = time.perf_counter() - t0
+    return {
+        "base_mean_wr": round(base_mean, 4),
+        "polished_mean_wr": round(pol_mean, 4),
+        "delta_wr": round(pol_mean - base_mean, 4),
+        "improved_opponents": improved,
+        "num_opponents": len(opponent_pool),
+        "games_per_opponent": games_per_opponent,
+        "elapsed_s": round(elapsed, 2),
+        "games_per_sec": round(len(tasks) / max(1e-6, elapsed), 2),
+        "per_opponent": per_opp,
+    }

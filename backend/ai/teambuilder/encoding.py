@@ -404,3 +404,110 @@ def perturb_team_from_pruning_table(
     has_chief = any(s.get("bloodline") == "首领" for s in team["sprites"])
     team["item"] = "进化之力" if has_chief else "愿力"
     return team
+
+
+def perturb_cultivation_only(
+    base_team: dict[str, Any],
+    table: dict[str, Any],
+    rng: random.Random,
+    *,
+    n_edits: int = 1,
+    edit_kind: str | None = None,
+) -> tuple[dict[str, Any], str]:
+    """锁死 6 只精灵物种不变，仅对单宠培养维度（技能 / 血脉 / 个体与性格）做精细扰动。
+
+    返回 `(mutated_team, last_edit_kind)`，保证全队最多 1 个首领血脉且技能与血脉兼容。
+    """
+    team = {
+        "name": f"{base_team.get('name', 'team')}_cult",
+        "item": str(base_team.get("item", "愿力")),
+        "sprites": [copy.deepcopy(s) for s in base_team["sprites"]],
+    }
+    for s in team["sprites"]:
+        pool_nm, _, rewritten = resolve_entry_name(str(s["name"]))
+        s["name"] = pool_nm
+        if rewritten and not s.get("bloodline"):
+            s["bloodline"] = "首领"
+
+    kinds = ("skill", "skill", "iv_nat", "iv_nat", "bloodline")
+    applied_kind = edit_kind or "skill"
+
+    for _ in range(max(1, n_edits)):
+        valid_slots = [i for i, s in enumerate(team["sprites"]) if s["name"] in table["sprites"]]
+        if not valid_slots:
+            break
+        slot = rng.choice(valid_slots)
+        sp_entry = team["sprites"][slot]
+        nm = sp_entry["name"]
+        t_entry = table["sprites"][nm]
+        mode = edit_kind if edit_kind in ("skill", "iv_nat", "bloodline") else rng.choice(kinds)
+        applied_kind = mode
+
+        if mode == "skill":
+            bl = str(sp_entry.get("bloodline", "") or "")
+            cand = pruned_skills_with_bloodline(table, nm, bl)
+            others = [sk for sk in cand if sk not in sp_entry["skills"]]
+            if others and sp_entry["skills"]:
+                idx = rng.randrange(len(sp_entry["skills"]))
+                sp_entry["skills"][idx] = rng.choice(others)
+        elif mode == "iv_nat":
+            iv_ids = list(t_entry["iv_triple_ids"])
+            cur_iv = list(sp_entry.get("iv_fixed") or [])
+            cur_nat = str(sp_entry.get("nature_fixed", "") or "")
+            candidates_pair: list[tuple[list[str], str]] = []
+            for iv_id in iv_ids:
+                iv_triple = list(table["global_iv_triples"][iv_id])
+                for nat in t_entry["natures_by_iv"][str(iv_id)]:
+                    if iv_triple != cur_iv or nat != cur_nat:
+                        candidates_pair.append((iv_triple, nat))
+            if candidates_pair:
+                new_iv, new_nat = rng.choice(candidates_pair)
+                sp_entry["iv_fixed"] = new_iv
+                sp_entry["nature_fixed"] = new_nat
+        elif mode == "bloodline":
+            other_has_chief = any(
+                i != slot and s.get("bloodline") == "首领"
+                for i, s in enumerate(team["sprites"])
+            )
+            cur_bl = str(sp_entry.get("bloodline", "") or "")
+            cands = [
+                b
+                for b in t_entry["bloodlines"]
+                if b != cur_bl and (b != "首领" or not other_has_chief)
+            ]
+            if cands:
+                new_bl = rng.choice(cands)
+                sp_entry["bloodline"] = new_bl
+                allowed = pruned_skills_with_bloodline(table, nm, new_bl)
+                allowed_set = set(allowed)
+                for j, sk in enumerate(sp_entry["skills"]):
+                    if sk not in allowed_set:
+                        repl = [x for x in allowed if x not in sp_entry["skills"]]
+                        if repl:
+                            sp_entry["skills"][j] = rng.choice(repl)
+
+    # 强约束兜底：确保全队最多 1 个首领血脉（兼容源数据含多首领候选的情况）
+    chief_seen = False
+    for sp_entry in team["sprites"]:
+        if sp_entry.get("bloodline") == "首领":
+            if not chief_seen:
+                chief_seen = True
+            else:
+                nm = sp_entry["name"]
+                t_entry = table["sprites"].get(nm)
+                if t_entry:
+                    non_chief = [b for b in t_entry["bloodlines"] if b != "首领"]
+                    if non_chief:
+                        new_bl = rng.choice(non_chief)
+                        sp_entry["bloodline"] = new_bl
+                        allowed = pruned_skills_with_bloodline(table, nm, new_bl)
+                        allowed_set = set(allowed)
+                        for j, sk in enumerate(sp_entry["skills"]):
+                            if sk not in allowed_set:
+                                repl = [x for x in allowed if x not in sp_entry["skills"]]
+                                if repl:
+                                    sp_entry["skills"][j] = rng.choice(repl)
+
+    has_chief = any(s.get("bloodline") == "首领" for s in team["sprites"])
+    team["item"] = "进化之力" if has_chief else "愿力"
+    return team, applied_kind

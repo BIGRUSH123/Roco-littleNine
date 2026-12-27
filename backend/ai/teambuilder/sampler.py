@@ -24,6 +24,7 @@ from backend.ai.datasets.meta_teams import load_meta_teams, resolve_entry_name
 from backend.ai.datasets.pruning_table import load_pruning_table
 from backend.ai.teambuilder.encoding import (
     _iv_dict_from_entry,
+    perturb_cultivation_only,
     perturb_team_from_pruning_table,
     sample_team_from_pruning_table,
 )
@@ -468,6 +469,7 @@ def sample_matchup_dataset(
     tier1_only: bool = True,
     log_every: int = 10,
     num_envs: int = 32,
+    meta_teams_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """多环境批量采样对战胜率并流式追加写入 `.jsonl`（支持断点续采）。"""
     out = Path(out_path)
@@ -480,7 +482,7 @@ def sample_matchup_dataset(
 
     factory = SimFactory()
     table = load_pruning_table()
-    meta_pool = load_meta_teams(split=split)
+    meta_pool = load_meta_teams(path=meta_teams_path, split=split)
     evaluator = load_frozen_spire_evaluator(model_path, device=device)
     rng = random.Random(seed + existing_rows * 13)
 
@@ -563,6 +565,150 @@ def sample_matchup_dataset(
         "out_path": str(out),
         "written": written,
         "total_games": total_games,
+        "num_envs": num_envs,
+        "elapsed_s": round(elapsed, 2),
+        "games_per_sec": round(total_games / max(1e-6, elapsed), 2),
+    }
+
+
+def sample_cultivation_pairs_dataset(
+    out_path: str | Path,
+    *,
+    model_path: str | Path,
+    num_pairs: int = 200,
+    games_per_side: int = 16,
+    split: str = "train",
+    device: str = "cuda",
+    seed: int = 42,
+    max_turns: int = 80,
+    log_every: int = 20,
+    num_envs: int = 64,
+    meta_teams_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """CRN（共用随机种子）控制变量精细培养配对采样器。
+
+    锁死 6 只精灵物种不变，仅对单宠做 1 处培养改动（技能 / 血脉 / 个体与性格），
+    让原版 `team_base` 与微调版 `team_mut` 使用完全相同的 battle_seed & policy_seed 序列
+    对阵同一对手 `team_opp`，大幅压低方差以提取 2%–5% 级别的真实培养胜率差。
+    """
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    existing_rows = 0
+    if out.exists():
+        with out.open("r", encoding="utf-8") as f:
+            existing_rows = sum(1 for line in f if line.strip())
+
+    factory = SimFactory()
+    table = load_pruning_table()
+    meta_pool = load_meta_teams(path=meta_teams_path, split=split)
+    evaluator = load_frozen_spire_evaluator(model_path, device=device)
+    rng = random.Random(seed + existing_rows * 17 + 777)
+
+    t0 = time.perf_counter()
+    written = 0
+    total_games = 0
+    pending_pairs: dict[int, dict[str, Any]] = {}
+
+    def _task_generator() -> Iterator[_GameTask]:
+        for i in range(num_pairs):
+            base_a, opp_b = rng.sample(meta_pool, 2)
+            if split == "train" and rng.random() < 0.30:
+                base_a, _ = perturb_cultivation_only(base_a, table, rng, n_edits=1)
+            mut_a, edit_kind = perturb_cultivation_only(base_a, table, rng, n_edits=1)
+
+            pair_seed = seed * 10000 + existing_rows + i
+            pending_pairs[i] = {
+                "edit_kind": edit_kind,
+                "team_base": _strip_team_for_jsonl(base_a),
+                "team_mut": _strip_team_for_jsonl(mut_a),
+                "team_opp": _strip_team_for_jsonl(opp_b),
+                "base_scores": [],
+                "base_turns": [],
+                "mut_scores": [],
+                "mut_turns": [],
+            }
+            for t in _make_matchup_game_tasks(
+                2 * i,
+                base_a,
+                opp_b,
+                factory=factory,
+                num_games=games_per_side,
+                seed=pair_seed,
+            ):
+                yield t
+            for t in _make_matchup_game_tasks(
+                2 * i + 1,
+                mut_a,
+                opp_b,
+                factory=factory,
+                num_games=games_per_side,
+                seed=pair_seed,
+            ):
+                yield t
+
+    with out.open("a", encoding="utf-8") as f:
+        def _on_game_done(mid: int, score_a: float, turns: int) -> None:
+            nonlocal written, total_games
+            pair_id = mid // 2
+            is_mut = (mid % 2) == 1
+            st = pending_pairs[pair_id]
+            if is_mut:
+                st["mut_scores"].append(score_a)
+                st["mut_turns"].append(turns)
+            else:
+                st["base_scores"].append(score_a)
+                st["base_turns"].append(turns)
+            total_games += 1
+
+            if len(st["base_scores"]) >= games_per_side and len(st["mut_scores"]) >= games_per_side:
+                res_base = _summarize_matchup(st["base_scores"], st["base_turns"])
+                res_mut = _summarize_matchup(st["mut_scores"], st["mut_turns"])
+                delta_wr = round(res_mut["win_rate_a"] - res_base["win_rate_a"], 4)
+                record = {
+                    "kind": "cultivation_pair",
+                    "edit_kind": st["edit_kind"],
+                    "team_base": st["team_base"],
+                    "team_mut": st["team_mut"],
+                    "team_opp": st["team_opp"],
+                    "wr_base": res_base["win_rate_a"],
+                    "wr_mut": res_mut["win_rate_a"],
+                    "delta_wr": delta_wr,
+                    "num_games": games_per_side,
+                    "avg_turns": round(0.5 * (res_base["avg_turns"] + res_mut["avg_turns"]), 2),
+                    "split": split,
+                    "model_path": str(model_path),
+                }
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+                f.flush()
+                del pending_pairs[pair_id]
+                written += 1
+
+                if log_every > 0 and (written % log_every == 0 or written == num_pairs):
+                    dt = max(1e-6, time.perf_counter() - t0)
+                    print(
+                        f"[cultivation:{split}] {written}/{num_pairs} pairs "
+                        f"({total_games} games, {total_games / dt:.2f} games/s, envs={num_envs}) | "
+                        f"last={record['edit_kind']} base={record['wr_base']:.3f} mut={record['wr_mut']:.3f} "
+                        f"delta={delta_wr:+.3f}",
+                        flush=True,
+                    )
+
+        _run_games_batched(
+            _task_generator(),
+            evaluator=evaluator,
+            num_envs=num_envs,
+            max_turns=max_turns,
+            stochastic=True,
+            on_game_done=_on_game_done,
+        )
+
+    elapsed = time.perf_counter() - t0
+    return {
+        "out_path": str(out),
+        "written": written,
+        "total_games": total_games,
+        "games_per_side": games_per_side,
         "num_envs": num_envs,
         "elapsed_s": round(elapsed, 2),
         "games_per_sec": round(total_games / max(1e-6, elapsed), 2),
