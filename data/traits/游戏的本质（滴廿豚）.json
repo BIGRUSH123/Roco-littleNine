@@ -2,5 +2,124 @@
   "id": 200338,
   "name": "游戏的本质（滴廿豚）",
   "description": "入场时随机获得1~20点，在场时双方根据点数获得不同效果。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_entry",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "sprite_entered",
+        "of": "sprite_self"
+      },
+      "then": [
+        {
+          "op": "dice_roll",
+          "target": "sprite_self",
+          "sides": 20,
+          "key": "dice_roll"
+        },
+        {
+          "op": "aura",
+          "target": "sprite_self",
+          "affects": "both",
+          "scope": "battlefield",
+          "stat": "atk",
+          "per_unit": 5,
+          "count": "counter_eq",
+          "count_params": {
+            "key": "dice_roll",
+            "value": 2
+          },
+          "source": "游戏的本质"
+        },
+        {
+          "op": "aura",
+          "target": "sprite_self",
+          "affects": "both",
+          "scope": "battlefield",
+          "stat": "sp_atk",
+          "per_unit": 5,
+          "count": "counter_eq",
+          "count_params": {
+            "key": "dice_roll",
+            "value": 3
+          },
+          "source": "游戏的本质"
+        },
+        {
+          "op": "aura",
+          "target": "sprite_self",
+          "affects": "both",
+          "scope": "battlefield",
+          "stat": "def",
+          "per_unit": -8,
+          "count": "counter_eq",
+          "count_params": {
+            "key": "dice_roll",
+            "value": 4
+          },
+          "source": "游戏的本质"
+        },
+        {
+          "op": "aura",
+          "target": "sprite_self",
+          "affects": "both",
+          "scope": "battlefield",
+          "stat": "sp_def",
+          "per_unit": -8,
+          "count": "counter_eq",
+          "count_params": {
+            "key": "dice_roll",
+            "value": 5
+          },
+          "source": "游戏的本质"
+        },
+        {
+          "op": "aura",
+          "target": "sprite_self",
+          "affects": "both",
+          "scope": "battlefield",
+          "stat": "speed",
+          "per_unit": 5,
+          "count": "counter_eq",
+          "count_params": {
+            "key": "dice_roll",
+            "value": 6
+          },
+          "source": "游戏的本质"
+        }
+      ]
+    },
+    {
+      "op": "observer",
+      "listen": "turn_end",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "and",
+        "conditions": [
+          {
+            "cond": "turn_end"
+          },
+          {
+            "cond": "trait_path",
+            "path": "self.counters[dice_roll]",
+            "op": "eq",
+            "value": 1
+          }
+        ]
+      },
+      "then": [
+        {
+          "op": "heal",
+          "target": "sprite_self",
+          "ratio": 0.1
+        },
+        {
+          "op": "heal",
+          "target": "sprite_opp",
+          "ratio": 0.1
+        }
+      ]
+    }
+  ]
 }

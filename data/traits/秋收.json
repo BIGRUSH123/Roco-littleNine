@@ -2,5 +2,25 @@
   "id": 200317,
   "name": "秋收",
   "description": "处于草系环境中时，机械系技能威力+50%。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "pre_calc",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "weather_is",
+        "weather": "草系环境"
+      },
+      "then": [
+        {
+          "op": "mult_mod",
+          "target": "sprite_self",
+          "attr": "power_mult",
+          "value": 0.5,
+          "mode": "add",
+          "element": "机械"
+        }
+      ]
+    }
+  ]
 }

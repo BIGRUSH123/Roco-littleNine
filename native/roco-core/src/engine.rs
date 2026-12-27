@@ -18,7 +18,7 @@ use std::path::PathBuf;
 const SINGLE_OWNER_TRIGGERS: &[&str] = &[
     "post_entry", "post_leave", "post_skill", "turn_end", "post_abnormal_tick",
     "turn_start", "post_energy_change", "post_counter", "post_enemy_leave",
-    "post_charge", "post_heal",
+    "post_charge", "post_heal", "post_transmission",
 ];
 
 /// 执行一次技能所需的定位与事件参数。
@@ -112,6 +112,8 @@ impl VmEngine {
         ctx.positive_count_opp = pos_o;
         ctx.negative_count_self = neg_s;
         ctx.negative_count_opp = neg_o;
+        ctx.level_self = state.players[own_pi].team[self_idx].level;
+        ctx.level_opp = state.players[opp_pi].team[opp_idx].level;
         ctx.abnormal_stacks_battle = {
             let mut m = ctx.abnormal_stacks_self.clone();
             for (k, v) in &ctx.abnormal_stacks_opp {

@@ -2,5 +2,27 @@
   "id": 200319,
   "name": "风速仪",
   "description": "携带的技能每累计传动8，自己获得1层风起印记。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_transmission",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "always"
+      },
+      "counter": {
+        "name": "anemometer_transmission",
+        "threshold": 8,
+        "reset": true
+      },
+      "then": [
+        {
+          "op": "mark",
+          "target": "team_own",
+          "name": "风起印记",
+          "stacks": 1
+        }
+      ]
+    }
+  ]
 }

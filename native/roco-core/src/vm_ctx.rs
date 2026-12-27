@@ -107,6 +107,8 @@ pub struct Ctx {
     pub positive_count_self: i64,
     #[serde(default)]
     pub negative_count_self: i64,
+    #[serde(default = "default_sixty")]
+    pub level_self: i64,
     #[serde(default)]
     pub first_action_self: bool,
     #[serde(default)]
@@ -197,6 +199,8 @@ pub struct Ctx {
     pub positive_count_opp: i64,
     #[serde(default)]
     pub negative_count_opp: i64,
+    #[serde(default = "default_sixty")]
+    pub level_opp: i64,
     #[serde(default)]
     pub charged_opp: bool,
     #[serde(default)]
@@ -353,6 +357,7 @@ impl Default for Ctx {
 
 fn default_one_f() -> f64 { 1.0 }
 fn default_hundred() -> i64 { 100 }
+fn default_sixty() -> i64 { 60 }
 fn default_four() -> i64 { 4 }
 
 impl Ctx {
@@ -378,6 +383,7 @@ impl Ctx {
         std::mem::swap(&mut o.abnormal_count_self, &mut o.abnormal_count_opp);
         std::mem::swap(&mut o.positive_count_self, &mut o.positive_count_opp);
         std::mem::swap(&mut o.negative_count_self, &mut o.negative_count_opp);
+        std::mem::swap(&mut o.level_self, &mut o.level_opp);
         std::mem::swap(&mut o.charged_self, &mut o.charged_opp);
         std::mem::swap(&mut o.skills_energy_sum_self, &mut o.skills_energy_sum_opp);
         std::mem::swap(&mut o.power_mult_self, &mut o.power_mult_opp);

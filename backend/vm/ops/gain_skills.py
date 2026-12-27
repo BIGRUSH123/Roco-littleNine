@@ -18,4 +18,5 @@ def op_gain_skills(ctx: Ctx, effect) -> list[Mutation]:
         exclude_carried=effect.exclude_carried,
         source=effect.source,
         target=effect.target,
+        energy_delta=getattr(effect, "energy_delta", 0),
     )]

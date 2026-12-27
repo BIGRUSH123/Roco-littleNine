@@ -5,6 +5,13 @@
   "skill_type": "物攻",
   "energy_cost": 3,
   "power": 160,
-  "effects": [],
+  "effects": [
+    {
+      "op": "level_change",
+      "target": "sprite_self",
+      "delta": -5,
+      "source": "圣龙狂斩"
+    }
+  ],
   "description": "✦造成大量物伤，自己等级-5。"
 }

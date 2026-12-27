@@ -87,7 +87,7 @@ _SINGLE_OWNER_TRIGGERS = frozenset({
     "turn_end", "post_abnormal_tick", "turn_start",
     "post_energy_change", "post_counter",
     "post_enemy_leave", "post_charge",
-    "post_heal", "pre_resolve",
+    "post_heal", "pre_resolve", "post_transmission",
 })
 
 

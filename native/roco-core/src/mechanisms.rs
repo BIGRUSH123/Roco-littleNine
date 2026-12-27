@@ -139,7 +139,7 @@ fn forecast_lethal(enemy: &Sprite, me: &Sprite) -> bool {
     false
 }
 
-fn count_source(state: &BattleState, pi: usize, si: usize, name: &str) -> Option<i64> {
+fn count_source(state: &BattleState, pi: usize, si: usize, name: &str, params: Option<&J>) -> Option<i64> {
     match name {
         "mark_kinds_both" => Some(count_mark_kinds_both(state)),
         "positive_kinds_both" => Some(count_positive_kinds_both(state)),
@@ -154,6 +154,19 @@ fn count_source(state: &BattleState, pi: usize, si: usize, name: &str) -> Option
                 return Some(0);
             };
             Some(if forecast_lethal(enemy, me) { 1 } else { 0 })
+        }
+        "counter_eq" => {
+            let me = state.players[pi].team.get(si)?;
+            if me.is_fainted() {
+                return Some(0);
+            }
+            let obj = params.and_then(|v| v.as_object())?;
+            let key = obj.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            if key.is_empty() {
+                return Some(0);
+            }
+            let val = obj.get("value").and_then(|v| v.as_i64()).unwrap_or(0);
+            Some(if me.counters.get(key).copied().unwrap_or(0) == val { 1 } else { 0 })
         }
         _ => None,
     }
@@ -281,49 +294,63 @@ pub fn choices_for(
 pub fn refresh(state: &mut BattleState, _engine: &mut VmEngine, rng: &mut PyRandom) {
     for pi in 0..2 {
         let team = if pi == 0 { "A" } else { "B" };
-        let n_sprites = state.players[pi].team.len();
-        for si in 0..n_sprites {
-            let declarations: Vec<(String, String, J)> = {
-                let sp = &state.players[pi].team[si];
+        let opp_pi = 1 - pi;
+        let opp_ai = state.players[opp_pi].active_index;
+        let opp_both_decls: Vec<(String, String, J)> = state.players[opp_pi]
+            .team
+            .get(opp_ai)
+            .filter(|sp| !sp.is_fainted())
+            .map(|sp| {
                 sp.active_effects
                     .iter()
                     .filter_map(|e| match &e.kind {
-                        EffectKind::Grant { mechanism, payload, .. } if mechanism == "aura" => {
+                        EffectKind::Grant { mechanism, payload, affects } if mechanism == "aura" && affects == "both" => {
                             Some((e.source.clone(), e.scope.clone(), payload.clone()))
                         }
                         _ => None,
                     })
                     .collect()
+            })
+            .unwrap_or_default();
+        let active_idx = state.players[pi].active_index;
+        let n_sprites = state.players[pi].team.len();
+        for si in 0..n_sprites {
+            let is_active = si == active_idx && !state.players[pi].team[si].is_fainted();
+            let mut declarations: Vec<(String, String, J, usize, usize, &str)> = {
+                let sp = &state.players[pi].team[si];
+                sp.active_effects
+                    .iter()
+                    .filter_map(|e| match &e.kind {
+                        EffectKind::Grant { mechanism, payload, .. } if mechanism == "aura" => {
+                            Some((e.source.clone(), e.scope.clone(), payload.clone(), pi, si, "aura"))
+                        }
+                        _ => None,
+                    })
+                    .collect()
             };
-            if declarations.is_empty() {
-                let sp = &mut state.players[pi].team[si];
-                for (k, v) in sp.counters.iter_mut() {
-                    if *v != 0 && k.starts_with("aura:") {
-                        *v = 0;
-                    }
+            if is_active {
+                for (src, sc, pl) in &opp_both_decls {
+                    declarations.push((src.clone(), sc.clone(), pl.clone(), opp_pi, opp_ai, "aura_both"));
                 }
-                continue;
             }
             let mut live_keys: BTreeSet<String> = BTreeSet::new();
-            for (source, scope, payload) in declarations {
+            for (source, scope, payload, owner_pi, owner_si, prefix) in declarations {
                 let stat = payload.get("stat").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let count_name = payload.get("count").and_then(|v| v.as_str()).unwrap_or("");
                 if stat.is_empty() || count_name.is_empty() {
                     continue;
                 }
-                let Some(cnt) = count_source(state, pi, si, count_name) else {
+                let Some(cnt) = count_source(state, owner_pi, owner_si, count_name, payload.get("count_params")) else {
                     continue;
                 };
                 let per_unit = payload.get("per_unit").and_then(|v| v.as_i64()).unwrap_or(1);
-                let key = format!("aura:{}:{}", source, stat);
+                let key = format!("{}:{}:{}", prefix, source, stat);
                 live_keys.insert(key.clone());
                 let want = per_unit * cnt;
                 let applied = state.players[pi].team[si].counters.get(&key).copied().unwrap_or(0);
                 if want == applied {
                     continue;
                 }
-                let opp_pi = 1 - pi;
-                let opp_ai = state.players[opp_pi].active_index;
                 let eff_scope = if scope.is_empty() { "battlefield".to_string() } else { scope };
                 let eff_source = if source.is_empty() { "aura".to_string() } else { source };
                 let mut replayer = Replayer::new(state, team, si, opp_ai, None, rng);
@@ -342,11 +369,34 @@ pub fn refresh(state: &mut BattleState, _engine: &mut VmEngine, rng: &mut PyRand
                 }]);
                 state.players[pi].team[si].counters.insert(key, want);
             }
-            let sp = &mut state.players[pi].team[si];
-            for (k, v) in sp.counters.iter_mut() {
-                if *v != 0 && k.starts_with("aura:") && !live_keys.contains(k.as_str()) {
-                    *v = 0;
+            let stale: Vec<(String, i64)> = state.players[pi].team[si]
+                .counters
+                .iter()
+                .filter(|(k, v)| **v != 0 && (k.starts_with("aura:") || k.starts_with("aura_both:")) && !live_keys.contains(k.as_str()))
+                .map(|(k, v)| (k.clone(), *v))
+                .collect();
+            for (k, v) in stale {
+                if k.starts_with("aura_both:") && !state.players[pi].team[si].is_fainted() {
+                    let mut parts = k.splitn(3, ':');
+                    let _ = parts.next();
+                    if let (Some(src), Some(st)) = (parts.next(), parts.next()) {
+                        let mut replayer = Replayer::new(state, team, si, opp_ai, None, rng);
+                        replayer.replay(&[Mutation::StatChange {
+                            target: "sprite_self".into(),
+                            stat: st.to_string(),
+                            steps: -v,
+                            scope: "battlefield".into(),
+                            source: Some(if src.is_empty() { "aura".into() } else { src.to_string() }),
+                            element: None,
+                            per_element: None,
+                            on_next: false,
+                            if_type: None,
+                            skill_filter: None,
+                            skill_where: None,
+                        }]);
+                    }
                 }
+                state.players[pi].team[si].counters.insert(k, 0);
             }
         }
     }

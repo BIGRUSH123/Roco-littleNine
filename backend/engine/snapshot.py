@@ -472,6 +472,7 @@ def build_ctx(
         abnormal_stacks_self=abnormal_stacks_self,
         positive_count_self=positive_count_self,
         negative_count_self=negative_count_self,
+        level_self=getattr(ss, 'level', 60),
         first_action_self=ss.first_action,
         first_action_battle_self=ss.first_action_battle,
         charged_self=charged_self,
@@ -507,6 +508,7 @@ def build_ctx(
         abnormal_stacks_opp=abnormal_stacks_opp,
         positive_count_opp=positive_count_opp,
         negative_count_opp=negative_count_opp,
+        level_opp=getattr(os, 'level', 60),
         charged_opp=charged_opp,
         skill_elements_opp=skill_elements_opp,
         skill_element_counts_opp=skill_element_counts_opp,
@@ -634,6 +636,10 @@ def fill_extended_registers(ctx: Ctx, self_sprite, opp_sprite, globals_,
                 1 for e in getattr(opp_sprite, "active_effects", ())
                 if isinstance(e, _SBE) and e.steps < 0
             )
+    if self_sprite is not None:
+        ctx.level_self = int(getattr(self_sprite, "level", 60))
+    if opp_sprite is not None:
+        ctx.level_opp = int(getattr(opp_sprite, "level", 60))
     return ctx
 
 

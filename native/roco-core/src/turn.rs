@@ -1790,6 +1790,10 @@ fn execute_skill_vm_once(
             }
         }
     }
+    if cost == 3 {
+        *state.team_counters.entry(team.into()).or_default().entry("energy3_skill_used".into()).or_insert(0) += 1;
+    }
+    state.last_skill_used[pi] = bs.base.name.clone();
     state.players[pi].team[user_idx].modifiers.remove("energy_cost");
 
     // 技能耗能后的 post_energy_change（py battle.py 1432-1442）
@@ -2671,6 +2675,22 @@ fn check_faint_interrupt(
     engine.fire_trigger("post_entry", state, &ctx_entry, team, ri, opp_ai, None, rng);
     apply_transmission(state, engine, rng, team, "post_entry");
     dispatch_leave(state, engine, team, old, true);
+    // 正模标本：队伍中存在其他存活的「正模标本」精灵时，记录力竭回合（1回合后变为未完虫）
+    {
+        let has_specimen = state.players[pi].team.iter().enumerate().any(|(i, sp)| {
+            i != old
+                && !sp.is_fainted()
+                && !sp.trait_suppressed
+                && (sp.species.ability == "正模标本" || sp.species.ability_id == 200321)
+        });
+        let old_sp = &mut state.players[pi].team[old];
+        if has_specimen
+            && old_sp.species.name != "未完虫"
+            && old_sp.counters.get("specimen_faint_turn").copied().unwrap_or(0) == 0
+        {
+            old_sp.counters.insert("specimen_faint_turn".into(), state.turn);
+        }
+    }
     crate::mechanisms::refresh(state, engine, rng);
 }
 
@@ -2863,6 +2883,7 @@ fn apply_transmission(
             && (sprite.species.ability_id == 20159 || sprite.species.ability == "机械变式")
     };
     let mut changed_any = false;
+    let mut total_trans_steps: i64 = 0;
     for _pass in 0..max_lv {
         let skills = &mut state.players[pi].team[ai].skills;
         // 虚拟数组（排除主轴 -1）
@@ -2913,6 +2934,11 @@ fn apply_transmission(
             .collect();
         let temp = active_skills.clone();
         for (block_start, block_end) in &blocks {
+            total_trans_steps += if block_start <= block_end {
+                (*block_end - *block_start + 1) as i64
+            } else {
+                (m - *block_start + *block_end + 1) as i64
+            };
             let displaced = (block_end + 1) % m;
             if block_start <= block_end {
                 for pos in *block_start..=*block_end {
@@ -2966,6 +2992,24 @@ fn apply_transmission(
     // （pipeline / _apply_entry_transmission），不在每轮 pass 内——
     // pass 间重放 skill_at_ 注入会改写后续 pass 的传动分块
     // （翼轴 drive → 位置0 传动=1，spec_0065 t3 根因）
+    if total_trans_steps > 0 {
+        state.players[pi].team[ai].inc_counter("transmission_total", total_trans_steps);
+        if engine.registry.has_candidates("post_transmission") {
+            let ctx_tr = crate::snapshot::build_ctx(
+                state,
+                &crate::snapshot::BuildCtxOpts {
+                    team,
+                    self_idx: ai,
+                    opp_idx: opp_ai,
+                    turn: state.turn,
+                    ..Default::default()
+                },
+            );
+            for _ in 0..total_trans_steps {
+                engine.fire_trigger("post_transmission", state, &ctx_tr, team, ai, opp_ai, None, rng);
+            }
+        }
+    }
     if changed_any {
         reapply_position_modifiers(state, engine, rng, reapply_trigger, team, ai, opp_ai);
     }
@@ -3129,6 +3173,24 @@ fn phase_turn_end(
     for pi in 0..2 {
         for sprite in state.players[pi].team.iter_mut() {
             sprite.clear_turn_energy_gain();
+        }
+    }
+
+    // 正模标本：力竭 1 回合后的队友变为未完虫并复活
+    for pi in 0..2 {
+        for sprite in state.players[pi].team.iter_mut() {
+            if !sprite.is_fainted() {
+                continue;
+            }
+            let ft = sprite.counters.get("specimen_faint_turn").copied().unwrap_or(0);
+            if ft > 0 && state.turn >= ft + 1 {
+                sprite.counters.remove("specimen_faint_turn");
+                if let Some(entry) = crate::species_db::lookup_by_number("454", "") {
+                    sprite.transform(entry.to_species(), vec![]);
+                    sprite.current_hp = sprite.max_hp;
+                    sprite.energy = 10;
+                }
+            }
         }
     }
 

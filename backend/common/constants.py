@@ -63,6 +63,7 @@ WEATHER_ALIASES: dict[str, str] = {
     'snow': 'snow', '暴风雪': 'snow',
     'thunder': 'thunder', '雷鸣': 'thunder',
     'dream': 'dream', '霞光梦境': 'dream',
+    'grass': 'grass', '草系环境': 'grass',
 }
 
 #: 天气 → (系别, 伤害倍率)。游戏描述 3008：雨天双方水系技能威力 +75%

@@ -2,5 +2,78 @@
   "id": 280041,
   "name": "圣龙的守护",
   "description": "在战斗中每提升1级，获得物攻+5%，低于80级时受到伤害+30%。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": [
+        "pre_calc",
+        "post_entry"
+      ],
+      "scope": "battlefield",
+      "cond": {
+        "cond": "compare",
+        "q": "counter",
+        "of": "sprite_self",
+        "name": "level_gained",
+        "op": "gt",
+        "value": 0
+      },
+      "then": [
+        {
+          "op": "mult_mod",
+          "target": "sprite_self",
+          "attr": "atk",
+          "value": {
+            "q": "counter",
+            "of": "sprite_self",
+            "name": "level_gained",
+            "scale": 0.05
+          },
+          "mode": "set"
+        }
+      ]
+    },
+    {
+      "op": "observer",
+      "listen": "pre_calc",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "compare",
+        "q": "level",
+        "of": "sprite_opp",
+        "op": "lt",
+        "value": 80
+      },
+      "then": [
+        {
+          "op": "mult_mod",
+          "target": "sprite_opp",
+          "attr": "damage_reduction",
+          "value": -0.3,
+          "mode": "add"
+        }
+      ]
+    },
+    {
+      "op": "observer",
+      "listen": "post_damage",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "compare",
+        "q": "level",
+        "of": "sprite_opp",
+        "op": "lt",
+        "value": 80
+      },
+      "then": [
+        {
+          "op": "mult_mod",
+          "target": "sprite_opp",
+          "attr": "damage_reduction",
+          "value": 0.3,
+          "mode": "add"
+        }
+      ]
+    }
+  ]
 }

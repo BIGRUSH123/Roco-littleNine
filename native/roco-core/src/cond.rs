@@ -17,6 +17,7 @@ pub fn normalize_weather(w: &str) -> &str {
         "snow" | "暴风雪" => "snow",
         "thunder" | "雷鸣" => "thunder",
         "dream" | "霞光梦境" => "dream",
+        "grass" | "草系环境" => "grass",
         other => other,
     }
 }
@@ -544,6 +545,7 @@ fn trait_path_field(path: &str) -> Option<&'static str> {
         "self.charged" => "charged_self",
         "self.positive_count" => "positive_count_self",
         "self.negative_count" => "negative_count_self",
+        "self.level" => "level_self",
         "self.abnormal_count" => "abnormal_count_self",
         "self.fainted" => "self_koed",
         "self.just_entered" => "just_entered",
@@ -554,6 +556,7 @@ fn trait_path_field(path: &str) -> Option<&'static str> {
         "target.max_hp" => "hp_opp_max",
         "target.positive_count" => "positive_count_opp",
         "target.negative_count" => "negative_count_opp",
+        "target.level" => "level_opp",
         "target.abnormal_count" => "abnormal_count_opp",
         "target.fainted" => "self_koed",
         "skill.power" => "power_self",
@@ -622,6 +625,10 @@ fn resolve_trait_path_value(ctx: &Ctx, path: &str) -> Result<Val, ()> {
         }
         if let Some(rest) = rest.strip_prefix("counters[") {
             if let Some(key) = rest.strip_suffix(']') {
+                let sp_counters = if is_self { &ctx.counters_self } else { &ctx.counters_opp };
+                if let Some(&v) = sp_counters.get(key) {
+                    return Ok(I(v));
+                }
                 return Ok(I(ctx.counter_values.get(key).copied().unwrap_or(0)));
             }
         }

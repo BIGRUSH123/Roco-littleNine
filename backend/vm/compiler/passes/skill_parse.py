@@ -28,6 +28,8 @@ from backend.vm.ir_skill import (
     HitOp,
     InheritEffects,
     InterruptOp,
+    DiceRollOp,
+    LevelChangeOp,
     LivesChange,
     LockOp,
     MarkOp,
@@ -594,6 +596,7 @@ class SkillParsePass:
             exclude_carried=self._bool_or(e, "exclude_carried", True),
             source=self._str_or(e, "source", "learnset"),
             target=self._str_or(e, "target", "sprite_self"),
+            energy_delta=self._int_or(e, "energy_delta", 0),
             **self._common_fields(e),
         )
 
@@ -878,6 +881,22 @@ class SkillParsePass:
         return LivesChange(
             target_team=self._str_or(e, "target_team", "own"),
             delta=self._int_or(e, "delta", 1),
+            **self._common_fields(e),
+        )
+
+    def _parse_level_change(self, e: dict) -> LevelChangeOp:
+        return LevelChangeOp(
+            target=self._str_or(e, "target", "sprite_self"),
+            delta=self._parse_value(e.get("delta", 0)),
+            source=e.get("source"),
+            **self._common_fields(e),
+        )
+
+    def _parse_dice_roll(self, e: dict) -> DiceRollOp:
+        return DiceRollOp(
+            target=self._str_or(e, "target", "sprite_self"),
+            sides=self._int_or(e, "sides", 6),
+            key=self._str_or(e, "key", "dice_roll"),
             **self._common_fields(e),
         )
 

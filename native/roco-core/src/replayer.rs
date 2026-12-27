@@ -453,6 +453,17 @@ impl<'a> Replayer<'a> {
                 }
                 player.lives += delta;
             }
+            Mutation::LevelChange { target, delta, .. } => {
+                let loc = self.target_loc(target);
+                self.sprite_mut(loc).change_level(*delta);
+            }
+            Mutation::DiceRoll { target, sides, key } => {
+                let loc = self.target_loc(target);
+                let n = (*sides).max(1);
+                let faces: Vec<i64> = (1..=n).collect();
+                let rolled = *self.rng.choice(&faces);
+                self.sprite_mut(loc).counters.insert(key.clone(), rolled);
+            }
             Mutation::ScheduleEntry { turns, at, then } => {
                 self.state.scheduled_effects.push(crate::battle_state::ScheduledEffect {
                     turn: self.state.turn + turns,
@@ -1641,8 +1652,32 @@ impl<'a> Replayer<'a> {
     }
 
     fn apply_gain_skills(&mut self, m: &Mutation) {
-        let Mutation::GainSkills { count, exclude_carried, source, target } = m else { return };
+        let Mutation::GainSkills { count, exclude_carried, source, target, energy_delta } = m else { return };
         let loc = self.target_loc(target);
+        if source == "opp_last_used" {
+            let opp_pi = 1 - loc.0;
+            let last_name = self.state.last_skill_used[opp_pi].clone();
+            if last_name.is_empty() {
+                return;
+            }
+            let sp = self.sprite_mut(loc);
+            sp.skills.retain(|bs| !bs.is_temporary);
+            let missing = 4usize.saturating_sub(sp.skills.len());
+            if missing == 0 {
+                return;
+            }
+            if let Some(sj) = crate::data::skills::skill_by_name(&last_name) {
+                for _ in 0..missing {
+                    let mut bs = BattleSkill::from_base(sj.clone());
+                    bs.is_temporary = true;
+                    if *energy_delta != 0 {
+                        *bs.modifiers.entry("energy_cost".into()).or_insert(0.0) += *energy_delta as f64;
+                    }
+                    sp.skills.push(bs);
+                }
+            }
+            return;
+        }
         let all = crate::data::skills::all_skills();
         if all.is_empty() {
             return;

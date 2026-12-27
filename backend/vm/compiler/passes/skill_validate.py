@@ -98,6 +98,7 @@ VALID_STATS = frozenset({
     "abnormal_count", "abnormal_stacks",
     "positive_count",
     "negative_count",
+    "level",
     "mark_count",
     "times_entered", "times_left",
     "elements_used_count",

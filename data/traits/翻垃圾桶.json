@@ -2,5 +2,23 @@
   "id": 200320,
   "name": "翻垃圾桶",
   "description": "入场时自己未携带的技能位置会变为敌方最近使用过的技能，且能耗-2。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_entry",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "sprite_entered",
+        "of": "sprite_self"
+      },
+      "then": [
+        {
+          "op": "gain_skills",
+          "target": "sprite_self",
+          "source": "opp_last_used",
+          "energy_delta": -2
+        }
+      ]
+    }
+  ]
 }

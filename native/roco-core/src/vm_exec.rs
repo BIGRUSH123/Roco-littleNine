@@ -321,6 +321,8 @@ pub fn process_one(ctx: &Ctx, effect: &J) -> Option<Vec<Mutation>> {
         "counter" => op_counter(ctx, effect),
         "team_counter_write" | "team_counter" => op_team_counter_write(ctx, effect),
         "lives" | "lives_change" => op_lives_change(ctx, effect),
+        "level_change" => op_level_change(ctx, effect),
+        "dice_roll" => op_dice_roll(ctx, effect),
         "defer" | "schedule" => op_schedule(ctx, effect),
         "inherit" => op_inherit_effects(ctx, effect),
         "transform" => op_transform(ctx, effect),
@@ -1219,6 +1221,33 @@ fn op_lives_change(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
     }])
 }
 
+fn op_level_change(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let delta_f = match e.get("delta") {
+        Some(v) => val_f(resolve(ctx, v)?)?,
+        None => 0.0,
+    };
+    let delta = crate::damage::py_round(delta_f);
+    if delta == 0 {
+        return Some(vec![]);
+    }
+    Some(vec![Mutation::LevelChange {
+        target: get_str(e, "target", "sprite_self")?.to_string(),
+        delta,
+        source: e.get("source").and_then(|x| x.as_str()).map(|s| s.to_string()),
+    }])
+}
+
+fn op_dice_roll(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
+    let _ = ctx;
+    let sides = get_i(e, "sides", 6)?.max(1);
+    let key = get_str(e, "key", "dice_roll")?.to_string();
+    Some(vec![Mutation::DiceRoll {
+        target: get_str(e, "target", "sprite_self")?.to_string(),
+        sides,
+        key,
+    }])
+}
+
 /// schedule/defer：延迟效果登记（含 freeze）。
 fn op_schedule(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
     let turns = match e.get("turns").filter(|v| !v.is_null()) {
@@ -1346,6 +1375,7 @@ fn op_gain_skills(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         exclude_carried: get_bool(e, "exclude_carried", true)?,
         source: get_str(e, "source", "learnset")?.to_string(),
         target: get_str(e, "target", "sprite_self")?.to_string(),
+        energy_delta: get_i(e, "energy_delta", 0)?,
     }])
 }
 

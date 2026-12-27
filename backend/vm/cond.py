@@ -641,6 +641,7 @@ _TRAIT_PATH_MAP: dict[str, str] = {
     "self.charged": "charged_self",
     "self.positive_count": "positive_count_self",
     "self.negative_count": "negative_count_self",
+    "self.level": "level_self",
     "self.abnormal_count": "abnormal_count_self",
     "self.fainted": "self_koed",
     "self.just_entered": "just_entered",
@@ -652,6 +653,7 @@ _TRAIT_PATH_MAP: dict[str, str] = {
     "target.max_hp": "hp_opp_max",
     "target.positive_count": "positive_count_opp",
     "target.negative_count": "negative_count_opp",
+    "target.level": "level_opp",
     "target.abnormal_count": "abnormal_count_opp",
     "target.fainted": "self_koed",
     # Skill
@@ -741,7 +743,10 @@ def _resolve_trait_path_value(ctx: Ctx, path: str):
     # counters[key]
     m = _RE_COUNTERS_PATH.match(path)
     if m:
-        key = m.group(2)
+        who, key = m.group(1), m.group(2)
+        sp_counters = getattr(ctx, "counters_self" if who == "self" else "counters_opp", None)
+        if sp_counters and key in sp_counters:
+            return sp_counters[key]
         return ctx.counter_values.get(key, 0)
 
     # skills[element=X].count / skills[is_attack=True].count

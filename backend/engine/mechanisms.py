@@ -90,6 +90,17 @@ def _count_lethal_forecast(battle: Battle, sprite: Sprite, params) -> int:
     return 1 if forecast_lethal(enemy, sprite) else 0
 
 
+def _count_counter_eq(battle: Battle, sprite: Sprite, params) -> int:
+    """检查授予者精灵的计数器是否等于目标值（1/0，供掷骰光环等使用）。"""
+    if not isinstance(params, dict) or sprite.is_fainted:
+        return 0
+    key = str(params.get("key", ""))
+    if not key:
+        return 0
+    val = int(params.get("value", 0))
+    return 1 if sprite.counters.get(key, 0) == val else 0
+
+
 def forecast_lethal(enemy: Sprite, me: Sprite) -> bool:
     """估算：敌方任一可用攻击技能能否一击击败自己。"""
     from backend.sim.resolver import _TYPE_CHART
@@ -138,6 +149,7 @@ def forecast_lethal(enemy: Sprite, me: Sprite) -> bool:
 register_count_source("mark_kinds_both", _count_mark_kinds_both)
 register_count_source("positive_kinds_both", _count_positive_kinds_both)
 register_count_source("lethal_forecast", _count_lethal_forecast)
+register_count_source("counter_eq", _count_counter_eq)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -249,37 +261,36 @@ def refresh(battle: Battle) -> None:
         player = battle.get_player(team)
         if player is None:
             continue
+        opp_active = _active(battle, 'B' if team == 'A' else 'A')
+        opp_both_decls = (
+            [e for e in getattr(opp_active, 'active_effects', ())
+             if isinstance(e, GrantEffect) and e.mechanism == "aura" and getattr(e, 'affects', 'self') == 'both']
+            if (opp_active is not None and not opp_active.is_fainted) else []
+        )
         for sprite in player.team:
+            is_active = (sprite is player.active and not sprite.is_fainted)
             has_grant = sprite.has_grants if hasattr(sprite, 'has_grants') else getattr(sprite, '_has_grant', False)
-            if not has_grant:
-                counters = sprite.counters
-                if counters:
-                    for key, val in counters.items():
-                        if val and key and key[0] == 'a' and key.startswith("aura:"):
-                            counters[key] = 0
-                continue
-
-            declarations = [e for e in getattr(sprite, 'active_effects', ())
-                            if isinstance(e, GrantEffect) and e.mechanism == "aura"]
-            if not declarations:
-                counters = sprite.counters
-                if counters:
-                    for key, val in counters.items():
-                        if val and key and key[0] == 'a' and key.startswith("aura:"):
-                            counters[key] = 0
-                continue
+            own_decls = (
+                [e for e in getattr(sprite, 'active_effects', ())
+                 if isinstance(e, GrantEffect) and e.mechanism == "aura"]
+                if has_grant else []
+            )
+            shared_decls = opp_both_decls if is_active else []
 
             live_keys: set[str] = set()
-            for e in declarations:
+            for e, owner_sp, prefix in (
+                [(e, sprite, "aura") for e in own_decls]
+                + [(e, opp_active, "aura_both") for e in shared_decls]
+            ):
                 payload = e.payload
                 stat = payload.get("stat", "")
                 src_fn = COUNT_SOURCES.get(payload.get("count", ""))
                 if not stat or src_fn is None:
                     continue
-                key = f"aura:{e.source}:{stat}"
+                key = f"{prefix}:{e.source}:{stat}"
                 live_keys.add(key)
                 want = int(payload.get("per_unit", 1)) * int(
-                    src_fn(battle, sprite, payload.get("count_params")))
+                    src_fn(battle, owner_sp, payload.get("count_params")))
                 applied = sprite.counters.get(key, 0)
                 if want == applied:
                     continue
@@ -288,9 +299,21 @@ def refresh(battle: Battle) -> None:
                     scope=e.scope or "battlefield", source=e.source or "aura",
                 )])
                 sprite.counters[key] = want
-            # 声明已消失（离场/驱散）但追踪仍在 → 归零（效果已随 scope 清除）
+
+            # 声明已消失（离场/驱散/对方离场）但追踪仍在 → 归零；对方赋予的 aura_both 需主动回退步数
             counters = sprite.counters
             if counters:
-                for key, val in counters.items():
-                    if val and key and key[0] == 'a' and key.startswith("aura:") and key not in live_keys:
+                for key, val in list(counters.items()):
+                    if not val or not key or key[0] != 'a' or key in live_keys:
+                        continue
+                    if key.startswith("aura_both:"):
+                        if not sprite.is_fainted:
+                            parts = key.split(":", 2)
+                            if len(parts) == 3:
+                                _replay(battle, team, sprite, [StatChange(
+                                    target="sprite_self", stat=parts[2], steps=-val,
+                                    scope="battlefield", source=parts[1] or "aura",
+                                )])
+                        counters[key] = 0
+                    elif key.startswith("aura:"):
                         counters[key] = 0

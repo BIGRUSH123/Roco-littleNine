@@ -468,6 +468,27 @@ class LivesChange:
     needs: str = ""
     priority: int = 0
 
+
+@dataclass(frozen=True, slots=True)
+class LevelChangeOp:
+    """Modify sprite dynamic battle level (基准 60, 范围 1..=100)."""
+    target: str = "sprite_self"
+    delta: IRValue | int | None = 0
+    source: str | None = None
+    feeds: str = ""
+    needs: str = ""
+    priority: int = 0
+
+@dataclass(frozen=True, slots=True)
+class DiceRollOp:
+    """Roll 1..sides die and store result into sprite.counters[key]."""
+    target: str = "sprite_self"
+    sides: int = 6
+    key: str = "dice_roll"
+    feeds: str = ""
+    needs: str = ""
+    priority: int = 0
+
 @dataclass(frozen=True, slots=True)
 class Schedule:
     """Register delayed effects for a future turn (RISC: defer)."""
@@ -516,8 +537,9 @@ class GainSkills:
     """Grant temporary skills to a sprite from a skill pool (learnset or global)."""
     count: int = 1
     exclude_carried: bool = True
-    source: str = "learnset"   # "learnset" | "global"
+    source: str = "learnset"   # "learnset" | "global" | "opp_last_used"
     target: str = "sprite_self"
+    energy_delta: int = 0
     feeds: str = ""
     needs: str = ""
     priority: int = 0
@@ -658,7 +680,7 @@ SkillIROp = (
     EscapeOp | ReturnOp | LockOp | InterruptOp |
     ExchangeOp | ResetOp | RedirectOp | ReplayOp |
     BorrowOp | CountOp | WhenBlock |
-    TeamCounterWrite | LivesChange | Schedule |
+    TeamCounterWrite | LivesChange | LevelChangeOp | DiceRollOp | Schedule |
     InheritEffects | Transform | TraitInteraction |
     GainSkills | BurstGrantOp | ReplayChoiceOp
 )

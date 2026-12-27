@@ -412,6 +412,19 @@ class BattleMechanicsMixin:
         leave_events = dispatch_leave(old, self, team, is_faint=True)
         if not mcts_sim:
             events += leave_events
+        # 正模标本：己方队伍中存在其他存活的「正模标本」精灵时，记录力竭回合（1回合后变为未完虫）
+        if (
+            old.species.name != "未完虫"
+            and old.counters.get("specimen_faint_turn", 0) == 0
+            and any(
+                sp is not old
+                and not sp.is_fainted
+                and not getattr(sp, "_trait_suppressed", False)
+                and (getattr(sp.species, "ability", "") == "正模标本" or getattr(sp.species, "ability_id", 0) == 200321)
+                for sp in player.team
+            )
+        ):
+            old.counters["specimen_faint_turn"] = self.turn
         self._refresh_mechanisms()
 
     def item_variants(self, team: str) -> list:
@@ -843,6 +856,7 @@ class BattleMechanicsMixin:
             return events
 
         track_mech_variant = self._has_mechanical_variant(sprite)
+        total_trans_steps = 0
         for pass_num in range(max_lv):
             # Snapshot pre-pass positions (id→index) for move tracking
             pre_pos: dict[int, int] = {id(bs): i for i, bs in enumerate(skills)}
@@ -893,6 +907,7 @@ class BattleMechanicsMixin:
             if blocks:
                 temp = list(active)
                 for block_start, block_end in blocks:
+                    total_trans_steps += (block_end - block_start + 1) if block_start <= block_end else (m - block_start + block_end + 1)
                     displaced_idx = (block_end + 1) % m
                     # 主轴已被排除，displaced 不会是主轴，无需屏障检查
 
@@ -932,6 +947,23 @@ class BattleMechanicsMixin:
             if not mcts_sim:
                 names = '/'.join(bs.name for bs in skills)
                 events.append(f'{sprite.name} 传动→ {names}')
+
+        if total_trans_steps > 0 and team is not None:
+            sprite.inc_counter('transmission_total', total_trans_steps)
+            if self._vm_engine.registry.has_candidates('post_transmission', id(sprite)):
+                opp_team = 'B' if team == 'A' else 'A'
+                opp_sp = self.get_player(opp_team).active
+                ctx_tr = self._make_ctx(
+                    sprite, opp_sp, None, None, self.globals,
+                    team=team, turn=self.turn,
+                )
+                for _ in range(total_trans_steps):
+                    tr_ev = self._vm_engine.fire_trigger(
+                        'post_transmission', ctx_tr, sprite, opp_sp,
+                        self.globals, team=team, battle=self,
+                    )
+                    if not mcts_sim:
+                        events += tr_ev
 
         return events
 

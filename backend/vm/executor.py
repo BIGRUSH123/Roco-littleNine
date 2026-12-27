@@ -36,6 +36,8 @@ from .ir_skill import (
     HitOp,
     InheritEffects,
     InterruptOp,
+    DiceRollOp,
+    LevelChangeOp,
     LivesChange,
     LockOp,
     MarkOp,
@@ -76,6 +78,7 @@ from .ops.borrow import op_borrow
 from .ops.burst_grant import op_burst_grant
 from .ops.charge import op_charge
 from .ops.count import op_count
+from .ops.dice_roll import op_dice_roll
 from .ops.dispel import op_dispel
 from .ops.double import op_double
 from .ops.effect_delta import op_effect_delta
@@ -85,6 +88,7 @@ from .ops.gain_skills import op_gain_skills
 from .ops.hit import op_hit
 from .ops.inherit_effects import op_inherit_effects
 from .ops.interrupt import op_interrupt
+from .ops.level_change import op_level_change
 from .ops.lives_change import op_lives_change
 from .ops.lock import op_lock
 from .ops.mark import op_mark
@@ -381,6 +385,10 @@ def process_one(ctx: Ctx, op) -> list[Mutation]:
             return op_team_counter_write(ctx, op)
         case LivesChange():
             return op_lives_change(ctx, op)
+        case LevelChangeOp():
+            return op_level_change(ctx, op)
+        case DiceRollOp():
+            return op_dice_roll(ctx, op)
         case Schedule():
             return op_schedule(ctx, op)
         case InheritEffects():

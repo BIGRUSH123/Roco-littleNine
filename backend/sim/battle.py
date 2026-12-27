@@ -438,6 +438,7 @@ class Battle(BattleMechanicsMixin):
             "weather_turns": self.globals.weather_turns,
             "marks": mark_snap,
             "team_counters": {t: dict(c) for t, c in self.team_counters.items()},
+            "last_skill_used": dict(self.last_skill_used),
             # pending/scheduled effects 的元素均为 primitive-field dataclass/dict，
             # copy.copy 已足够隔离 MCTS 仿真中的增删（无需深拷贝嵌套结构）
             "pending_effects": {team: [copy(e) for e in lst]
@@ -619,6 +620,7 @@ class Battle(BattleMechanicsMixin):
         # 改（计数器 +=、pending/scheduled 增删、VM 的 burst/counter/history 追加）。
         # 直接装快照对象 = 快照被仿真写坏，第二次 restore 起就回不到原局面。
         self.team_counters = {t: dict(c) for t, c in saved["team_counters"].items()}
+        self.last_skill_used = dict(saved.get("last_skill_used", {'A': '', 'B': ''}))
         self.pending_effects = {team: [copy(e) for e in lst]
                                 for team, lst in saved["pending_effects"].items()}
         self.scheduled_effects = [copy(s) for s in saved["scheduled_effects"]]
@@ -710,6 +712,7 @@ class Battle(BattleMechanicsMixin):
         #: 各队本轮被拒的非法动作（`_select_action` 记账，写进 ActionRecord.rejected）
         self._rejected_actions: dict[str, list[str]] = {}
         self.team_counters: dict[str, dict[str, int]] = {'A': {}, 'B': {}}  # pre-entry accumulators
+        self.last_skill_used: dict[str, str] = {'A': '', 'B': ''}  # 队伍最近使用过的技能名（翻垃圾桶）
         self.pending_effects: dict[str, list] = {'A': [], 'B': []}  # leave-buff → next entry
         self.scheduled_effects: list[dict] = []  # 延时效果队列 [{turn, phase, effects, ...}]
         self.pending_escape: dict | None = None  # {team, inherit, urgent} 等待脱离处理
@@ -1972,6 +1975,10 @@ class Battle(BattleMechanicsMixin):
 
         # 支付通过 → 本次行动合法（顶层判定可能因 `on_next` 能耗修正而偏严）
         self._last_action_check_by_team[team] = ActionCheck(True)
+        if cost == 3:
+            self.inc_team_counter(team, 'energy3_skill_used')
+        if getattr(bs, 'base', None) is not None:
+            self.last_skill_used[team] = bs.base.name
 
         # Clear one-shot on_next energy_cost modifier after consumption.
         # Only on_next writes to sprite._modifiers["energy_cost"];
@@ -2443,6 +2450,23 @@ class Battle(BattleMechanicsMixin):
         for team in ('A', 'B'):
             for sprite in self.get_player(team).team:
                 sprite.clear_turn_energy_gain()
+
+        # 正模标本：力竭 1 回合后的队友变为未完虫并复活
+        for team in ('A', 'B'):
+            for sprite in self.get_player(team).team:
+                if not sprite.is_fainted:
+                    continue
+                ft = sprite.counters.get("specimen_faint_turn", 0)
+                if ft > 0 and self.turn >= ft + 1:
+                    sprite.counters.pop("specimen_faint_turn", None)
+                    target_sp = self.lookup_species_by_number("454")
+                    if target_sp is not None:
+                        old_name = sprite.name
+                        sprite.transform(target_sp, [])
+                        sprite.current_hp = sprite.max_hp
+                        sprite.energy = 10
+                        if not mcts_sim:
+                            events.append(f'{old_name} 正模标本生效 → 变为未完虫')
 
         # 借用还原
         for (team, si), original in self._borrowed_restore.items():

@@ -43,6 +43,8 @@ class Sprite:
     current_hp: int = 0
     max_hp: int = 0
     energy: int = 10            # 0-10
+    level: int = 60             # 局内动态等级（基准 60，范围 1..=100）
+    _base_level_stats: dict[str, int] = field(default_factory=dict, repr=False)
 
     # 全部效果（EffectObject 子类：AbnormalEffect / StatBuffEffect / StateEffect / etc.）
     # 统一查询入口，由 replayer + trait loader 写入
@@ -122,6 +124,29 @@ class Sprite:
     _moe_position: int = 0              # 当前在链中的位置（0=原始，≥1=已退化n阶）
     _moe_origin: SpeciesStats | None = None   # 萌化前的原始物种
     _moe_origin_skills: list = field(default_factory=list)  # 萌化前的原始技能列表
+
+    def change_level(self, delta: int) -> int:
+        """局内动态等级变动（基准 60，截断到 [1, 100]），等比例重算六维并保留 HP 比例。"""
+        if not self._base_level_stats:
+            self._base_level_stats = dict(self.initial_stats)
+        old_lv = self.level
+        new_lv = max(1, min(100, old_lv + int(delta)))
+        actual = new_lv - old_lv
+        if actual == 0:
+            return 0
+        hp_ratio = self.current_hp / self.max_hp if self.max_hp > 0 else 1.0
+        self.level = new_lv
+        scale = new_lv / 60.0
+        for k, v in self._base_level_stats.items():
+            self.initial_stats[k] = max(1, round(v * scale))
+        new_max_hp = self.initial_stats.get("hp", self.max_hp)
+        self.max_hp = new_max_hp
+        if self.current_hp > 0:
+            self.current_hp = max(1, min(new_max_hp, round(new_max_hp * hp_ratio)))
+        self._stat_cache_dirty = True
+        if actual > 0:
+            self.inc_counter("level_gained", actual)
+        return actual
 
     # ── 有效属性 ──
 

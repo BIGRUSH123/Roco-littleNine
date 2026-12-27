@@ -2,5 +2,82 @@
   "id": 200327,
   "name": "恶龙的奢望",
   "description": "初始等级+39，回合结束时等级-10，低于80级时受到伤害+40%。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_entry",
+      "once": true,
+      "scope": "permanent",
+      "cond": {
+        "cond": "sprite_entered",
+        "of": "sprite_self"
+      },
+      "then": [
+        {
+          "op": "level_change",
+          "target": "sprite_self",
+          "delta": 39,
+          "source": "恶龙的奢望"
+        }
+      ]
+    },
+    {
+      "op": "observer",
+      "listen": "turn_end",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "always"
+      },
+      "then": [
+        {
+          "op": "level_change",
+          "target": "sprite_self",
+          "delta": -10,
+          "source": "恶龙的奢望"
+        }
+      ]
+    },
+    {
+      "op": "observer",
+      "listen": "pre_calc",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "compare",
+        "q": "level",
+        "of": "sprite_opp",
+        "op": "lt",
+        "value": 80
+      },
+      "then": [
+        {
+          "op": "mult_mod",
+          "target": "sprite_opp",
+          "attr": "damage_reduction",
+          "value": -0.4,
+          "mode": "add"
+        }
+      ]
+    },
+    {
+      "op": "observer",
+      "listen": "post_damage",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "compare",
+        "q": "level",
+        "of": "sprite_opp",
+        "op": "lt",
+        "value": 80
+      },
+      "then": [
+        {
+          "op": "mult_mod",
+          "target": "sprite_opp",
+          "attr": "damage_reduction",
+          "value": 0.4,
+          "mode": "add"
+        }
+      ]
+    }
+  ]
 }

@@ -291,6 +291,22 @@ class LivesDelta:
 
 
 @dataclass(frozen=True, slots=True)
+class LevelChange:
+    """Modify sprite dynamic battle level."""
+    target: str
+    delta: int
+    source: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DiceRoll:
+    """Roll 1..sides die and write to sprite.counters[key]."""
+    target: str = "sprite_self"
+    sides: int = 6
+    key: str = "dice_roll"
+
+
+@dataclass(frozen=True, slots=True)
 class ScheduleEntry:
     """Register delayed effects for a future turn (RISC: defer)."""
     turns: int
@@ -332,8 +348,9 @@ class GainSkillsMutation:
     """Grant temporary skills to a sprite from a skill pool."""
     count: int = 1
     exclude_carried: bool = True
-    source: str = "learnset"   # "learnset" | "global"
+    source: str = "learnset"   # "learnset" | "global" | "opp_last_used"
     target: str = "sprite_self"
+    energy_delta: int = 0
 
 
 @dataclass(slots=True)
@@ -403,7 +420,7 @@ Mutation = Union[
     MarkChange, AbnormalChange, WeatherSet, Dispel, Steal, Tick,
     Double, EffectDelta, Charge, Escape, Return, Lock, Interrupt, Exchange,
     Reset, Redirect, Replay, Borrow, CounterRegister, BurstGrant,
-    TeamCounterDelta, LivesDelta, ScheduleEntry,
+    TeamCounterDelta, LivesDelta, LevelChange, DiceRoll, ScheduleEntry,
     InheritEffectsMutation, TransformMutation, TraitInteractionMutation,
     GainSkillsMutation,
     MechanismGrant, CounterWrite,

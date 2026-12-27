@@ -26,6 +26,10 @@ pub struct Species {
     #[serde(default)]
     pub number: String,
     #[serde(default)]
+    pub form: String,
+    #[serde(default)]
+    pub appearance: String,
+    #[serde(default)]
     pub attributes: String, // 逗号分隔元素，如 "火,翼"
     #[serde(default)]
     pub bloodline: String,
@@ -49,6 +53,18 @@ impl Species {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect()
+    }
+    pub fn display_name(&self) -> String {
+        if !self.appearance.is_empty() {
+            format!("{}（{}）", self.name, self.appearance)
+        } else if !self.form.is_empty() {
+            format!("{}（{}）", self.name, self.form)
+        } else {
+            self.name.clone()
+        }
+    }
+    pub fn is_leader_stage(&self) -> bool {
+        self.form.contains("首领")
     }
 }
 
@@ -168,10 +184,15 @@ impl BattleSkill {
             return 0;
         }
         self.effective_base().priority
+            + self.modifiers.get("priority").copied().unwrap_or(0.0) as i64
     }
 
     pub fn combo(&self) -> i64 {
         let base_combo = if self.nullified { -1 } else { self.effective_base().combo };
+        let combo_set = self.modifiers.get("combo_set").copied().unwrap_or(0.0) as i64;
+        if combo_set > 0 {
+            return combo_set;
+        }
         base_combo + self.modifiers.get("combo").copied().unwrap_or(0.0) as i64
     }
 
@@ -200,6 +221,35 @@ impl BattleSkill {
             return true;
         }
         matches!(self.effective_base().skill_type.as_str(), "物攻" | "魔攻" | "动态攻击")
+    }
+
+    /// 技能自带声明的 `flag:"blood_price"` 兑换率（py declared_hp_energy_price）。
+    pub fn declared_hp_energy_price(&self) -> f64 {
+        fn scan(effects: &[serde_json::Value]) -> f64 {
+            for e in effects {
+                let Some(obj) = e.as_object() else { continue };
+                let op = obj.get("op").and_then(|v| v.as_str()).unwrap_or("");
+                if op == "flag_set" {
+                    if obj.get("flag").and_then(|v| v.as_str()) == Some("blood_price") {
+                        if let Some(val) = obj.get("value").and_then(|v| v.as_f64()) {
+                            if val > 0.0 {
+                                return val;
+                            }
+                        }
+                    }
+                }
+                for key in ["then", "else", "effects"] {
+                    if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
+                        let v = scan(arr);
+                        if v > 0.0 {
+                            return v;
+                        }
+                    }
+                }
+            }
+            0.0
+        }
+        scan(&self.effective_base().effects)
     }
 
     pub fn is_defense(&self) -> bool {
@@ -424,6 +474,10 @@ pub struct Sprite {
     pub max_hp: i64,
     #[serde(default = "ten_i")]
     pub energy: i64,
+    #[serde(default = "sixty_i")]
+    pub level: i64,
+    #[serde(default)]
+    pub base_level_stats: IMap,
     #[serde(default)]
     pub active_effects: Vec<Effect>,
     #[serde(default)]
@@ -477,7 +531,10 @@ pub struct Sprite {
     pub moe_origin: Option<Species>,
     #[serde(default)]
     pub moe_origin_skills: Vec<BattleSkill>,
-    /// 进化之力目标形态（Python 导出器预计算；None = 无可用进化）
+    /// 进化之力目标形态候选列表（动作 17-21，Python 导出器预计算）
+    #[serde(default)]
+    pub leader_forms: Vec<LeaderForm>,
+    /// 进化之力目标形态（兼容旧单候选字段；None = 无可用进化）
     #[serde(default)]
     pub leader_form: Option<LeaderForm>,
     /// 愿力血脉技能（Python 导出器按血脉预查；None = 无）
@@ -495,6 +552,7 @@ pub struct Sprite {
 }
 
 fn ten_i() -> i64 { 10 }
+fn sixty_i() -> i64 { 60 }
 fn default_true2() -> bool { true }
 
 // 步数换算常量（sprite.py）
@@ -507,6 +565,7 @@ const NON_PCT_KEYS: &[&str] = &["power", "priority", "energy_cost", "combo", "li
 impl Sprite {
     pub fn is_fainted(&self) -> bool { self.current_hp <= 0 }
     pub fn name(&self) -> String { self.species.name.clone() }
+    pub fn priority_mod(&self) -> i64 { self.sum_steps("priority") }
 
     /// stat_key 的总步数（StatBuffEffect 求和）。
     pub fn sum_steps(&self, stat_key: &str) -> i64 {
@@ -626,6 +685,39 @@ impl Sprite {
         actual
     }
 
+    /// 局内动态等级变动（基准 60，范围 1..=100），等比例重算六维并保留 HP 比例。
+    pub fn change_level(&mut self, delta: i64) -> i64 {
+        if self.base_level_stats.is_empty() {
+            self.base_level_stats = self.initial_stats.clone();
+        }
+        let old_lv = self.level;
+        let new_lv = (old_lv + delta).clamp(1, 100);
+        let actual = new_lv - old_lv;
+        if actual == 0 {
+            return 0;
+        }
+        let hp_ratio = if self.max_hp > 0 {
+            self.current_hp as f64 / self.max_hp as f64
+        } else {
+            1.0
+        };
+        self.level = new_lv;
+        let scale = new_lv as f64 / 60.0;
+        for (k, v) in &self.base_level_stats {
+            self.initial_stats.insert(k.clone(), crate::damage::py_round(*v as f64 * scale).max(1));
+        }
+        let new_max_hp = self.initial_stats.get("hp").copied().unwrap_or(self.max_hp);
+        self.max_hp = new_max_hp;
+        if self.current_hp > 0 {
+            self.current_hp = crate::damage::py_round(new_max_hp as f64 * hp_ratio).clamp(1, new_max_hp);
+        }
+        self.invalidate_stat_cache();
+        if actual > 0 {
+            self.inc_counter("level_gained", actual);
+        }
+        actual
+    }
+
     /// py Sprite.transform：替换 species + skills，保留 HP 比例/能量/效果/计数器。
     pub fn transform(&mut self, new_species: Species, new_skills: Vec<BattleSkill>) {
         let hp_ratio = self.current_hp as f64 / self.max_hp.max(1) as f64;
@@ -654,15 +746,28 @@ impl Sprite {
         }
     }
 
-    /// py Sprite._build_moe_chain：沿 pre_species 向下走到最低形态。
+    /// py Sprite._build_moe_chain：沿 pre_species 向下走到最低形态（带外观匹配与环检测）。
     pub fn build_moe_chain(&mut self) {
         let mut chain = vec![self.species.clone()];
+        let mut seen: std::collections::BTreeSet<(String, String, String)> =
+            std::collections::BTreeSet::new();
+        seen.insert((
+            self.species.number.clone(),
+            self.species.name.clone(),
+            self.species.appearance.clone(),
+        ));
         let mut current = self.species.clone();
         while !current.pre_species.is_empty() {
-            let Some(pre) = crate::species_db::lookup_by_number(&current.pre_species, "") else {
+            let Some(pre) =
+                crate::species_db::lookup_by_number(&current.pre_species, &current.appearance)
+            else {
                 break;
             };
             let sp = pre.to_species();
+            let key = (sp.number.clone(), sp.name.clone(), sp.appearance.clone());
+            if !seen.insert(key) {
+                break;
+            }
             chain.push(sp.clone());
             current = sp;
         }
@@ -1232,9 +1337,14 @@ pub struct PlayerState {
     pub item: Option<Item>,
     #[serde(default)]
     pub devotion: IMap,
+    #[serde(default)]
+    pub consec_voluntary_switches: i64,
+    #[serde(default = "neg_one_i")]
+    pub last_switched_out_index: i64,
 }
 
 fn four_i() -> i64 { 4 }
+fn neg_one_i() -> i64 { -1 }
 
 impl PlayerState {
     pub fn active(&self) -> &Sprite {
@@ -1388,6 +1498,8 @@ pub struct SpriteSpec {
     #[serde(default)]
     pub form: String,
     #[serde(default)]
+    pub appearance: String,
+    #[serde(default)]
     pub number: String,
     #[serde(default)]
     pub attributes: String,
@@ -1412,7 +1524,10 @@ pub struct SpriteSpec {
     #[serde(default = "ten_i")]
     pub energy: i64,
     pub skills: Vec<crate::data::skills::SkillJson>,
-    /// 进化之力目标形态（Python 导出器预计算）
+    /// 进化之力目标形态候选列表（动作 17-21）
+    #[serde(default)]
+    pub leader_forms: Vec<LeaderForm>,
+    /// 进化之力目标形态（兼容旧单候选字段）
     #[serde(default)]
     pub leader_form: Option<LeaderForm>,
     /// 愿力血脉技能
@@ -1448,6 +1563,13 @@ fn four_i2() -> i64 { 4 }
 // ── 对局可变状态 ──
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LastChoiceExecution {
+    pub choices: Vec<IrPayload>,
+    pub branch: usize,
+    pub skill_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BattleState {
     pub players: [PlayerState; 2], // [A, B]
     #[serde(default)]
@@ -1458,6 +1580,8 @@ pub struct BattleState {
     pub winner: Option<String>,
     #[serde(default)]
     pub team_counters: BTreeMap<String, IMap>,
+    #[serde(default)]
+    pub last_skill_used: [String; 2],
     /// 引擎级 pending_effects：team → effects（borrowed_restore 等共用）
     #[serde(default)]
     pub pending_effects: BTreeMap<String, Vec<IrPayload>>,
@@ -1504,6 +1628,9 @@ pub struct BattleState {
     /// 不参与序列化与摘要——只影响 replayer 的显示效果分支。
     #[serde(skip)]
     pub mcts_sim: bool,
+    /// py battle._last_choice_execution：最近一次「选择」技能执行记录（供 ReplayChoice 重放分支）
+    #[serde(skip)]
+    pub last_choice_execution: Option<LastChoiceExecution>,
 }
 
 pub const TEAM_A: &str = "A";
@@ -1558,11 +1685,15 @@ impl BattleState {
                 active_index: 0,
                 item: ps.item.clone(),
                 devotion: ps.devotion.clone(),
+                consec_voluntary_switches: 0,
+                last_switched_out_index: -1,
             };
             for ss in &ps.sprites {
                 let species = Species {
                     name: ss.name.clone(),
                     number: ss.number.clone(),
+                    form: ss.form.clone(),
+                    appearance: ss.appearance.clone(),
                     attributes: ss.attributes.clone(),
                     bloodline: ss.bloodline.clone(),
                     ability: ss.ability.clone(),
@@ -1587,11 +1718,7 @@ impl BattleState {
                         BattleSkill::from_base(sk)
                     })
                     .collect();
-                let bloodline = if !ss.bloodline.is_empty() {
-                    ss.bloodline.clone()
-                } else {
-                    species.elements().first().cloned().unwrap_or_default()
-                };
+                let bloodline = ss.bloodline.clone();
                 let sprite = Sprite {
                     species,
                     bloodline,
@@ -1603,6 +1730,8 @@ impl BattleState {
                     current_hp: hp,
                     max_hp: hp,
                     energy: ss.energy,
+                    level: 60,
+                    base_level_stats: BTreeMap::new(),
                     active_effects: vec![],
                     entry_turn: 0,
                     counters: BTreeMap::new(),
@@ -1628,6 +1757,11 @@ impl BattleState {
                     moe_position: 0,
                     moe_origin: None,
                     moe_origin_skills: vec![],
+                    leader_forms: if !ss.leader_forms.is_empty() {
+                        ss.leader_forms.clone()
+                    } else {
+                        ss.leader_form.clone().into_iter().collect()
+                    },
                     leader_form: ss.leader_form.clone(),
                     bloodline_skill: ss.bloodline_skill.clone(),
                     trait_direct_effects: vec![],
@@ -1654,12 +1788,14 @@ impl BattleState {
                 (TEAM_A.to_string(), IMap::new()),
                 (TEAM_B.to_string(), IMap::new()),
             ]),
+            last_skill_used: [String::new(), String::new()],
             pending_effects: BTreeMap::new(),
             scheduled_effects: vec![],
             pending_escape: None,
             borrowed_restore: BTreeMap::new(),
             wish_restore: BTreeMap::new(),
             replaced_restore: BTreeSet::new(),
+            last_choice_execution: None,
             burst_effects: BTreeMap::new(),
             burst_names: BTreeMap::new(),
             counter_values: IMap::new(),

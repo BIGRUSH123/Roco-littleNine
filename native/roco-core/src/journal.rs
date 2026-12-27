@@ -210,6 +210,10 @@ pub enum Mutation {
     TeamCounterDelta { target: String, key: String, delta: i64 },
     /// 玩家魔力/生命（LivesDelta）
     LivesDelta { target_team: String, delta: i64 },
+    /// 局内动态等级变动（LevelChange）
+    LevelChange { target: String, delta: i64, source: Option<String> },
+    /// 掷骰子（DiceRoll）：随机 1..=sides 写入 sprite.counters[key]
+    DiceRoll { target: String, sides: i64, key: String },
     /// 延迟效果登记（ScheduleEntry）
     ScheduleEntry {
         turns: i64,
@@ -260,6 +264,8 @@ pub enum Mutation {
         source: String,
         #[serde(default = "default_sprite_self")]
         target: TargetRef,
+        #[serde(default)]
+        energy_delta: i64,
     },
     /// 注册持久计数器（CounterRegister）
     CounterRegister {

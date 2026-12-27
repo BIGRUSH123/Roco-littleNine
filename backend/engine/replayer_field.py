@@ -14,6 +14,8 @@ from backend.vm.journal import (
     Exchange,
     GainSkillsMutation,
     InheritEffectsMutation,
+    DiceRoll,
+    LevelChange,
     LivesDelta,
     MarkChange,
     MechanismGrant,
@@ -455,6 +457,29 @@ class FieldReplayerMixin:
         label = f"奉献{m.delta}" if m.delta > 0 else f"魔力{m.delta}"
         return f"{self.self.name} {label}→{player.lives}"
 
+    def _apply_level_change(self, m: LevelChange) -> str:
+        """Modify sprite dynamic battle level."""
+        sprite = self._target_sprite(m.target)
+        if sprite is None or not hasattr(sprite, "change_level"):
+            return ""
+        actual = sprite.change_level(m.delta)
+        if actual == 0 or self.is_headless:
+            return ""
+        sign = "+" if actual > 0 else ""
+        return f"{sprite.name} 等级{sign}{actual}→{sprite.level}"
+
+    def _apply_dice_roll(self, m: DiceRoll) -> str:
+        """Roll a deterministic 1..sides die and write to sprite.counters[key]."""
+        sprite = self._target_sprite(m.target)
+        if sprite is None:
+            return ""
+        sides = max(1, int(m.sides))
+        rolled = random.choice(range(1, sides + 1))
+        sprite.counters[m.key] = rolled
+        if self.is_headless:
+            return ""
+        return f"{sprite.name} 掷骰获得 {rolled} 点(1~{sides})"
+
     def _apply_schedule_entry(self, m: ScheduleEntry) -> str:
         """Register delayed effects. Requires battle reference."""
         if self._battle is None:
@@ -597,6 +622,28 @@ class FieldReplayerMixin:
         sprite = self._target_sprite(m.target)
         if sprite is None:
             return ""
+
+        if m.source == "opp_last_used":
+            if self._battle is None or self._battle.skill_loader is None:
+                return ""
+            # 清理先前由翻垃圾桶填充的临时技能，重新按当前空槽位补齐至 4 个
+            sprite.skills = [bs for bs in (sprite.skills or []) if not getattr(bs, 'is_temporary', False)]
+            opp_team = 'B' if self.team == 'A' else 'A'
+            last_name = getattr(self._battle, 'last_skill_used', {}).get(opp_team, '')
+            if not last_name:
+                return ""
+            missing = max(0, 4 - len(sprite.skills))
+            if missing <= 0:
+                return ""
+            new_skills = self._battle.skill_loader([last_name] * missing)
+            for bs in new_skills:
+                bs.is_temporary = True
+                if m.energy_delta:
+                    bs._modifiers["energy_cost"] = bs._modifiers.get("energy_cost", 0) + m.energy_delta
+                sprite.skills.append(bs)
+            if self.is_headless:
+                return ""
+            return f"{sprite.name} 翻垃圾桶获得 {missing} 个 {last_name}(能耗{m.energy_delta:+d})"
 
         if self._battle is not None and hasattr(self._battle, 'list_all_skill_names'):
             all_names = self._battle.list_all_skill_names()
