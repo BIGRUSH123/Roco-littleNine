@@ -2,5 +2,10 @@
   "id": 200321,
   "name": "正模标本",
   "description": "自己队伍中的其他精灵，在力竭1回合后会变为未完虫。",
+  "team_faint_revive": {
+    "delay": 1,
+    "into": "未完虫",
+    "exclude_self": true
+  },
   "effects": []
 }

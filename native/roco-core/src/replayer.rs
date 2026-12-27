@@ -1523,30 +1523,84 @@ impl<'a> Replayer<'a> {
             eprintln!("[rust dmg] target={target} amount={amount}");
         }
         let loc = self.target_loc(target);
-        // on_fatal_damage hook：不死鸟（每场1次致命伤锁1血+敌方15层灼烧，对齐 _hooks.py）
-        let trigger_phoenix = {
-            let sp = self.sprite_mut(loc);
-            *amount >= sp.current_hp
-                && !sp.trait_suppressed
-                && sp.species.ability == "不死鸟"
-                && sp.counters.get("不死鸟_used").copied().unwrap_or(0) == 0
+        // on_fatal_damage hook：通用读取特性 JSON 顶层 `on_fatal_damage` 声明
+        let fatal_cfg: Option<(String, serde_json::Value)> = {
+            let sp = &self.state.players[loc.0].team[loc.1];
+            if *amount >= sp.current_hp && !sp.trait_suppressed {
+                crate::engine::trait_json_global(&sp.species.ability).and_then(|d| {
+                    let cfg = d.get("on_fatal_damage")?.clone();
+                    if !cfg.is_object() {
+                        return None;
+                    }
+                    let name = d
+                        .get("name")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(&sp.species.ability)
+                        .to_string();
+                    Some((name, cfg))
+                })
+            } else {
+                None
+            }
         };
-        if trigger_phoenix {
-            {
-                let sp = self.sprite_mut(loc);
-                sp.inc_counter("不死鸟_used", 1);
-                sp.current_hp = 1;
-            }
-            let opp_pi = 1 - loc.0;
-            let opp_ai = self.state.players[opp_pi].active_index;
-            if let Some(mut eff) = statics::abnormal_template("灼烧") {
-                eff.source = "不死鸟".into();
-                if let EffectKind::Abnormal { stacks, .. } = &mut eff.kind {
-                    *stacks = 15;
+        if let Some((trait_name, cfg)) = fatal_cfg {
+            let once = cfg.get("once").and_then(|x| x.as_bool()).unwrap_or(false);
+            let once_key = format!("{trait_name}_used");
+            let can_trigger = !once
+                || self.state.players[loc.0].team[loc.1]
+                    .counters
+                    .get(&once_key)
+                    .copied()
+                    .unwrap_or(0)
+                    == 0;
+            if can_trigger {
+                let keep_hp = cfg.get("keep_hp").and_then(|x| x.as_i64()).unwrap_or(1).max(1);
+                {
+                    let sp = self.sprite_mut(loc);
+                    if once {
+                        sp.inc_counter(&once_key, 1);
+                    }
+                    sp.current_hp = keep_hp;
                 }
-                self.state.players[opp_pi].team[opp_ai].add_effect(eff);
+                if let Some(app) = cfg.get("apply_opponent").and_then(|x| x.as_object()) {
+                    if let Some(ab_name) = app.get("name").and_then(|x| x.as_str()) {
+                        let opp_pi = 1 - loc.0;
+                        let opp_ai = self.state.players[opp_pi].active_index;
+                        let req_stacks = app.get("stacks").and_then(|x| x.as_i64()).unwrap_or(1);
+                        let mut eff = statics::abnormal_template(ab_name).unwrap_or(Effect {
+                            name: ab_name.into(),
+                            source: trait_name.clone(),
+                            scope: "persistent".into(),
+                            ttl: 0,
+                            cooldown: 0,
+                            kind: EffectKind::Abnormal {
+                                stacks: req_stacks,
+                                tick_damage_pct: app
+                                    .get("tick_damage_pct")
+                                    .and_then(|x| x.as_f64())
+                                    .unwrap_or(0.02),
+                                tick_element: app
+                                    .get("tick_element")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                decay_on_tick: false,
+                                max_stacks: 0,
+                                tick_per_stack: true,
+                                absorb_to_source: false,
+                                release_on_action: false,
+                                release_on_damage: false,
+                            },
+                        });
+                        eff.source = trait_name;
+                        if let EffectKind::Abnormal { stacks, .. } = &mut eff.kind {
+                            *stacks = req_stacks;
+                        }
+                        self.state.players[opp_pi].team[opp_ai].add_effect(eff);
+                    }
+                }
+                return;
             }
-            return;
         }
         let actual = self.sprite_mut(loc).take_damage(*amount);
 
@@ -1970,9 +2024,16 @@ impl<'a> Replayer<'a> {
         // py replayer 844-846：萌化（delta>0）走 apply_moe 形态退化
         // （不经过免疫门与普通 abnormal 叠加）
         if name == "萌化" && *delta > 0 {
+            let uncapped_moe = {
+                let sp = &self.state.players[loc.0].team[loc.1];
+                !sp.trait_suppressed
+                    && crate::engine::trait_json_global(&sp.species.ability)
+                        .and_then(|d| d.get("uncapped_moe").and_then(|x| x.as_bool()))
+                        .unwrap_or(false)
+            };
             let removed = {
                 let sprite = self.sprite_mut(loc);
-                sprite.apply_moe(*delta);
+                sprite.apply_moe(*delta, uncapped_moe);
                 sprite.moe_position
             };
             let _ = removed;

@@ -824,7 +824,7 @@ impl Sprite {
     }
 
     /// py Sprite.apply_moe：施加萌化，沿进化链向下退化。
-    pub fn apply_moe(&mut self, stacks: i64) -> Vec<String> {
+    pub fn apply_moe(&mut self, stacks: i64, uncapped_moe: bool) -> Vec<String> {
         if stacks <= 0 {
             return vec![];
         }
@@ -842,13 +842,14 @@ impl Sprite {
         }
         let max_pos = self.moe_chain.len() as i64 - 1;
         let new_pos = self.moe_position + stacks;
-        let no_worry = !self.trait_suppressed && self.species.ability_id == 20157;
+        let no_worry = uncapped_moe;
         if self.moe_position >= max_pos {
             if no_worry {
                 self.moe_position = new_pos;
                 self.sync_moe_status_effect();
+                let tname = self.species.ability.clone();
                 return vec![format!(
-                    "{} 萌化层数+{stacks}(共{}层，无忧无虑)",
+                    "{} 萌化层数+{stacks}(共{}层，{tname})",
                     self.name(), self.moe_position
                 )];
             }
@@ -869,8 +870,9 @@ impl Sprite {
         if new_pos > max_pos && no_worry {
             self.moe_position = new_pos;
             self.sync_moe_status_effect();
+            let tname = self.species.ability.clone();
             events.push(format!(
-                "{} 萌化层数+{}(共{}层，无忧无虑)",
+                "{} 萌化层数+{}(共{}层，{tname})",
                 self.name(), new_pos - max_pos, self.moe_position
             ));
         }

@@ -2,5 +2,6 @@
   "id": 20159,
   "name": "机械变式",
   "description": "若回合内自己携带的技能位置发生变化，该技能能耗永久-1。",
+  "skill_shift_energy_delta": -1,
   "effects": []
 }

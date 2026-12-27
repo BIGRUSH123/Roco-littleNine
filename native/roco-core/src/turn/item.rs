@@ -159,9 +159,7 @@ pub(super) fn load_traits(state: &mut BattleState, engine: &mut VmEngine, rng: &
     if ability.is_empty() {
         return;
     }
-    let path = engine.data_dir.join("traits").join(format!("{}.json", ability));
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    let Ok(data) = serde_json::from_str::<J>(&text) else { return };
+    let Some(data) = engine.trait_json(&ability) else { return };
     // py trait_loader.py:54-64：仅当特性存在 JSON 定义时才执行 reload 注销
     engine.registry.unregister_by_owner((team, idx), "reload");
     let Some(effects) = data.get("effects").and_then(|x| x.as_array()) else { return };

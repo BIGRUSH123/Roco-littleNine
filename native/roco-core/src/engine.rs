@@ -56,8 +56,56 @@ pub struct VmEngine {
 
 impl VmEngine {
     pub fn new(data_dir: PathBuf) -> Self {
+        register_default_data_dir(&data_dir);
         VmEngine { registry: ObserverRegistry::new(), data_dir, leaving_loc: None }
     }
+
+    /// 读取并全局缓存 `data/traits/{ability}.json`（进程级只读缓存，不改变 VmEngine Clone/Send/Sync）。
+    pub(crate) fn trait_json(&self, ability: &str) -> Option<J> {
+        trait_json_from_dir(&self.data_dir, ability)
+    }
+}
+
+fn default_data_dir_cell() -> &'static std::sync::RwLock<Option<PathBuf>> {
+    static DIR: std::sync::OnceLock<std::sync::RwLock<Option<PathBuf>>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+fn register_default_data_dir(data_dir: &std::path::Path) {
+    if let Ok(mut guard) = default_data_dir_cell().write() {
+        *guard = Some(data_dir.to_path_buf());
+    }
+}
+
+pub(crate) fn trait_json_global(ability: &str) -> Option<J> {
+    let dir = default_data_dir_cell().read().ok()?.clone()?;
+    trait_json_from_dir(&dir, ability)
+}
+
+pub(crate) fn trait_json_from_dir(data_dir: &std::path::Path, ability: &str) -> Option<J> {
+    if ability.is_empty() {
+        return None;
+    }
+    use std::collections::HashMap;
+    use std::sync::{OnceLock, RwLock};
+    static CACHE: OnceLock<RwLock<HashMap<PathBuf, Option<J>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let path = data_dir.join("traits").join(format!("{}.json", ability));
+    if let Ok(guard) = cache.read() {
+        if let Some(hit) = guard.get(&path) {
+            return hit.clone();
+        }
+    }
+    let parsed = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<J>(&t).ok());
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(path, parsed.clone());
+    }
+    parsed
+}
+
+impl VmEngine {
 
     /// B 视角搜索支持：py 交换 player_a/player_b 后观察者以精灵对象 id()
     /// 为 owner（交换天然免疫）；rust owner 是 (team, team_idx) 静态标签，

@@ -27,15 +27,18 @@ pub(super) fn resolve_switch(
     state.players[pi].team[old_idx].remove_effect("charging", "state");
 
     state.players[pi].active_index = new_index;
-    // 瞳中倒影：离场者持有该特性时，与换入者交换血量百分比（py battle_mechanics.py 216-227）
+    // 特性顶层 `on_leave_exchange_hp_ratio`：离场者与换入者交换血量百分比
     if old_idx != new_index {
         let can_swap = {
             let old = &state.players[pi].team[old_idx];
             let new = &state.players[pi].team[new_index];
             !old.trait_suppressed
-                && old.species.ability == "瞳中倒影"
                 && !old.is_fainted()
                 && !new.is_fainted()
+                && engine
+                    .trait_json(&old.species.ability)
+                    .and_then(|d| d.get("on_leave_exchange_hp_ratio").and_then(|x| x.as_bool()))
+                    .unwrap_or(false)
         };
         if can_swap {
             let r1 = state.players[pi].team[old_idx].current_hp as f64
@@ -234,13 +237,26 @@ pub(super) fn dispatch_entry(state: &mut BattleState, engine: &mut VmEngine, rng
         if sprite.entry_turn == 0 {
             sprite.entry_turn = state.turn;
         }
-        // 盘根木：首次入场时生命为最大值的 10%（py sim/traits/__init__.py 87-92）
-        if !sprite.trait_suppressed
-            && sprite.species.ability == "盘根木"
-            && sprite.counters.get("盘根木_initialized").copied().unwrap_or(0) == 0
-        {
-            sprite.inc_counter("盘根木_initialized", 1);
-            sprite.current_hp = crate::damage::py_round(sprite.max_hp as f64 * 0.1).max(1);
+        // 特性顶层 `initial_hp_pct` / `initial_energy`：首次入场时按 IR 声明初始化
+        let init_hp_info: Option<(String, f64)> = if !sprite.trait_suppressed {
+            engine.trait_json(&sprite.species.ability).and_then(|d| {
+                let pct = d.get("initial_hp_pct")?.as_f64()?;
+                let name = d
+                    .get("name")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or(&sprite.species.ability)
+                    .to_string();
+                Some((name, pct))
+            })
+        } else {
+            None
+        };
+        if let Some((trait_name, pct)) = init_hp_info {
+            let hp_key = format!("{trait_name}_initialized");
+            if sprite.counters.get(&hp_key).copied().unwrap_or(0) == 0 {
+                sprite.inc_counter(&hp_key, 1);
+                sprite.current_hp = crate::damage::py_round(sprite.max_hp as f64 * pct).max(1);
+            }
         }
     }
     // trait 加载（observers + 直改）
@@ -378,20 +394,28 @@ pub(super) fn check_faint_interrupt(
     engine.fire_trigger("post_entry", state, &ctx_entry, team, ri, opp_ai, None, rng);
     apply_transmission(state, engine, rng, team, "post_entry");
     dispatch_leave(state, engine, team, old, true);
-    // 正模标本：队伍中存在其他存活的「正模标本」精灵时，记录力竭回合（1回合后变为未完虫）
+    // 特性顶层 `team_faint_revive`：队伍中存在其他存活持有者时，记录力竭回合
     {
-        let has_specimen = state.players[pi].team.iter().enumerate().any(|(i, sp)| {
-            i != old
-                && !sp.is_fainted()
-                && !sp.trait_suppressed
-                && (sp.species.ability == "正模标本" || sp.species.ability_id == 200321)
+        let revive_into: Option<String> = state.players[pi].team.iter().enumerate().find_map(|(i, sp)| {
+            if i == old || sp.is_fainted() || sp.trait_suppressed {
+                return None;
+            }
+            let d = engine.trait_json(&sp.species.ability)?;
+            let rev = d.get("team_faint_revive")?.as_object()?;
+            Some(
+                rev.get("into")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("未完虫")
+                    .to_string(),
+            )
         });
         let old_sp = &mut state.players[pi].team[old];
-        if has_specimen
-            && old_sp.species.name != "未完虫"
-            && old_sp.counters.get("specimen_faint_turn").copied().unwrap_or(0) == 0
-        {
-            old_sp.counters.insert("specimen_faint_turn".into(), state.turn);
+        if let Some(into) = revive_into {
+            if old_sp.species.name != into
+                && old_sp.counters.get("specimen_faint_turn").copied().unwrap_or(0) == 0
+            {
+                old_sp.counters.insert("specimen_faint_turn".into(), state.turn);
+            }
         }
     }
     crate::mechanisms::refresh(state, engine, rng);

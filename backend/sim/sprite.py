@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from backend.common import STAT_KEYS
 from backend.common.models import SpeciesStats, StatsResult
-from backend.common.skill_trait_ids import TRAIT_无忧无虑
 from backend.vm.effect import AbnormalEffect, GrantEffect, StatBuffEffect, StateEffect
 
 if TYPE_CHECKING:
@@ -845,13 +844,14 @@ class Sprite:
 
         # 已到最低形态 → 免疫
         if self._moe_position >= max_pos:
-            # 无忧无虑：允许额外层数（仅计数，不变换）
-            from .traits import get_trait
-            h = get_trait(self)
-            if h and h.trait_id == TRAIT_无忧无虑:
+            # 特性顶层 `uncapped_moe`：允许额外层数（仅计数，不变换）
+            from backend.engine.trait_loader import get_sprite_trait_data
+            _tdata = get_sprite_trait_data(self)
+            if _tdata and _tdata.get("uncapped_moe"):
                 self._moe_position = new_pos
                 self._sync_moe_status_effect()
-                return [f'{self.name} 萌化层数+{stacks}(共{self._moe_position}层，无忧无虑)']
+                _tname = _tdata.get("name") or getattr(self.species, "ability", "")
+                return [f'{self.name} 萌化层数+{stacks}(共{self._moe_position}层，{_tname})']
             return [f'{self.name} 已是最低形态，免疫萌化']
 
         # 限制到最大退化深度
@@ -869,14 +869,15 @@ class Sprite:
 
         events += self._seal_exclusive_skills()
 
-        # 多余层数（无忧无虑溢出到最低形态以下）
+        # 多余层数（特性顶层 `uncapped_moe` 溢出到最低形态以下）
         if new_pos > max_pos:
-            from .traits import get_trait
-            h = get_trait(self)
-            if h and h.trait_id == TRAIT_无忧无虑:
+            from backend.engine.trait_loader import get_sprite_trait_data
+            _tdata = get_sprite_trait_data(self)
+            if _tdata and _tdata.get("uncapped_moe"):
                 self._moe_position = new_pos
                 self._sync_moe_status_effect()
-                events.append(f'{self.name} 萌化层数+{new_pos - max_pos}(共{self._moe_position}层，无忧无虑)')
+                _tname = _tdata.get("name") or getattr(self.species, "ability", "")
+                events.append(f'{self.name} 萌化层数+{new_pos - max_pos}(共{self._moe_position}层，{_tname})')
 
         return events
 

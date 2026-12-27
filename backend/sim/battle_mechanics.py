@@ -213,11 +213,11 @@ class BattleMechanicsMixin:
         self._invalidate_ctx_team_cache()
         new = player.active
 
-        # 瞳中倒影：离场者持有该特性时，与换入者交换血量百分比
+        # 特性顶层 `on_leave_exchange_hp_ratio`：离场者与换入者交换血量百分比
         with suppress(Exception):
-            from .traits import get_trait as _get_trait_swap
-            _old_trait = _get_trait_swap(old)
-            if _old_trait is not None and _old_trait.name == "瞳中倒影" \
+            from backend.engine.trait_loader import get_sprite_trait_data
+            _old_data = get_sprite_trait_data(old)
+            if _old_data and _old_data.get("on_leave_exchange_hp_ratio") \
                     and not old.is_fainted and not new.is_fainted:
                 _r1 = old.current_hp / max(1, old.max_hp)
                 _r2 = new.current_hp / max(1, new.max_hp)
@@ -412,19 +412,17 @@ class BattleMechanicsMixin:
         leave_events = dispatch_leave(old, self, team, is_faint=True)
         if not mcts_sim:
             events += leave_events
-        # 正模标本：己方队伍中存在其他存活的「正模标本」精灵时，记录力竭回合（1回合后变为未完虫）
-        if (
-            old.species.name != "未完虫"
-            and old.counters.get("specimen_faint_turn", 0) == 0
-            and any(
-                sp is not old
-                and not sp.is_fainted
-                and not getattr(sp, "_trait_suppressed", False)
-                and (getattr(sp.species, "ability", "") == "正模标本" or getattr(sp.species, "ability_id", 0) == 200321)
-                for sp in player.team
-            )
-        ):
-            old.counters["specimen_faint_turn"] = self.turn
+        # 特性顶层 `team_faint_revive`：己方队伍存在其他存活持有者时，记录力竭回合
+        from backend.engine.trait_loader import get_sprite_trait_data
+        if old.counters.get("specimen_faint_turn", 0) == 0:
+            for sp in player.team:
+                if sp is old or sp.is_fainted:
+                    continue
+                tdata = get_sprite_trait_data(sp)
+                rev = tdata.get("team_faint_revive") if tdata else None
+                if isinstance(rev, dict) and old.species.name != rev.get("into", "未完虫"):
+                    old.counters["specimen_faint_turn"] = self.turn
+                    break
         self._refresh_mechanisms()
 
     def item_variants(self, team: str) -> list:
@@ -969,12 +967,6 @@ class BattleMechanicsMixin:
 
     @staticmethod
     def _has_mechanical_variant(sprite: 'Sprite') -> bool:
-        if getattr(sprite, '_trait_suppressed', False):
-            return False
-        species = getattr(sprite, 'species', None)
-        if species is None:
-            return False
-        return (
-            getattr(species, 'ability_id', 0) == 20159
-            or getattr(species, 'ability', '') == '机械变式'
-        )
+        from backend.engine.trait_loader import get_sprite_trait_data
+        data = get_sprite_trait_data(sprite)
+        return bool(data and data.get("skill_shift_energy_delta"))

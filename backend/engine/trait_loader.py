@@ -398,3 +398,119 @@ class TraitLoader:
                     pass
 
         return None
+
+
+_DEFAULT_TRAITS_DIR = Path(__file__).parent.parent.parent / "data" / "traits"
+
+
+def get_sprite_trait_data(sprite, data_dir: str | Path | None = None) -> dict | None:
+    """读取精灵当前未受抑制特性的 JSON 数据（带全局缓存，供引擎规则读取）。"""
+    if sprite is None or getattr(sprite, "_trait_suppressed", False):
+        return None
+    species = getattr(sprite, "species", None)
+    if species is None:
+        return None
+    trait_id = getattr(species, "ability_id", 0) or 0
+    trait_name = getattr(species, "ability", "") or ""
+    if not trait_id and not trait_name:
+        return None
+
+    if trait_id and trait_id in _trait_cache:
+        return _trait_cache[trait_id]
+
+    traits_dir = Path(data_dir) if data_dir else _DEFAULT_TRAITS_DIR
+    if trait_id:
+        ids_file = traits_dir / "_ids.json"
+        if ids_file.exists():
+            try:
+                ids_key = str(ids_file)
+                if ids_key not in _ids_json_cache:
+                    _ids_json_cache[ids_key] = json.loads(ids_file.read_text("utf-8"))
+                entry = _ids_json_cache[ids_key].get("by_id", {}).get(str(trait_id))
+                if entry:
+                    fname = entry.get("file", entry.get("filename", ""))
+                    if fname:
+                        fpath = traits_dir / fname
+                        if fpath.exists():
+                            key = str(fpath)
+                            if key not in _trait_file_cache:
+                                _trait_file_cache[key] = json.loads(fpath.read_text("utf-8"))
+                            data = _trait_file_cache[key]
+                            _trait_cache[trait_id] = data
+                            return data
+            except Exception:
+                pass
+
+    if trait_name:
+        fpath = traits_dir / f"{trait_name}.json"
+        if fpath.exists():
+            try:
+                key = str(fpath)
+                if key not in _trait_file_cache:
+                    _trait_file_cache[key] = json.loads(fpath.read_text("utf-8"))
+                data = _trait_file_cache[key]
+                if trait_id:
+                    _trait_cache[trait_id] = data
+                return data
+            except Exception:
+                pass
+
+    return None
+
+
+_DEFAULT_TRAITS_DIR = Path(__file__).parent.parent.parent / "data" / "traits"
+
+
+def get_sprite_trait_data(sprite, data_dir: str | Path | None = None) -> dict | None:
+    """读取精灵当前未受抑制特性的 JSON 数据（带全局缓存，供引擎规则读取）。"""
+    if sprite is None or getattr(sprite, "_trait_suppressed", False):
+        return None
+    species = getattr(sprite, "species", None)
+    if species is None:
+        return None
+    trait_id = getattr(species, "ability_id", 0) or 0
+    trait_name = getattr(species, "ability", "") or ""
+    if not trait_id and not trait_name:
+        return None
+
+    if trait_id and trait_id in _trait_cache:
+        return _trait_cache[trait_id]
+
+    traits_dir = Path(data_dir) if data_dir else _DEFAULT_TRAITS_DIR
+    if trait_id:
+        ids_file = traits_dir / "_ids.json"
+        if ids_file.exists():
+            try:
+                ids_key = str(ids_file)
+                if ids_key not in _ids_json_cache:
+                    _ids_json_cache[ids_key] = json.loads(ids_file.read_text("utf-8"))
+                entry = _ids_json_cache[ids_key].get("by_id", {}).get(str(trait_id))
+                if entry:
+                    fname = entry.get("file", entry.get("filename", ""))
+                    if fname:
+                        fpath = traits_dir / fname
+                        if fpath.exists():
+                            key = str(fpath)
+                            if key not in _trait_file_cache:
+                                _trait_file_cache[key] = json.loads(fpath.read_text("utf-8"))
+                            data = _trait_file_cache[key]
+                            _trait_cache[trait_id] = data
+                            return data
+            except Exception:
+                pass
+
+    if trait_name:
+        fpath = traits_dir / f"{trait_name}.json"
+        if fpath.exists():
+            try:
+                key = str(fpath)
+                if key not in _trait_file_cache:
+                    _trait_file_cache[key] = json.loads(fpath.read_text("utf-8"))
+                data = _trait_file_cache[key]
+                if trait_id:
+                    _trait_cache[trait_id] = data
+                return data
+            except Exception:
+                pass
+
+    return None

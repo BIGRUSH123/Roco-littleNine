@@ -664,20 +664,26 @@ class SkillResolver:
                         new_stacks = ae.apply_decay()
                         s.update_stacks(name, new_stacks)
                         events.append(f'{s.name} {name}衰减至{new_stacks}层')
-                        # 焰色反应：在场时衰减的灼烧变为相同层数的中毒
-                        if name == "灼烧" and new_stacks < old_stacks:
-                            holder = any(
-                                (h := get_trait(sp)) is not None and h.name == "焰色反应"
-                                for sp in all_sprites if not sp.is_fainted
-                            )
-                            if holder:
-                                lost = old_stacks - new_stacks
-                                s.add_effect(AbnormalEffect(
-                                    name="中毒", source="焰色反应",
-                                    scope="persistent", stacks=lost,
-                                    tick_damage_pct=0.03, tick_element="毒",
-                                ))
-                                events.append(f'{s.name} 衰减的灼烧化为{lost}层中毒')
+                        # 特性顶层 `abnormal_decay_convert`：在场时将衰减的异常层数转化为目标异常
+                        if new_stacks < old_stacks:
+                            from backend.engine.trait_loader import get_sprite_trait_data
+                            for sp in all_sprites:
+                                if sp.is_fainted:
+                                    continue
+                                tdata = get_sprite_trait_data(sp)
+                                conv = tdata.get("abnormal_decay_convert") if tdata else None
+                                if isinstance(conv, dict) and conv.get("from") == name and conv.get("to"):
+                                    lost = old_stacks - new_stacks
+                                    to_name = conv["to"]
+                                    src_name = tdata.get("name") or getattr(getattr(sp, "species", None), "ability", "") or "trait"
+                                    s.add_effect(AbnormalEffect(
+                                        name=to_name, source=src_name,
+                                        scope="persistent", stacks=lost,
+                                        tick_damage_pct=float(conv.get("tick_damage_pct", 0.03)),
+                                        tick_element=conv.get("tick_element", "毒"),
+                                    ))
+                                    events.append(f'{s.name} 衰减的{name}化为{lost}层{to_name}')
+                                    break
 
             for bs in s.skills:
                 if bs.cooldown > 0:

@@ -84,28 +84,20 @@ def dispatch_entry(sprite: Sprite, battle: Battle, team: str) -> list[str]:
     if sprite.entry_turn == 0:
         sprite.entry_turn = battle.turn
 
-    # 盘根木：首次入场时生命为最大值的 10%
+    # 特性顶层 `initial_hp_pct` / `initial_energy`：首次入场时按 IR 声明初始化
     try:
-        _h = get_trait(sprite)
-        if _h is not None and _h.name == "盘根木" and sprite.get_counter("盘根木_initialized") == 0:
-            sprite.inc_counter("盘根木_initialized")
-            sprite.current_hp = max(1, round(sprite.max_hp * 0.1))
-    except Exception:
-        pass
-
-    # 特性顶层 `initial_energy`：该精灵**首次入场**时把能量设为声明值
-    # （盗魂铃/结晶水「初始能量为0」）。用精灵计数器门控「首次」，因为
-    # 首发精灵的 entry_turn 会被写成 0（battle.turn == 0），此后无法与「未入场」区分。
-    try:
-        if sprite.get_counter("initial_energy_applied") == 0:
-            species = getattr(sprite, "species", None)
-            trait_id = getattr(species, "ability_id", 0) if species else 0
-            trait_name = getattr(species, "ability", "") if species else ""
-            loader = getattr(battle._vm_engine, "trait_loader", None)
-            data = (loader._load_trait_data(trait_id, trait_name)
-                    if loader is not None and (trait_id or trait_name) else None)
-            if data and data.get("initial_energy") is not None:
-                sprite.energy = max(0, int(data["initial_energy"]))
+        from backend.engine.trait_loader import get_sprite_trait_data
+        data = get_sprite_trait_data(sprite)
+        if data:
+            trait_name = data.get("name") or getattr(getattr(sprite, "species", None), "ability", "")
+            init_hp_pct = data.get("initial_hp_pct")
+            hp_key = f"{trait_name}_initialized" if trait_name else "initial_hp_pct_applied"
+            if init_hp_pct is not None and sprite.get_counter(hp_key) == 0:
+                sprite.inc_counter(hp_key)
+                sprite.current_hp = max(1, round(sprite.max_hp * float(init_hp_pct)))
+            init_energy = data.get("initial_energy")
+            if init_energy is not None and sprite.get_counter("initial_energy_applied") == 0:
+                sprite.energy = max(0, int(init_energy))
                 sprite.inc_counter("initial_energy_applied")
                 events.append(f'{sprite.name} 初始能量={sprite.energy}')
     except Exception:

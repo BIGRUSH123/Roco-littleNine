@@ -98,3 +98,29 @@ def test_count_sources_parity():
         f"COUNT_SOURCES 不一致:\n  py_only={sorted(py_sources - rs_sources)}"
         f"\n  rs_only={sorted(rs_sources - py_sources)}"
     )
+
+
+def test_no_hardcoded_trait_branches():
+    """Python/Rust 引擎代码不得残留按特定特性名或特性 ID 硬编码的分支。"""
+    forbidden = (
+        "盘根木", "瞳中倒影", "不死鸟", "机械变式", "焰色反应", "正模标本", "无忧无虑", "星地善良",
+        "20157", "20158", "20159", "20184", "20189", "20192", "20198", "200321",
+    )
+    roots = [
+        _PROJ / "backend" / "sim",
+        _PROJ / "native" / "roco-core" / "src",
+    ]
+    hits: list[str] = []
+    for root in roots:
+        for p in sorted(root.rglob("*")):
+            if not p.is_file() or p.suffix not in (".py", ".rs"):
+                continue
+            for idx, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("#", 1)[0] if p.suffix == ".py" else line.split("//", 1)[0]
+                stripped = code.lstrip()
+                if not stripped or stripped.startswith("*"):
+                    continue
+                for tok in forbidden:
+                    if tok in code:
+                        hits.append(f"{p.relative_to(_PROJ)}:{idx}: {tok}")
+    assert not hits, "检测到残留的特性硬编码分支:\n" + "\n".join(hits)

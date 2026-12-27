@@ -13,7 +13,6 @@ from copy import copy
 from typing import TYPE_CHECKING
 
 from backend.common.constants import DEFAULT_LIVES
-from backend.common.skill_trait_ids import TRAIT_星地善良
 
 # 巧变（morph）与机制（mechanisms）——引擎侧通用服务（模块级 import 无环）
 from backend.engine import mechanisms, morph
@@ -2469,7 +2468,7 @@ class Battle(BattleMechanicsMixin):
                         sprite.current_hp = sprite.max_hp
                         sprite.energy = 10
                         if not mcts_sim:
-                            events.append(f'{old_name} 正模标本生效 → 变为未完虫')
+                            events.append(f'{old_name} 延迟复活生效 → 变为{sprite.name}')
 
         # 借用还原
         for (team, si), original in self._borrowed_restore.items():
@@ -2608,15 +2607,15 @@ class Battle(BattleMechanicsMixin):
             elif active.energy > 0:
                 continue
             if swap_index is None:
-                # 星地善良：auto_substitute (TODO: migrate to ObserverEffect once bench support lands)
+                # 特性顶层 `bench_swap_on_zero_energy`：回合末己方能量=0 时板凳持有者替换上场
+                from backend.engine.trait_loader import get_sprite_trait_data
                 for i, bench_sprite in enumerate(player.team):
                     if i == player.active_index or bench_sprite.is_fainted:
                         continue
-                    from .traits import get_trait
-                    h = get_trait(bench_sprite)
-                    if h and h.trait_id == TRAIT_星地善良:
+                    _tdata = get_sprite_trait_data(bench_sprite)
+                    if _tdata and _tdata.get("bench_swap_on_zero_energy"):
                         swap_index = i
-                        swap_reason = '星地善良'
+                        swap_reason = _tdata.get("name") or getattr(bench_sprite.species, "ability", "")
                         break
             if swap_index is not None and swap_index != player.active_index:
                 old = active

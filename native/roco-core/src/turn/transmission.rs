@@ -98,7 +98,11 @@ pub(super) fn apply_transmission(
     let mechanical = {
         let sprite = state.players[pi].active();
         !sprite.trait_suppressed
-            && (sprite.species.ability_id == 20159 || sprite.species.ability == "机械变式")
+            && engine
+                .trait_json(&sprite.species.ability)
+                .and_then(|d| d.get("skill_shift_energy_delta").cloned())
+                .map(|v| v.as_i64().unwrap_or(0) != 0)
+                .unwrap_or(false)
     };
     let mut changed_any = false;
     let mut total_trans_steps: i64 = 0;

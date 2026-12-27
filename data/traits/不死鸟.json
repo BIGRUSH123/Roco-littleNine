@@ -2,5 +2,15 @@
   "id": 20189,
   "name": "不死鸟",
   "description": "每场战斗1次，受到致命伤害时保留1血，且敌方获得15层灼烧。",
+  "on_fatal_damage": {
+    "once": true,
+    "keep_hp": 1,
+    "apply_opponent": {
+      "name": "灼烧",
+      "stacks": 15,
+      "tick_damage_pct": 0.02,
+      "tick_element": "火"
+    }
+  },
   "effects": []
 }

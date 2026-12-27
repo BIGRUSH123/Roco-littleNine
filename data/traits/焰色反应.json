@@ -2,5 +2,11 @@
   "id": 20184,
   "name": "焰色反应",
   "description": "在场时，衰减的灼烧变为相同层数的中毒。",
+  "abnormal_decay_convert": {
+    "from": "灼烧",
+    "to": "中毒",
+    "tick_damage_pct": 0.03,
+    "tick_element": "毒"
+  },
   "effects": []
 }

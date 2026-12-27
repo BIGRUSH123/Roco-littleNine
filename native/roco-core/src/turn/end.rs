@@ -316,9 +316,7 @@ pub(super) fn phase_turn_end(
         }
     }
 
-    // 星地善良：回合末己方能量=0 → 板凳星地善良替换上场
-    // （py battle.py 1851-1898：turn_end_bench_check hook 无注册回调 →
-    //   仅扫描板凳 ability_id==20158；无该特性则不换）
+    // 特性顶层 `bench_swap_on_zero_energy`：回合末己方在场能量=0 → 板凳持有者替换上场
     for pi in 0..2 {
         let team_s: &'static str = if pi == 0 { "A" } else { "B" };
         let ai = state.players[pi].active_index;
@@ -336,7 +334,10 @@ pub(super) fn phase_turn_end(
                 *i != ai
                     && !s.is_fainted()
                     && !s.trait_suppressed
-                    && s.species.ability_id == 20158
+                    && engine
+                        .trait_json(&s.species.ability)
+                        .and_then(|d| d.get("bench_swap_on_zero_energy").and_then(|x| x.as_bool()))
+                        .unwrap_or(false)
             })
             .map(|(i, _)| i);
         let Some(ri) = swap_index else { continue };
@@ -535,31 +536,44 @@ pub(super) fn turn_end_settlement(state: &mut BattleState, engine: &mut VmEngine
                 } else {
                     let new_stacks = stacks / 2;
                     state.players[pi].team[ai].update_stacks(&name, new_stacks);
-                    // 焰色反应：仅双方在场精灵触发（py resolver.py 667-680 all_sprites=[p_a.active, p_b.active]），中毒不随结算衰减
-                    if name == "灼烧" && new_stacks < stacks {
-                        let holder = (0..2).any(|ppi| {
+                    // 特性顶层 `abnormal_decay_convert`：仅双方在场精灵触发，衰减异常层数转化为目标异常
+                    if new_stacks < stacks {
+                        let conv_hit: Option<(String, String, f64, String)> = (0..2).find_map(|ppi| {
                             let pai = state.players[ppi].active_index;
                             if ppi == pi && pai == ai && self_koed {
-                                return false;
+                                return None;
                             }
-                            state.players[ppi]
-                                .team
-                                .get(pai)
-                                .map(|sp| !sp.is_fainted() && !sp.trait_suppressed && sp.species.ability == "焰色反应")
-                                .unwrap_or(false)
+                            let sp = state.players[ppi].team.get(pai)?;
+                            if sp.is_fainted() || sp.trait_suppressed {
+                                return None;
+                            }
+                            let d = engine.trait_json(&sp.species.ability)?;
+                            let conv = d.get("abnormal_decay_convert")?.as_object()?;
+                            if conv.get("from").and_then(|x| x.as_str()) != Some(name.as_str()) {
+                                return None;
+                            }
+                            let to_name = conv.get("to").and_then(|x| x.as_str())?.to_string();
+                            let src_name = d
+                                .get("name")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or(&sp.species.ability)
+                                .to_string();
+                            let pct = conv.get("tick_damage_pct").and_then(|x| x.as_f64()).unwrap_or(0.03);
+                            let elem = conv.get("tick_element").and_then(|x| x.as_str()).unwrap_or("毒").to_string();
+                            Some((to_name, src_name, pct, elem))
                         });
-                        if holder {
+                        if let Some((to_name, src_name, tick_damage_pct, tick_element)) = conv_hit {
                             let lost = stacks - new_stacks;
                             state.players[pi].team[ai].add_effect(Effect {
-                                name: "中毒".into(),
-                                source: "焰色反应".into(),
+                                name: to_name,
+                                source: src_name,
                                 scope: "persistent".into(),
                                 ttl: 0,
                                 cooldown: 0,
                                 kind: EffectKind::Abnormal {
                                     stacks: lost,
-                                    tick_damage_pct: 0.03,
-                                    tick_element: "毒".into(),
+                                    tick_damage_pct,
+                                    tick_element,
                                     decay_on_tick: false,
                                     max_stacks: 0,
                                     tick_per_stack: true,

@@ -2,6 +2,7 @@
   "id": 20192,
   "name": "盘根木",
   "description": "初始生命为10%，入场前己方精灵每使用1次草系技能，回复30%生命。",
+  "initial_hp_pct": 0.1,
   "effects": [
     {
       "op": "observer",
