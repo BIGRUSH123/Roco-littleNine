@@ -278,12 +278,11 @@ pub fn state_digest(state: &BattleState) -> J {
     })
 }
 
-/// 自对弈 worker 入口：构造期入场，不做 RuleAgent 选首发
-/// （py _play_one_rl_battle 不选首发，active=队伍首位）。
-pub fn state_from_spec_selfplay(spec: &BattleSpec) -> (BattleState, VmEngine, PyRandom) {
+/// 精确 RNG 种子构造入口（PPO `_build_battle_with_lives` 用 `random.seed(battle_seed)`）。
+pub fn state_from_spec_exact_seed(spec: &BattleSpec, rng_seed: i64) -> (BattleState, VmEngine, PyRandom) {
     let mut state = BattleState::from_spec(spec);
     let mut engine = VmEngine::new(std::path::PathBuf::from("data"));
-    let mut rng = PyRandom::seed_i64(spec.seed + 1);
+    let mut rng = PyRandom::seed_i64(rng_seed);
     dispatch_entry(&mut state, &mut engine, &mut rng, "A");
     dispatch_entry(&mut state, &mut engine, &mut rng, "B");
     let a0 = state.players[0].active_index;
@@ -297,6 +296,12 @@ pub fn state_from_spec_selfplay(spec: &BattleSpec) -> (BattleState, VmEngine, Py
     }
     crate::mechanisms::refresh(&mut state, &mut engine, &mut rng);
     (state, engine, rng)
+}
+
+/// 自对弈 worker 入口：构造期入场，不做 RuleAgent 选首发
+/// （py _play_one_rl_battle 不选首发，active=队伍首位）。
+pub fn state_from_spec_selfplay(spec: &BattleSpec) -> (BattleState, VmEngine, PyRandom) {
+    state_from_spec_exact_seed(spec, spec.seed + 1)
 }
 
 /// spec → 初始对局状态（构造期入场 + 双方 RuleAgent 定首发）。
@@ -426,16 +431,43 @@ pub fn execute_turn(
     }
 
     let mut repl = RuleReplPair { a: agent_a, b: agent_b };
-    phase_resolve(state, engine, rng, &mut repl, action_a, action_b);
-    phase_turn_end(state, engine, rng, &mut repl);
+    resolve_turn(state, engine, rng, &mut repl, action_a, action_b);
+}
+
+/// 更新连续主动换宠计数与上次换下索引（对齐 battle.py:1152-1168）。
+fn update_voluntary_switch_streak(
+    state: &mut BattleState,
+    prev_active: [usize; 2],
+    resolved_active: [usize; 2],
+    prev_lives: [i64; 2],
+    action_a: &Action,
+    action_b: &Action,
+) {
+    let acts = [action_a, action_b];
+    for pi in 0..2 {
+        let pl = &mut state.players[pi];
+        let act = acts[pi];
+        let is_vol_sw = act.kind == "switch"
+            && act.switch_index.is_some()
+            && act.switch_index.unwrap() != prev_active[pi]
+            && resolved_active[pi] != prev_active[pi]
+            && pl.lives == prev_lives[pi];
+        if is_vol_sw {
+            pl.consec_voluntary_switches += 1;
+            pl.last_switched_out_index = if pl.active_index != prev_active[pi] {
+                prev_active[pi] as i64
+            } else {
+                -1
+            };
+        } else {
+            pl.consec_voluntary_switches = 0;
+            pl.last_switched_out_index = -1;
+        }
+    }
 }
 
 /// MCTS 仿真步进（py execute_turn_headless + fixed_action_a/b）：
 /// 双方动作给定，力竭换人走 `repl`（网络策略头 / 首只存活兜底）。
-///
-/// 与 execute_turn 的差异仅在于动作来源：py 侧 fixed 路径下 A/B 的动作
-/// 直接使用，不再经过 agent.choose_action 与道具循环（battle.py:868-875），
-/// 因此非法/道具动作在结算阶段按 py 语义退化为 no-op（battle.py:1275）。
 pub fn execute_turn_fixed(
     state: &mut BattleState,
     engine: &mut VmEngine,
@@ -447,8 +479,7 @@ pub fn execute_turn_fixed(
     state.turn += 1;
     per_turn_cleanup(state);
     phase_turn_start(state, engine, rng);
-    phase_resolve(state, engine, rng, repl, action_a, action_b);
-    phase_turn_end(state, engine, rng, repl);
+    resolve_turn(state, engine, rng, repl, action_a, action_b);
 }
 
 /// 阶段5a（自对弈循环）：回合开始段——py execute_turn 里 agent 的搜索/
@@ -468,8 +499,14 @@ pub fn resolve_turn(
     action_a: Action,
     action_b: Action,
 ) {
+    let prev_active = [state.players[0].active_index, state.players[1].active_index];
+    let prev_lives = [state.players[0].lives, state.players[1].lives];
+    let act_a_clone = action_a.clone();
+    let act_b_clone = action_b.clone();
     phase_resolve(state, engine, rng, repl, action_a, action_b);
+    let resolved_active = [state.players[0].active_index, state.players[1].active_index];
     phase_turn_end(state, engine, rng, repl);
+    update_voluntary_switch_streak(state, prev_active, resolved_active, prev_lives, &act_a_clone, &act_b_clone);
 }
 
 /// py execute_turn_headless(fixed_action_a=...) + agent_b=RuleAgent：
@@ -486,8 +523,7 @@ pub fn execute_turn_a_fixed_b_agent(
     per_turn_cleanup(state);
     phase_turn_start(state, engine, rng);
     let action_b = select_action(state, engine, rng, agent_b, "B");
-    phase_resolve(state, engine, rng, repl, action_a, action_b);
-    phase_turn_end(state, engine, rng, repl);
+    resolve_turn(state, engine, rng, repl, action_a, action_b);
 }
 
 /// 每回合开始清理（battle.py 817-847）：interrupted、每回合键弹出、
@@ -1433,6 +1469,11 @@ fn execute_skill_vm_once(
     if state.players[pi].team[user_idx].is_fainted() {
         return;
     }
+    // 眩晕：每层抵挡一次行动（py battle.py 1694-1699）
+    if state.players[pi].team[user_idx].get_stacks("眩晕") > 0 {
+        state.players[pi].team[user_idx].remove_effect("眩晕", "abnormal");
+        return;
+    }
     // 蓄力中仅阻断聚能；技能释放由下方 gate_charge 判定
     if state.players[pi].team[user_idx].charging && action.kind != "skill" {
         return;
@@ -1444,6 +1485,7 @@ fn execute_skill_vm_once(
         user.first_action = false;
         user.first_action_battle = false;
         user.inc_counter("times_gathered", 1);
+        user.inc_counter("times_gathered_turn", 1);
         let opp_team_key = if opp_pi == 0 { "A" } else { "B" };
         let tc = state.team_counters.entry(opp_team_key.into()).or_default();
         *tc.entry("enemy_gather".into()).or_insert(0) += 1;
@@ -1592,6 +1634,11 @@ fn execute_skill_vm_once(
             state, team, user_idx, target_idx, Some(skill_idx), rng,
         );
         r.replay(&burst_journal);
+        let moved_pos = std::mem::take(&mut r.moved_skill_positions);
+        drop(r);
+        for (mt, msi, moi, msid) in moved_pos {
+            fire_skill_position_changed(state, engine, rng, mt, msi, moi, msid);
+        }
     }
 
     // 选择分支解析（技能自带 choices + mechanisms::choices_for，对齐 battle.py:1787-1836）
@@ -1599,6 +1646,8 @@ fn execute_skill_vm_once(
     let mut branch_cost_delta: i64 = 0;
     let mut chosen_branch_name = String::new();
     let mut choice_names: Vec<String> = Vec::new();
+    let mut saved_choices: Vec<J> = Vec::new();
+    let mut chosen_branch_idx: usize = 0;
     {
         let mut choices: Vec<J> = bs
             .replaced_by
@@ -1617,7 +1666,8 @@ fn execute_skill_vm_once(
                         .unwrap_or_else(|| format!("branch{i}"))
                 })
                 .collect();
-            let mut chosen = &choices[0];
+            let mut branch_idx = 0usize;
+            let mut chosen = &choices[branch_idx];
             if let Some(cond) = chosen.get("cond").filter(|v| !v.is_null()) {
                 let probe_opp_idx = _countered_skill
                     .as_ref()
@@ -1648,9 +1698,12 @@ fn execute_skill_vm_once(
                         .iter()
                         .position(|c| c.get("cond").map(|v| v.is_null()).unwrap_or(true))
                         .unwrap_or(0);
+                    branch_idx = fb;
                     chosen = &choices[fb];
                 }
             }
+            chosen_branch_idx = branch_idx;
+            saved_choices = choices.clone();
             chosen_branch_name = chosen
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -1709,6 +1762,7 @@ fn execute_skill_vm_once(
             if user.energy >= cost {
                 user.lose_energy(cost);
                 user.inc_counter("energy_spent", cost);
+                user.inc_counter("energy_spent_turn", cost);
                 paid_energy = true;
             }
         }
@@ -1716,7 +1770,12 @@ fn execute_skill_vm_once(
             *state.counter_values.entry("energy_spent".into()).or_insert(0) += cost;
         } else {
             let user = &mut state.players[pi].team[user_idx];
-            let blood_price = user.modifiers.get("blood_price").copied().unwrap_or(0.0);
+            let blood_price = user
+                .modifiers
+                .get("blood_price")
+                .copied()
+                .unwrap_or(0.0)
+                .max(bs.declared_hp_energy_price());
             if blood_price > 0.0 {
                 let deficit = cost - user.energy;
                 let hp_cost = crate::damage::py_round(user.max_hp as f64 * blood_price * deficit as f64);
@@ -1814,6 +1873,13 @@ fn execute_skill_vm_once(
             "[rust exec-vm] turn={} team={} skill={} opp_switched={} first={}",
             state.turn, team, bs.name(), opponent_switched, is_first,
         );
+    }
+    if !saved_choices.is_empty() {
+        state.last_choice_execution = Some(crate::battle_state::LastChoiceExecution {
+            choices: saved_choices,
+            branch: chosen_branch_idx,
+            skill_name: bs.name(),
+        });
     }
     let journal = engine.execute_skill(state, rng, &params);
 
@@ -1970,7 +2036,13 @@ fn execute_skill_vm_once(
     });
     state.turn_energy[pi] += cost.max(0);
     if let Some(si) = action.skill_index {
-        crate::mechanisms::apply_after_use(state, team, user_idx, si, rng);
+        // 过山车等技能轮转可能已移动本技能槽位，按 skill_id 找实际位置
+        let actual_slot = state.players[pi].team[user_idx]
+            .skills
+            .iter()
+            .position(|s| s.skill_id == bs.skill_id)
+            .unwrap_or(si);
+        crate::mechanisms::apply_after_use(state, team, user_idx, actual_slot, rng);
     }
     crate::mechanisms::refresh(state, engine, rng);
 }
@@ -2248,6 +2320,29 @@ fn resolve_switch(
     state.players[pi].team[old_idx].remove_effect("charging", "state");
 
     state.players[pi].active_index = new_index;
+    // 瞳中倒影：离场者持有该特性时，与换入者交换血量百分比（py battle_mechanics.py 216-227）
+    if old_idx != new_index {
+        let can_swap = {
+            let old = &state.players[pi].team[old_idx];
+            let new = &state.players[pi].team[new_index];
+            !old.trait_suppressed
+                && old.species.ability == "瞳中倒影"
+                && !old.is_fainted()
+                && !new.is_fainted()
+        };
+        if can_swap {
+            let r1 = state.players[pi].team[old_idx].current_hp as f64
+                / state.players[pi].team[old_idx].max_hp.max(1) as f64;
+            let r2 = state.players[pi].team[new_index].current_hp as f64
+                / state.players[pi].team[new_index].max_hp.max(1) as f64;
+            let old_max = state.players[pi].team[old_idx].max_hp;
+            let new_max = state.players[pi].team[new_index].max_hp;
+            state.players[pi].team[old_idx].current_hp =
+                crate::damage::py_round(old_max as f64 * r2).max(1);
+            state.players[pi].team[new_index].current_hp =
+                crate::damage::py_round(new_max as f64 * r1).max(1);
+        }
+    }
     enter_sprite(state, engine, rng, team, new_index, true);
     // team counter: enemy switch（搜刮 等 pre-entry accumulator）
     let opp_team_key = if team == "A" { "B" } else { "A" };
@@ -2431,6 +2526,14 @@ fn dispatch_entry(state: &mut BattleState, engine: &mut VmEngine, rng: &mut PyRa
         let sprite = &mut state.players[pi].team[ai];
         if sprite.entry_turn == 0 {
             sprite.entry_turn = state.turn;
+        }
+        // 盘根木：首次入场时生命为最大值的 10%（py sim/traits/__init__.py 87-92）
+        if !sprite.trait_suppressed
+            && sprite.species.ability == "盘根木"
+            && sprite.counters.get("盘根木_initialized").copied().unwrap_or(0) == 0
+        {
+            sprite.inc_counter("盘根木_initialized", 1);
+            sprite.current_hp = crate::damage::py_round(sprite.max_hp as f64 * 0.1).max(1);
         }
     }
     // trait 加载（observers + 直改）
@@ -2872,7 +2975,7 @@ fn apply_transmission(
 /// 触发其自身绑定的 skill_position_changed 观察者（齿轮扭矩类）。
 /// 候选 = {无主 ∪ 该精灵拥有}（candidates 语义），
 /// 过滤：cond 树含 skill_position_changed；owner_skill_id 绑定到本技能。
-fn fire_skill_position_changed(
+pub(crate) fn fire_skill_position_changed(
     state: &mut BattleState,
     engine: &mut VmEngine,
     rng: &mut PyRandom,
@@ -2918,7 +3021,7 @@ fn fire_skill_position_changed(
                 continue;
             }
         }
-        if obs.eval_cond(&ctx).unwrap_or(false) {
+        if obs.eval_cond(&ctx).unwrap_or(false) && engine.registry.hit_by_seq(obs.reg_seq) {
             let journal: Vec<Mutation> = vm_exec::process_effects(&ctx, &obs.then);
             let mut r = crate::replayer::Replayer::new(
                 state, team, sprite_idx, opp_idx, pos, rng,
@@ -3235,6 +3338,14 @@ fn phase_turn_end(
         }
     }
 
+    // 回合末清理单回合计数器（储备金 / 银头寸）
+    for pi in 0..2 {
+        for sp in state.players[pi].team.iter_mut() {
+            sp.counters.remove("times_gathered_turn");
+            sp.counters.remove("energy_spent_turn");
+        }
+    }
+
     // 星地善良：回合末己方能量=0 → 板凳星地善良替换上场
     // （py battle.py 1851-1898：turn_end_bench_check hook 无注册回调 →
     //   仅扫描板凳 ability_id==20158；无该特性则不换）
@@ -3454,6 +3565,41 @@ fn turn_end_settlement(state: &mut BattleState, engine: &mut VmEngine, rng: &mut
                 } else {
                     let new_stacks = stacks / 2;
                     state.players[pi].team[ai].update_stacks(&name, new_stacks);
+                    // 焰色反应：仅双方在场精灵触发（py resolver.py 667-680 all_sprites=[p_a.active, p_b.active]），中毒不随结算衰减
+                    if name == "灼烧" && new_stacks < stacks {
+                        let holder = (0..2).any(|ppi| {
+                            let pai = state.players[ppi].active_index;
+                            if ppi == pi && pai == ai && self_koed {
+                                return false;
+                            }
+                            state.players[ppi]
+                                .team
+                                .get(pai)
+                                .map(|sp| !sp.is_fainted() && !sp.trait_suppressed && sp.species.ability == "焰色反应")
+                                .unwrap_or(false)
+                        });
+                        if holder {
+                            let lost = stacks - new_stacks;
+                            state.players[pi].team[ai].add_effect(Effect {
+                                name: "中毒".into(),
+                                source: "焰色反应".into(),
+                                scope: "persistent".into(),
+                                ttl: 0,
+                                cooldown: 0,
+                                kind: EffectKind::Abnormal {
+                                    stacks: lost,
+                                    tick_damage_pct: 0.03,
+                                    tick_element: "毒".into(),
+                                    decay_on_tick: false,
+                                    max_stacks: 0,
+                                    tick_per_stack: true,
+                                    absorb_to_source: false,
+                                    release_on_action: false,
+                                    release_on_damage: false,
+                                },
+                            });
+                        }
+                    }
                 }
             }
             let _ = max_stacks;
@@ -3483,8 +3629,42 @@ fn turn_end_settlement(state: &mut BattleState, engine: &mut VmEngine, rng: &mut
     if let Some((abn_name, abn_n, abn_src)) = weather_abn {
         for pi in 0..2 {
             let ai = state.players[pi].active_index;
+            if state.players[pi].team[ai].is_fainted() {
+                continue;
+            }
+            if norm_w == "snow" {
+                let opp_pi = 1 - pi;
+                let opp_ai = state.players[opp_pi].active_index;
+                let opp_sp = &state.players[opp_pi].team[opp_ai];
+                if !opp_sp.is_fainted()
+                    && opp_sp.modifiers.get("snow_override_starfall").copied().unwrap_or(0.0) > 0.0
+                {
+                    let team_s = if pi == 0 { "A" } else { "B" };
+                    let coexist = opp_sp.modifiers.get("mark_coexist").copied().unwrap_or(0.0) > 0.0;
+                    let category = statics::classify_mark("星陨印记").to_string();
+                    let list = state.globals.mark_effects.entry(team_s.into()).or_default();
+                    if let Some(mk) = list.iter_mut().find(|m| m.name == "星陨印记") {
+                        mk.stacks += 3;
+                    } else {
+                        if !coexist {
+                            list.retain(|m| m.category != category);
+                        }
+                        let mut mk = statics::mark_template("星陨印记").unwrap_or_else(|| crate::battle_state::Mark {
+                            name: "星陨印记".into(),
+                            source: "环天顶弧".into(),
+                            scope: "persistent".into(),
+                            stacks: 0,
+                            category: category.clone(),
+                            ..crate::battle_state::Mark::default()
+                        });
+                        mk.stacks = 3;
+                        list.push(mk);
+                    }
+                    continue;
+                }
+            }
             let sp = &state.players[pi].team[ai];
-            if sp.is_fainted() || statics::is_element_immune(&sp.species.elements(), abn_name) {
+            if statics::is_element_immune(&sp.species.elements(), abn_name) {
                 continue;
             }
             if let Some(mut tpl) = statics::abnormal_template(abn_name) {
@@ -3596,31 +3776,74 @@ fn fire_post_counter(
     engine.fire_trigger("post_counter", state, &ctx, team, self_idx, opp_idx, self_skill_idx, rng);
 }
 
-/// 道具使用（_resolve_item）：进化之力 / 愿力。
-pub(crate) fn resolve_item(state: &mut BattleState, engine: &mut VmEngine, rng: &mut PyRandom, team: &'static str) -> String {
+/// 进化之力可选的首领形态候选列表（对齐 battle_mechanics.py:item_variants）。
+pub fn item_variants(state: &BattleState, pi: usize) -> &[crate::battle_state::LeaderForm] {
+    let turn = state.turn;
+    let item = match state.players[pi].item.as_ref() {
+        Some(it) if it.can_use(turn) && it.name == "进化之力" => it,
+        _ => return &[],
+    };
+    let _ = item;
+    let ai = state.players[pi].active_index;
+    if ai >= state.players[pi].team.len() {
+        return &[];
+    }
+    let sp = &state.players[pi].team[ai];
+    if sp.bloodline != "首领" || sp.species.is_leader_stage() || sp.species.number.is_empty() {
+        return &[];
+    }
+    if sp.leader_forms.first().map(|f| f.species.number.as_str())
+        != Some(sp.species.number.as_str())
+    {
+        return &[];
+    }
+    let n = sp.leader_forms.len().min(5);
+    &sp.leader_forms[..n]
+}
+
+/// 当前场上精灵能否使用队伍道具（对齐 battle_mechanics.py:item_usable）。
+pub fn item_usable(state: &BattleState, pi: usize) -> bool {
+    let turn = state.turn;
+    let item = match state.players[pi].item.as_ref() {
+        Some(it) if it.can_use(turn) => it,
+        _ => return false,
+    };
+    let ai = state.players[pi].active_index;
+    if ai >= state.players[pi].team.len() {
+        return false;
+    }
+    let sp = &state.players[pi].team[ai];
+    if item.name == "进化之力" {
+        return !item_variants(state, pi).is_empty();
+    }
+    if item.name == "愿力" {
+        return ELEMENTAL_BLOODLINES_RUST.contains(&sp.bloodline.as_str());
+    }
+    true
+}
+
+/// 道具使用（_resolve_item）：进化之力（支持多首领形态 variant 0..4） / 愿力。
+pub fn resolve_item_variant(
+    state: &mut BattleState,
+    engine: &mut VmEngine,
+    rng: &mut PyRandom,
+    team: &'static str,
+    variant: Option<usize>,
+) -> String {
     let pi = if team == "A" { 0 } else { 1 };
     let turn = state.turn;
-    let can_use = state.players[pi]
-        .item
-        .as_ref()
-        .map(|it| it.can_use(turn))
-        .unwrap_or(false);
-    if !can_use {
+    if !item_usable(state, pi) {
         return String::new();
     }
     let item_name = state.players[pi].item.as_ref().unwrap().name.clone();
-    let sprite = state.players[pi].active();
-    let bloodline = sprite.bloodline.clone();
-    if item_name == "进化之力" && bloodline != "首领" {
-        return String::new();
-    }
-    if item_name == "愿力" && !ELEMENTAL_BLOODLINES_RUST.contains(&bloodline.as_str()) {
-        return String::new();
-    }
     let ai = state.players[pi].active_index;
     if item_name == "进化之力" {
-        let leader = state.players[pi].team[ai].leader_form.clone();
-        let Some(lf) = leader else { return String::new() };
+        let variants = item_variants(state, pi);
+        if variants.is_empty() {
+            return String::new();
+        }
+        let idx = variant.filter(|&v| v < variants.len()).unwrap_or(0);
+        let lf = variants[idx].clone();
         {
             let item = state.players[pi].item.as_mut().unwrap();
             item.uses += 1;
@@ -3673,6 +3896,10 @@ pub(crate) fn resolve_item(state: &mut BattleState, engine: &mut VmEngine, rng: 
     item_name
 }
 
+pub(crate) fn resolve_item(state: &mut BattleState, engine: &mut VmEngine, rng: &mut PyRandom, team: &'static str) -> String {
+    resolve_item_variant(state, engine, rng, team, None)
+}
+
 /// trait_loader._remove_direct_mods：按 direct_mod_tracked / direct_mod_set_prev 回退旧的直改值。
 fn remove_direct_mods(state: &mut BattleState, pi: usize, idx: usize) {
     let tracked = std::mem::take(&mut state.players[pi].team[idx].direct_mod_tracked);
@@ -3701,8 +3928,6 @@ fn remove_direct_mods(state: &mut BattleState, pi: usize, idx: usize) {
 
 /// trait 加载：ability → data/traits/{ability}.json → observer 注册 + 直改。
 fn load_traits(state: &mut BattleState, engine: &mut VmEngine, rng: &mut PyRandom, team: &'static str, idx: usize) {
-    // py trait_loader.py:64：无论该特性是否有 JSON effects，入场重载时必须先清理该精灵的旧观察者（含 counter）
-    engine.registry.unregister_by_owner((team, idx), "reload");
     let pi = if team == "A" { 0 } else { 1 };
     let ability = state.players[pi].team[idx].species.ability.clone();
     if ability.is_empty() {
@@ -3711,6 +3936,8 @@ fn load_traits(state: &mut BattleState, engine: &mut VmEngine, rng: &mut PyRando
     let path = engine.data_dir.join("traits").join(format!("{}.json", ability));
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let Ok(data) = serde_json::from_str::<J>(&text) else { return };
+    // py trait_loader.py:54-64：仅当特性存在 JSON 定义时才执行 reload 注销
+    engine.registry.unregister_by_owner((team, idx), "reload");
     let Some(effects) = data.get("effects").and_then(|x| x.as_array()) else { return };
     let trait_source = data
         .get("name")
@@ -3769,11 +3996,14 @@ fn load_traits(state: &mut BattleState, engine: &mut VmEngine, rng: &mut PyRando
                     name,
                     source: trait_source.clone(),
                     listen,
+                    once: eff.get("once").and_then(|x| x.as_bool()).unwrap_or(false),
                     threshold,
                     reset_on_fire,
                     owner: Some((team, idx)),
                     owner_skill_id: None,
                     hit_count: 0,
+                    fired_once: false,
+                    reg_seq: 0,
                     source_baked: false,
                 });
             }

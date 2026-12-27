@@ -22,6 +22,7 @@ def op_count(ctx: Ctx, effect) -> list[Mutation]:
         then=effect.then,
         scope=effect.scope,
         listen=listen,
+        once=bool(getattr(effect, "once", False)),
         threshold=effect.threshold,
         reset_on_fire=effect.reset_on_fire,
     )]

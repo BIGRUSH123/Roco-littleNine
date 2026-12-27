@@ -161,7 +161,13 @@ fn skill_use_matches(ctx: &Ctx, cond: &J) -> Result<bool, ()> {
         }
     }
     if let Some(st) = cond.get("skill_type").and_then(|x| x.as_str()) {
-        if ctx.skill_type_self != st {
+        let matched = match st {
+            "attack" => matches!(ctx.skill_type_self.as_str(), "物攻" | "魔攻" | "动态攻击"),
+            "defense" => ctx.skill_type_self == "防御",
+            "status" => ctx.skill_type_self == "状态",
+            other => ctx.skill_type_self == other,
+        };
+        if !matched {
             return Ok(false);
         }
     }
@@ -198,7 +204,7 @@ fn is_known_cond_key(key: &str) -> bool {
         | "skill_use" | "have_skill_of" | "is_mixed_blood"
         | "sprite_entered" | "sprite_acted"
         | "on_abnormal_tick" | "on_abnormal_changed" | "on_abnormal_applied"
-        | "on_skills_energy_changed" | "on_positive_changed" | "on_energy_changed" | "on_heal"
+        | "on_skills_energy_changed" | "on_positive_changed" | "on_energy_changed" | "on_heal" | "on_dispel"
         | "turn_end" | "turn_start" | "always"
         | "compare" | "devotion_triggered" | "team_has_element" | "last_turn_had_element"
         | "and" | "or" | "not" | "have" | "trait_path"
@@ -411,6 +417,11 @@ fn dispatch(ctx: &Ctx, key: &str, cond: &J) -> Result<bool, ()> {
         "on_heal" => {
             ev.heal_of == get_str_or(cond, "of", "sprite_self") && ctx.heal_delta_self > 0
         }
+        "on_dispel" => {
+            let what = get_str_or(cond, "what", "");
+            ev.dispel_target == get_str_or(cond, "of", "sprite_self")
+                && (what.is_empty() || ev.dispel_what == what)
+        }
 
         // ── Turn boundaries ──
         "turn_end" => ev.turn_end,
@@ -532,6 +543,7 @@ fn trait_path_field(path: &str) -> Option<&'static str> {
         "self.first_action_battle" | "first_action_battle" => "first_action_battle_self",
         "self.charged" => "charged_self",
         "self.positive_count" => "positive_count_self",
+        "self.negative_count" => "negative_count_self",
         "self.abnormal_count" => "abnormal_count_self",
         "self.fainted" => "self_koed",
         "self.just_entered" => "just_entered",
@@ -541,6 +553,7 @@ fn trait_path_field(path: &str) -> Option<&'static str> {
         "target.hp_ratio" => "hp_opp_ratio",
         "target.max_hp" => "hp_opp_max",
         "target.positive_count" => "positive_count_opp",
+        "target.negative_count" => "negative_count_opp",
         "target.abnormal_count" => "abnormal_count_opp",
         "target.fainted" => "self_koed",
         "skill.power" => "power_self",
@@ -681,6 +694,7 @@ pub fn condition_triggers(cond_type: &str) -> Option<&'static [&'static str]> {
         "on_positive_changed" => &["post_positive_change"],
         "on_energy_changed" => &["post_energy_change"],
         "on_heal" => &["post_heal"],
+        "on_dispel" => &["post_dispel"],
         "turn_end" => &["turn_end"],
         "turn_start" => &["turn_start"],
         "always" => &["turn_start", "post_entry"],

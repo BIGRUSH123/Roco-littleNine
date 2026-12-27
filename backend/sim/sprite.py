@@ -55,6 +55,7 @@ class Sprite:
     _cached_charging: bool = False
     _cached_charged: bool = False
     _cached_positive: int = 0
+    _cached_negative: int = 0
     _has_grant: bool = field(default=False, repr=False)  # 是否携带 GrantEffect（机制声明）
 
     # ── 属性缓存（减少重复计算，避免 build_ctx 时重复计算 base * (1+mod)） ──
@@ -238,11 +239,15 @@ class Sprite:
                     if not self._effects_dirty:
                         old_steps = existing.steps - effect.steps
                         self._cached_stages[effect.stat_key] = self._cached_stages.get(effect.stat_key, 0) + effect.steps
-                        # positive 计数调整：old 为正且 new 仍为正 → 不变
+                        # positive / negative 计数调整
                         if old_steps <= 0 and existing.steps > 0:
                             self._cached_positive += 1
                         elif old_steps > 0 and existing.steps <= 0:
                             self._cached_positive -= 1
+                        if old_steps >= 0 and existing.steps < 0:
+                            self._cached_negative += 1
+                        elif old_steps < 0 and existing.steps >= 0:
+                            self._cached_negative -= 1
                     return
             self.active_effects.append(effect)
             # 增量更新缓存：新增 StatBuffEffect
@@ -250,6 +255,8 @@ class Sprite:
                 self._cached_stages[effect.stat_key] = self._cached_stages.get(effect.stat_key, 0) + effect.steps
                 if effect.steps > 0:
                     self._cached_positive += 1
+                elif effect.steps < 0:
+                    self._cached_negative += 1
             return
         if isinstance(effect, StateEffect):
             self.active_effects.append(effect)
@@ -367,7 +374,7 @@ class Sprite:
             # 否则换人回来后重算会认为「已应用」而不再补步数。
             from backend.vm.effect import GrantEffect
             for e in old_effects:
-                if isinstance(e, GrantEffect) and e.mechanism == "aura":
+                if getattr(e, 'scope', '') in scopes and isinstance(e, GrantEffect) and e.mechanism == "aura":
                     key = f"aura:{e.source}:{e.payload.get('stat', '')}"
                     if self.counters.get(key):
                         self.counters[key] = 0
@@ -450,6 +457,7 @@ class Sprite:
         self._cached_charging = False
         self._cached_charged = False
         self._cached_positive = 0
+        self._cached_negative = 0
         self._has_grant = False
 
         for e in self.active_effects:
@@ -457,6 +465,8 @@ class Sprite:
                 self._cached_stages[e.stat_key] = self._cached_stages.get(e.stat_key, 0) + e.steps
                 if e.steps > 0:
                     self._cached_positive += 1
+                elif e.steps < 0:
+                    self._cached_negative += 1
             elif isinstance(e, AbnormalEffect):
                 self._cached_abnormals[e.name] = self._cached_abnormals.get(e.name, 0) + e.stacks
             elif isinstance(e, StateEffect):
@@ -489,6 +499,7 @@ class Sprite:
             "charging": self._cached_charging,
             "charged": self._cached_charged,
             "positive": self._cached_positive,
+            "negative": self._cached_negative,
         }
 
     # ── 属性缓存（减少重复计算） ──

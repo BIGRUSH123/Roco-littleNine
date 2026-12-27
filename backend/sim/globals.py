@@ -55,10 +55,11 @@ class GlobalEffects:
         from backend.common.constants import weather_energy_mod as _wem
         return _wem(self.weather, element)
 
-    def weather_turn_effects(self, sprites: list[Sprite]) -> list[str]:
+    def weather_turn_effects(self, sprites: list[Sprite], sprites_by_team: dict[str, Sprite] | None = None) -> list[str]:
         """回合末天气效果（双方对称、按系别免疫过滤）。
 
-        - 暴风雪：双方每回合结束获得 2 层冻结（冰系免疫，游戏描述 3007）
+        - 暴风雪：双方每回合结束获得 2 层冻结（冰系免疫，游戏描述 3007）；
+          若敌方在场精灵携带 `snow_override_starfall`（环天顶弧），跳过冻结改为己方获得 3 层星陨印记
         - 雷鸣：双方每回合结束获得 1 层引电（电系免疫，游戏描述 3021）
         """
         from copy import copy
@@ -74,6 +75,26 @@ class GlobalEffects:
         name, n = stacks
         template = ABNORMAL_TEMPLATES.get(name)
         if template is None:
+            return events
+        if weather == 'snow' and sprites_by_team:
+            for team_key, s in sprites_by_team.items():
+                if s.is_fainted:
+                    continue
+                opp_key = 'B' if team_key == 'A' else 'A'
+                opp_sp = sprites_by_team.get(opp_key)
+                if opp_sp is not None and not opp_sp.is_fainted and opp_sp._modifiers.get('snow_override_starfall', 0) > 0:
+                    coexist = bool(opp_sp._modifiers.get('mark_coexist', False))
+                    self.apply_mark(team_key, '星陨印记', self.classify_mark('星陨印记'), 3, coexist=coexist)
+                    events.append(f'{team_key}队 环天顶弧+3星陨印记')
+                    continue
+                if is_element_immune(s, name):
+                    continue
+                ae = copy(template)
+                ae.stacks = n
+                ae.source = '暴风雪'
+                s.add_effect(ae)
+                total = s.get_stacks(name)
+                events.append(f'{s.name} {ae.source}+{n}{name}(共{total}层)')
             return events
         for s in sprites:
             if s.is_fainted or is_element_immune(s, name):

@@ -63,6 +63,10 @@ pub struct EventContext {
     #[serde(default)]
     pub heal_of: String,
     #[serde(default)]
+    pub dispel_what: String,
+    #[serde(default)]
+    pub dispel_target: String,
+    #[serde(default)]
     pub damage_taken_of: String,
 }
 
@@ -101,6 +105,8 @@ pub struct Ctx {
     pub abnormal_stacks_self: IntMap,
     #[serde(default)]
     pub positive_count_self: i64,
+    #[serde(default)]
+    pub negative_count_self: i64,
     #[serde(default)]
     pub first_action_self: bool,
     #[serde(default)]
@@ -189,6 +195,8 @@ pub struct Ctx {
     pub abnormal_stacks_opp: IntMap,
     #[serde(default)]
     pub positive_count_opp: i64,
+    #[serde(default)]
+    pub negative_count_opp: i64,
     #[serde(default)]
     pub charged_opp: bool,
     #[serde(default)]
@@ -369,6 +377,7 @@ impl Ctx {
         std::mem::swap(&mut o.damage_reduction_self, &mut o.damage_reduction_opp);
         std::mem::swap(&mut o.abnormal_count_self, &mut o.abnormal_count_opp);
         std::mem::swap(&mut o.positive_count_self, &mut o.positive_count_opp);
+        std::mem::swap(&mut o.negative_count_self, &mut o.negative_count_opp);
         std::mem::swap(&mut o.charged_self, &mut o.charged_opp);
         std::mem::swap(&mut o.skills_energy_sum_self, &mut o.skills_energy_sum_opp);
         std::mem::swap(&mut o.power_mult_self, &mut o.power_mult_opp);

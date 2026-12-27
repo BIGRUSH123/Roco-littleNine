@@ -2,5 +2,34 @@
   "id": 200330,
   "name": "储备金",
   "description": "自己每使用1次聚能，回合结束时获得物攻+50%。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "turn_end",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "compare",
+        "q": "counter",
+        "of": "sprite_self",
+        "name": "times_gathered_turn",
+        "op": "gt",
+        "value": 0
+      },
+      "then": [
+        {
+          "op": "stat_stage",
+          "target": "sprite_self",
+          "stat": "atk",
+          "steps": {
+            "q": "counter",
+            "of": "sprite_self",
+            "name": "times_gathered_turn",
+            "scale": 5
+          },
+          "scope": "battlefield",
+          "source": "储备金"
+        }
+      ]
+    }
+  ]
 }

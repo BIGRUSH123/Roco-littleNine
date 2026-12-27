@@ -2,5 +2,29 @@
   "id": 200334,
   "name": "环天顶弧",
   "description": "在场时，若天气为暴风雪，回合结束敌方不会获得冻结，而是获得3层星陨印记。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": [
+        "pre_calc",
+        "post_entry"
+      ],
+      "scope": "battlefield",
+      "cond": {
+        "cond": "compare",
+        "q": "energy",
+        "of": "sprite_self",
+        "op": "gte",
+        "value": 0
+      },
+      "then": [
+        {
+          "op": "flag_set",
+          "target": "sprite_self",
+          "flag": "snow_override_starfall",
+          "value": true
+        }
+      ]
+    }
+  ]
 }

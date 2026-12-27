@@ -42,6 +42,8 @@ class EventContext:
     energy_changed_of: str = ""
     heal_of: str = ""
     damage_taken_of: str = ""
+    dispel_what: str = ""
+    dispel_target: str = ""
 
 
 @dataclass(slots=True)
@@ -73,6 +75,7 @@ class Ctx:
     abnormal_count_self: int = 0
     abnormal_stacks_self: dict[str, int] = field(default_factory=dict)
     positive_count_self: int = 0
+    negative_count_self: int = 0
     first_action_self: bool = False
     first_action_battle_self: bool = False
     charged_self: bool = False
@@ -126,6 +129,7 @@ class Ctx:
     abnormal_count_opp: int = 0
     abnormal_stacks_opp: dict[str, int] = field(default_factory=dict)
     positive_count_opp: int = 0
+    negative_count_opp: int = 0
     charged_opp: bool = False
     skill_elements_opp: frozenset = frozenset()
     skill_element_count_self: int = 0     # distinct skill elements carried
@@ -228,7 +232,7 @@ class Ctx:
         ]:
             for base in ("hp", "hp_max", "hp_ratio", "energy",
                          "atk", "def", "sp_atk", "sp_def", "speed",
-                         "damage_reduction", "abnormal_count", "positive_count",
+                         "damage_reduction", "abnormal_count", "positive_count", "negative_count",
                          "charged", "skills_energy_sum",
                          "power_mult", "damage_mult",
                          "last_tick_damage", "prev_damage_taken",
@@ -306,6 +310,7 @@ ADDRESS_MAP: dict[tuple[str, str], str] = {
     ("sprite_self", "times_left"):         "times_left_self",
     ("sprite_self", "elements_used_count"):"elements_used_count_self",
     ("sprite_self", "positive_count"):     "positive_count_self",
+    ("sprite_self", "negative_count"):     "negative_count_self",
     ("sprite_self", "zero_cost_skill_count"): "zero_cost_skill_count_self",
     ("sprite_self", "priority"):           "priority_self",
     ("sprite_self", "atk"):               "atk_self",
@@ -353,6 +358,7 @@ ADDRESS_MAP: dict[tuple[str, str], str] = {
     ("sprite_opp", "abnormal_count"):      "abnormal_count_opp",
     ("sprite_opp", "abnormal_stacks"):     "abnormal_stacks_opp",
     ("sprite_opp", "positive_count"):      "positive_count_opp",
+    ("sprite_opp", "negative_count"):      "negative_count_opp",
     ("sprite_opp", "last_tick_damage"):    "last_tick_damage_opp",
     ("sprite_opp", "atk"):                 "atk_opp",
     ("sprite_opp", "def"):                 "def_opp",

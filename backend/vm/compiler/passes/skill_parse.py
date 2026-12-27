@@ -795,11 +795,21 @@ class SkillParsePass:
             name = counter.get("name", "")
             threshold = counter.get("threshold", 1)
             reset_on_fire = counter.get("reset", True)
+        listen_raw = e.get("listen")
+        listen: tuple[str, ...] | None = None
+        if isinstance(listen_raw, str) and listen_raw:
+            listen = (listen_raw,)
+        elif isinstance(listen_raw, (list, tuple)):
+            items = tuple(str(x) for x in listen_raw if x)
+            if items:
+                listen = items
         return CountOp(
             name=name,
             when=cond,
             then=self._parse_then(e),
             scope=self._str_or(e, "scope", "persistent"),
+            listen=listen,
+            once=bool(e.get("once", False)),
             threshold=threshold,
             reset_on_fire=reset_on_fire,
             **self._common_fields(e),

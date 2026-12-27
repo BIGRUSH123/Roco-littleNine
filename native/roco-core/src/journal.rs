@@ -273,6 +273,8 @@ pub enum Mutation {
         scope: String,
         #[serde(default)]
         listen: Option<Vec<String>>,
+        #[serde(default)]
+        once: bool,
         #[serde(default = "default_one_i")]
         threshold: i64,
         #[serde(default = "default_true")]

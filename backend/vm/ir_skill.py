@@ -438,6 +438,8 @@ class CountOp:
     when: SkillCondition | None = None
     then: tuple[SkillIROp, ...] = ()
     scope: str = "persistent"
+    listen: tuple[str, ...] | None = None  # explicit trigger set (None = auto-infer)
+    once: bool = False               # fire at most once per registration
     threshold: int = 1               # fire then every N triggers (1 = every time)
     reset_on_fire: bool = True       # reset counter after then executes
     feeds: str = ""

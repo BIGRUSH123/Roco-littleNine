@@ -100,14 +100,18 @@ impl VmEngine {
     ) {
         let own_pi = if team == "A" { 0 } else { 1 };
         let opp_pi = 1 - own_pi;
-        let (stages_s, abn_s, _, _, _) =
+        let (stages_s, abn_s, _, _, pos_s, neg_s) =
             crate::snapshot::sprite_effects_summary(&state.players[own_pi].team[self_idx]);
-        let (stages_o, abn_o, _, _, _) =
+        let (stages_o, abn_o, _, _, pos_o, neg_o) =
             crate::snapshot::sprite_effects_summary(&state.players[opp_pi].team[opp_idx]);
         ctx.stat_stages_self = stages_s;
         ctx.stat_stages_opp = stages_o;
         ctx.abnormal_stacks_self = abn_s;
         ctx.abnormal_stacks_opp = abn_o;
+        ctx.positive_count_self = pos_s;
+        ctx.positive_count_opp = pos_o;
+        ctx.negative_count_self = neg_s;
+        ctx.negative_count_opp = neg_o;
         ctx.abnormal_stacks_battle = {
             let mut m = ctx.abnormal_stacks_self.clone();
             for (k, v) in &ctx.abnormal_stacks_opp {
@@ -163,6 +167,11 @@ impl VmEngine {
             // skill_off_0 落到精灵级 modifiers（skill_at_N 不受影响）
             let mut r = Replayer::new(state, p.team, p.self_idx, p.opp_idx, None, rng);
             r.replay(&pre_calc_mods);
+            let moved_pos = std::mem::take(&mut r.moved_skill_positions);
+            drop(r);
+            for (mt, msi, moi, msid) in moved_pos {
+                crate::turn::fire_skill_position_changed(state, self, rng, mt, msi, moi, msid);
+            }
             ctx = build_ctx(state, &opts);
         }
 
@@ -231,7 +240,12 @@ impl VmEngine {
         // py：_apply_energy_change 记录【实际】能量增量（受上限截断），
         // _fire_mutation_events 用它设置 ctx.energy_delta_self
         let energy_actuals = std::mem::take(&mut r.energy_actuals);
+        let dispel_actuals = std::mem::take(&mut r.dispel_actuals);
+        let moved_pos = std::mem::take(&mut r.moved_skill_positions);
         drop(r);
+        for (mt, msi, moi, msid) in moved_pos {
+            crate::turn::fire_skill_position_changed(state, self, rng, mt, msi, moi, msid);
+        }
         // py：ctx 的阶段/异常表为活引用——主回放后刷新（post_skill/
         // post_damage 等读取时可见回放产生的变化）
         Self::refresh_live_effects(state, p.team, p.self_idx, p.opp_idx, &mut ctx);
@@ -280,7 +294,7 @@ impl VmEngine {
         self.fire_post_event(state, "post_skill", &ctx, p.team, p.self_idx, p.opp_idx, Some(p.self_skill_idx), rng);
 
         // 17. mutation 驱动事件
-        self.fire_mutation_events(state, &ctx, &journal, p.team, p.self_idx, p.opp_idx, Some(p.self_skill_idx), &energy_actuals, rng);
+        self.fire_mutation_events(state, &ctx, &journal, p.team, p.self_idx, p.opp_idx, Some(p.self_skill_idx), &energy_actuals, &dispel_actuals, rng);
 
         journal
     }
@@ -455,7 +469,7 @@ impl VmEngine {
                 }
             }
             let cond_ok = obs.eval_cond(&eff_ctx).unwrap_or(false);
-            if cond_ok {
+            if cond_ok && self.registry.hit_by_seq(obs.reg_seq) {
                 if std::env::var("ROCO_DEBUG_DMG").is_ok() {
                     eprintln!(
                         "[rust fire replay] trigger={} r_team={} r_self={} obs_source={}",
@@ -467,10 +481,15 @@ impl VmEngine {
                     state, r_team, r_self, r_opp, acting_skill_id, rng,
                 );
                 r.swapped = r_swapped;
+                r.trait_sourcing = true;
                 r.leaving_loc =
                     self.leaving_loc.map(|(pi, si)| crate::replayer::Loc(pi, si));
                 r.replay(&journal);
-                obs.hit_count += 1;
+                let moved_pos = std::mem::take(&mut r.moved_skill_positions);
+                drop(r);
+                for (mt, msi, moi, msid) in moved_pos {
+                    crate::turn::fire_skill_position_changed(state, self, rng, mt, msi, moi, msid);
+                }
                 if state.pending_escape.is_some() {
                     break;
                 }
@@ -490,10 +509,12 @@ impl VmEngine {
         opp_idx: usize,
         self_skill_idx: Option<usize>,
         energy_actuals: &[i64],
+        dispel_actuals: &[i64],
         rng: &mut PyRandom,
     ) {
         let mut fired: BTreeSet<String> = BTreeSet::new();
         let mut n_energy = 0usize;
+        let mut n_dispel = 0usize;
         let mut ctx = ctx.clone();
         for m in journal {
             // py 活引用语义：每次触发前刷新阶段/异常表
@@ -565,6 +586,21 @@ impl VmEngine {
                         } else {
                             "sprite_opp".into()
                         };
+                    }
+                }
+                Mutation::Dispel { target, what, .. } => {
+                    if what == "negative" {
+                        let actual = dispel_actuals.get(n_dispel).copied().unwrap_or(0);
+                        n_dispel += 1;
+                        if actual > 0 {
+                            trigger = Some("post_dispel".into());
+                            ctx.event.dispel_what = what.clone();
+                            ctx.event.dispel_target = if matches!(target.as_str(), "sprite_self" | "self") {
+                                "sprite_self".into()
+                            } else {
+                                "sprite_opp".into()
+                            };
+                        }
                     }
                 }
                 _ => {}
@@ -665,25 +701,45 @@ impl VmEngine {
                         ctx.element_opp.clone(),
                     );
                     if matches!(btype.as_str(), "物攻" | "魔攻" | "动态攻击") && bpower > 0 {
-                        let (atk_base, def_base, atk_stage, def_stage) = if btype == "物攻" {
+                        let atk_stage_p = ctx.stat_stages_self.get("atk").copied().unwrap_or(0) as f64 * 0.1;
+                        let atk_stage_m = ctx.stat_stages_self.get("sp_atk").copied().unwrap_or(0) as f64 * 0.1;
+                        let use_phys = btype == "物攻"
+                            || (btype == "动态攻击"
+                                && (ctx.atk_self as f64) * (1.0 + atk_stage_p).max(0.25)
+                                    >= (ctx.sp_atk_self as f64) * (1.0 + atk_stage_m).max(0.25));
+                        let (atk_base, def_base, atk_stage, def_stage) = if use_phys {
                             (
                                 ctx.atk_self,
                                 ctx.def_opp,
-                                ctx.stat_stages_self.get("atk").copied().unwrap_or(0) as f64 * 0.1,
+                                atk_stage_p,
                                 ctx.stat_stages_opp.get("def").copied().unwrap_or(0) as f64 * 0.1,
                             )
                         } else {
                             (
                                 ctx.sp_atk_self,
                                 ctx.sp_def_opp,
-                                ctx.stat_stages_self.get("sp_atk").copied().unwrap_or(0) as f64 * 0.1,
+                                atk_stage_m,
                                 ctx.stat_stages_opp.get("sp_def").copied().unwrap_or(0) as f64 * 0.1,
                             )
                         };
+                        let stab_mult = if !belement.is_empty() && ctx.elements_self.iter().any(|e| e == &belement) {
+                            1.25
+                        } else {
+                            1.0
+                        };
+                        let type_mult = crate::statics::element_mult(&belement, &ctx.elements_opp);
+                        let weather_mult = if crate::cond::normalize_weather(&ctx.weather) == "rain"
+                            && belement.contains('水')
+                        {
+                            1.75
+                        } else {
+                            1.0
+                        };
                         let amount = crate::damage::calc_damage(
                             bpower, atk_base, def_base, atk_stage, def_stage,
-                            1.0, 1.0, 1.0, ctx.damage_reduction_opp, 1.0, 1.0, 0, 1.0,
-                            ctx.combo_self, 0.0,
+                            stab_mult, type_mult, weather_mult, ctx.damage_reduction_opp,
+                            ctx.power_mult_self, 1.0, 0, ctx.damage_mult_self,
+                            1, ctx.mark_bonus_own,
                         );
                         out.push(Mutation::Damage {
                             target: "sprite_opp".into(),
@@ -756,6 +812,7 @@ impl VmEngine {
                 then,
                 scope,
                 listen,
+                once,
                 threshold,
                 reset_on_fire,
             } = m
@@ -798,11 +855,14 @@ impl VmEngine {
                     name: name.clone().unwrap_or_default(),
                     source: "counter".into(),
                     listen: triggers,
+                    once: *once,
                     threshold: *threshold,
                     reset_on_fire: *reset_on_fire,
                     owner: Some((team, self_idx)),
                     owner_skill_id: skill_id,
                     hit_count: 0,
+                    fired_once: false,
+                    reg_seq: 0,
                     source_baked: true,
                 });
                 if debug {
@@ -903,8 +963,8 @@ fn trigger_starfall(state: &mut BattleState, team: &str, defender_idx: usize, at
         }
         _ => return,
     };
-    // starfall_consume_ratio 修正（py：ModifierEffect attr）
-    let consume_ratio: Option<f64> = state.players[own_pi].team[attacker_idx]
+    // starfall_consume_ratio 修正（py：ModifierEffect attr，守望星挂在防守方 defender 上）
+    let consume_ratio: Option<f64> = state.players[opp_pi].team[defender_idx]
         .active_effects
         .iter()
         .find_map(|e| match &e.kind {

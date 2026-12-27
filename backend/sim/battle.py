@@ -1729,6 +1729,7 @@ class Battle(BattleMechanicsMixin):
                     user.first_action = False
                     user.first_action_battle = False
                     user.inc_counter('times_gathered')
+                    user.inc_counter('times_gathered_turn')
                     if not mcts_sim:
                         events.append(f'{user.name} 聚能·{chosen.get("name", "")}')
                     return events
@@ -1736,6 +1737,7 @@ class Battle(BattleMechanicsMixin):
             user.first_action = False
             user.first_action_battle = False
             user.inc_counter('times_gathered')
+            user.inc_counter('times_gathered_turn')
             if not mcts_sim:
                 events.append(f'{user.name} 聚能+{gained}E(→{user.energy})')
             # Fire post_energy_change for traits like 囤积
@@ -1955,6 +1957,7 @@ class Battle(BattleMechanicsMixin):
             if user.energy >= cost:
                 user.lose_energy(cost)
                 user.inc_counter('energy_spent', cost)
+                user.inc_counter('energy_spent_turn', cost)
                 self._vm_engine._increment_counter('energy_spent', cost)
             else:
                 # 生命代替能量：精灵级 blood_price，或**本技能自带**声明
@@ -2556,6 +2559,12 @@ class Battle(BattleMechanicsMixin):
                     sprites['A'] = self.player_a.active
                 if not self.player_b.active.is_fainted:
                     sprites['B'] = self.player_b.active
+
+        # 回合末清理单回合计数器（储备金 / 银头寸）
+        for _pl in (self.player_a, self.player_b):
+            for _sp in _pl.team:
+                _sp.counters.pop('times_gathered_turn', None)
+                _sp.counters.pop('energy_spent_turn', None)
 
         # 星地善良：回合末若己方能量=0，板凳星地善良替换上场
         for team in ('A', 'B'):

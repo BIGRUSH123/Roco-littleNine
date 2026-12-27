@@ -160,6 +160,8 @@ class FieldReplayerMixin:
             category = self.globals.classify_mark(m.name)
             coexist = bool(self.self._modifiers.get("mark_coexist", False))
             self.globals.apply_mark(team, m.name, category, m.delta, coexist=coexist)
+            if team == self._opp_team and m.name == "星陨印记" and m.delta > 0:
+                self.self.inc_counter("opp_starfall_stacks", int(m.delta))
             return "" if self.is_headless else f"{team}队 {m.name} {m.delta:+d}层"
 
         if m.action == "enhance_all":

@@ -5,6 +5,24 @@
   "skill_type": "魔攻",
   "energy_cost": 4,
   "power": 110,
-  "effects": [],
+  "effects": [
+    {
+      "when": {
+        "cond": "compare",
+        "q": "counter",
+        "of": "sprite_self",
+        "name": "heal_pct_milli",
+        "op": "gte",
+        "value": 400
+      },
+      "then": [
+        {
+          "op": "energize",
+          "target": "sprite_self",
+          "delta": 3
+        }
+      ]
+    }
+  ],
   "description": "✦造成魔伤，自己累计回复至少40%生命后，每次使用本技能可回复3能量。"
 }

@@ -90,9 +90,18 @@ pub fn eval_skill_where(skill_where: Option<&J>, info: &BTreeMap<String, Val>) -
                 return false;
             }
             let Some(actual) = info.get(field) else { return false };
-            let Some(ev) = crate::resolve::scalar_of(expected) else { return false };
-            if actual != &ev {
-                return false;
+            if let Some(arr) = expected.as_array() {
+                let matched = arr
+                    .iter()
+                    .any(|item| crate::resolve::scalar_of(item).as_ref() == Some(actual));
+                if !matched {
+                    return false;
+                }
+            } else {
+                let Some(ev) = crate::resolve::scalar_of(expected) else { return false };
+                if actual != &ev {
+                    return false;
+                }
             }
         }
         return true;
@@ -185,11 +194,14 @@ pub struct Replayer<'a> {
     /// py `_energy_deltas`：EnergyChange 的实际增量（受能量上限截断），
     /// 按 journal 中 EnergyChange 的出现顺序追加
     pub energy_actuals: Vec<i64>,
+    pub dispel_actuals: Vec<i64>,
     pub rng: &'a mut PyRandom,
     cleared_position_stats: BTreeSet<String>,
     /// py replayer.is_headless（= battle._mcts_sim）：仿真模式跳过纯 UI 的
     /// 显示效果创建（StatBuff 展示用），战斗逻辑数据不受影响。
     pub headless: bool,
+    /// py replayer_field.py:345-349：adjacent_skills 交换后位置变动的技能，回放后触发 skill_position_changed
+    pub moved_skill_positions: Vec<(&'static str, usize, usize, u64)>,
 }
 
 impl<'a> Replayer<'a> {
@@ -217,7 +229,9 @@ impl<'a> Replayer<'a> {
             swapped: false,
             trait_sourcing: false,
             energy_actuals: Vec::new(),
+            dispel_actuals: Vec::new(),
             headless,
+            moved_skill_positions: Vec::new(),
             rng,
             cleared_position_stats: BTreeSet::new(),
         }
@@ -244,7 +258,9 @@ impl<'a> Replayer<'a> {
             swapped: false,
             trait_sourcing: false,
             energy_actuals: Vec::new(),
+            dispel_actuals: Vec::new(),
             headless,
+            moved_skill_positions: Vec::new(),
             rng,
             cleared_position_stats: BTreeSet::new(),
         }
@@ -361,7 +377,12 @@ impl<'a> Replayer<'a> {
             Mutation::AbnormalChange { .. } => self.apply_abnormal_change(m),
             Mutation::WeatherSet { weather, turns, extend } => {
                 if *extend {
-                    if !self.state.globals.weather.is_empty() && (weather.is_empty() || self.state.globals.weather == *weather) {
+                    if self.state.globals.weather.is_empty() {
+                        if !weather.is_empty() {
+                            self.state.globals.weather = weather.clone();
+                            self.state.globals.weather_turns = *turns;
+                        }
+                    } else if weather.is_empty() || self.state.globals.weather == *weather {
                         self.state.globals.weather_turns += *turns;
                     }
                 } else {
@@ -520,11 +541,73 @@ impl<'a> Replayer<'a> {
                 };
                 crate::mechanisms::rotate_team_skills(self.state, t, *offset);
             }
-            Mutation::ReplayChoice { .. }
-            | Mutation::StatRandom { .. }
-            | Mutation::StatConvert { .. }
+            Mutation::StatRandom { .. } => self.apply_stat_random(m),
+            Mutation::ReplayChoice { which } => self.apply_replay_choice(which),
+            Mutation::StatConvert { .. }
             | Mutation::StarfallTrigger { .. } => {}
         }
+    }
+
+    /// py `_apply_replay_choice`（有求必应/一意孤行：重放本次「选择」技能的目标分支）。
+    fn apply_replay_choice(&mut self, which: &str) {
+        let Some(info) = self.state.last_choice_execution.clone() else {
+            return;
+        };
+        if info.choices.is_empty() {
+            return;
+        }
+        let idx = if which == "same" {
+            info.branch % info.choices.len()
+        } else {
+            (info.branch + 1) % info.choices.len()
+        };
+        let chosen = &info.choices[idx];
+        if chosen.get("cond").is_some_and(|v| !v.is_null()) {
+            return;
+        }
+        let Some(effects) = chosen.get("effects").and_then(|v| v.as_array()) else {
+            return;
+        };
+        if effects.is_empty() {
+            return;
+        }
+        let sk_opt = crate::data::skills::skill_by_name(&info.skill_name);
+        let self_skill_record = sk_opt.as_ref().map(|sk| {
+            crate::snapshot::SelfSkillRecord {
+                power: sk.power,
+                combo: sk.combo,
+                energy_cost: sk.energy_cost,
+                element: sk.element.clone(),
+                skill_type: sk.skill_type.clone(),
+            }
+        });
+        let skill_header = sk_opt.as_ref().map(|sk| {
+            serde_json::json!({
+                "skill_type": sk.skill_type,
+                "power": sk.power,
+                "element": sk.element,
+                "combo": sk.combo,
+            })
+        });
+        let eff_team = if self.self_player() == 0 { "A" } else { "B" };
+        let opts = crate::snapshot::BuildCtxOpts {
+            team: eff_team,
+            self_idx: self.self_idx,
+            opp_idx: self.opp_idx,
+            turn: self.state.turn,
+            self_skill_record,
+            ..Default::default()
+        };
+        let ctx = crate::snapshot::build_ctx(self.state, &opts);
+        let mut sub_journal = crate::vm_exec::execute_with_skill_header(
+            &ctx,
+            effects,
+            skill_header.as_ref(),
+        );
+        sub_journal = crate::engine::VmEngine::handle_borrow(&ctx, sub_journal);
+        sub_journal = crate::engine::VmEngine::handle_redirect(sub_journal);
+        sub_journal = crate::engine::adjust_damage_in_journal(sub_journal, &ctx);
+        self.replay(&sub_journal);
     }
 
     /// py `_apply_inherit_effects_mutation`（洁癖类：离场后增益被换上的精灵继承）。
@@ -748,6 +831,10 @@ impl<'a> Replayer<'a> {
         let src = source.clone().unwrap_or_else(|| "skill".into());
         let inherent = self.trait_sourcing;
         sync_stat_buff_effect(self.sprite_mut(loc), stat, eff_steps, scope, &src, inherent, "add");
+        if eff_steps < 0 && STAGE_STATS.contains(&stat.as_str()) && matches!(target.as_str(), "sprite_opp" | "opp" | "team_opp" | "opp_team" | "enemy") {
+            let self_loc = Loc(self.self_player(), self.self_idx);
+            self.sprite_mut(self_loc).inc_counter("opp_debuff_applied_count", 1);
+        }
         // py _apply_stat_change 421：`if self.is_headless: return ""` ——
         // 以下为纯 UI 显示逻辑，MCTS 仿真模式整体跳过（stages/非 stage 两块）。
         if self.headless {
@@ -891,6 +978,80 @@ impl<'a> Replayer<'a> {
             return;
         }
 
+        // flag:"cooldown" → 写入 BattleSkill.cooldown（py replayer_stats.py 365-413）
+        if stat == "cooldown" {
+            let elem_f = element.as_deref().filter(|e| !e.is_empty());
+            let mut target_slots: Vec<usize> = Vec::new();
+            if target == "skill_opp_current" {
+                let used = self.state.turn_skills[self.opp_player()]
+                    .as_ref()
+                    .map(|ts| ts.name.clone())
+                    .unwrap_or_default();
+                if !used.is_empty() {
+                    for (si, bs) in self.state.players[loc.0].team[loc.1].skills.iter().enumerate() {
+                        if bs.name() == used {
+                            target_slots.push(si);
+                        }
+                    }
+                }
+            }
+            if target_slots.is_empty() && (skill_where.is_some() || skill_filter.is_some() || elem_f.is_some()) {
+                let ref_sid = if loc == Loc(self.self_player(), self.self_idx) { self.self_skill_id } else { None };
+                let mark_mod = self.state.globals.mark_effects.get(self.team).map(|ms| ms.iter().filter(|mk| mk.energy_mod != 0).map(|mk| mk.energy_mod * mk.stacks).sum::<i64>()).unwrap_or(0) as f64;
+                let sprite = &self.state.players[loc.0].team[loc.1];
+                for (si, bs) in sprite.skills.iter().enumerate() {
+                    let bs_elem = bs.element();
+                    let mut info = BTreeMap::new();
+                    info.insert("name".into(), Val::S(bs.name()));
+                    info.insert("energy_cost".into(), Val::I(((bs.energy_cost() as f64) - mark_mod).max(0.0) as i64));
+                    info.insert("element".into(), Val::S(bs_elem.clone()));
+                    info.insert("skill_type".into(), Val::S(bs.skill_type()));
+                    let mut ok = eval_skill_where(skill_where.as_ref(), &info);
+                    if ok {
+                        if let Some(f) = skill_filter.as_deref() {
+                            if f != "all" && !matches_skill_filter(f, bs, Some(sprite), ref_sid) {
+                                ok = false;
+                            }
+                        }
+                    }
+                    if ok {
+                        if let Some(el) = elem_f {
+                            if let Some(exp) = el.strip_prefix('!') {
+                                if bs_elem == exp { ok = false; }
+                            } else if bs_elem != el {
+                                ok = false;
+                            }
+                        }
+                    }
+                    if ok {
+                        target_slots.push(si);
+                    }
+                }
+            }
+            if target_slots.is_empty() && skill_scoped {
+                if let Some(sid) = self.self_skill_id {
+                    if let Some((spi, ssi, spos)) = self.find_skill(sid) {
+                        if spi == loc.0 && ssi == loc.1 {
+                            target_slots.push(spos);
+                        }
+                    }
+                }
+            }
+            for si in target_slots {
+                let bs = &mut self.state.players[loc.0].team[loc.1].skills[si];
+                let before = bs.cooldown;
+                match value {
+                    Val::B(true) => bs.cooldown = (*ttl).max(1),
+                    Val::B(false) => bs.cooldown = 0,
+                    _ => {
+                        let delta = m_value as i64;
+                        bs.cooldown = if delta < 0 { (before + delta).max(0) } else { delta };
+                    }
+                }
+            }
+            return;
+        }
+
         // speed_flat：速度点数通道（1 点 = 1 点）
         if stat == "speed_flat" && !skill_scoped {
             let steps = m_value as i64;
@@ -906,7 +1067,7 @@ impl<'a> Replayer<'a> {
             && SKILL_DISTRIBUTE_STATS.contains(&stat.as_str())
         {
             let mult = self.energy_cost_delta_mult(loc);
-            let delta = if stat == "energy_cost" { m_value * mult } else { m_value };
+            let delta = if stat == "energy_cost" && mode != "set_base" { m_value * mult } else { m_value };
             let n = {
                 let sprite = self.sprite_mut(loc);
                 sprite.skills.len()
@@ -916,7 +1077,17 @@ impl<'a> Replayer<'a> {
                     let sprite = self.sprite_mut(loc);
                     let bs = &mut sprite.skills[i];
                     let cur = bs.modifiers.get(stat).copied().unwrap_or(0.0);
-                    (mode_apply(cur, delta, mode), bs.name())
+                    let nv = if mode == "set_base" {
+                        let eb = bs.effective_base();
+                        match stat.as_str() {
+                            "energy_cost" => delta - eb.energy_cost as f64,
+                            "power" => delta - eb.power as f64,
+                            _ => delta,
+                        }
+                    } else {
+                        mode_apply(cur, delta, mode)
+                    };
+                    (nv, bs.name())
                 };
                 let sprite = self.sprite_mut(loc);
                 let bs = &mut sprite.skills[i];
@@ -1400,7 +1571,12 @@ impl<'a> Replayer<'a> {
     fn apply_heal(&mut self, m: &Mutation) {
         let Mutation::Heal { target, amount } = m else { return };
         let loc = self.target_loc(target);
-        self.sprite_mut(loc).heal(*amount);
+        let sp = self.sprite_mut(loc);
+        let actual = sp.heal(*amount);
+        if actual > 0 && sp.max_hp > 0 {
+            let milli = (actual * 1000) / sp.max_hp;
+            sp.inc_counter("heal_pct_milli", milli);
+        }
     }
 
     fn apply_energy_change(&mut self, m: &Mutation) {
@@ -1511,26 +1687,88 @@ impl<'a> Replayer<'a> {
         self.sprite_mut(loc).skills.extend(new_skills);
     }
 
+    fn apply_stat_random(&mut self, m: &Mutation) {
+        let Mutation::StatRandom { target, direction, layers, stats, scope, source } = m else { return };
+        if *layers <= 0 {
+            return;
+        }
+        let pool: Vec<&str> = if stats.is_empty() {
+            vec!["atk", "def", "sp_atk", "sp_def", "speed"]
+        } else {
+            stats.iter().map(|s| s.as_str()).collect()
+        };
+        let sign: i64 = if direction == "positive" { 1 } else { -1 };
+        let n = (*layers).min(256) as usize;
+        let mut order: Vec<String> = Vec::new();
+        let mut tally: BTreeMap<String, i64> = BTreeMap::new();
+        for _ in 0..n {
+            let pick = (*self.rng.choice(&pool)).to_string();
+            if !tally.contains_key(&pick) {
+                order.push(pick.clone());
+            }
+            *tally.entry(pick).or_insert(0) += sign;
+        }
+        let src = if source.is_empty() { Some("skill".to_string()) } else { Some(source.clone()) };
+        for st in order {
+            if let Some(&steps) = tally.get(&st) {
+                let sm = Mutation::StatChange {
+                    target: target.clone(),
+                    stat: st,
+                    steps,
+                    scope: scope.clone(),
+                    source: src.clone(),
+                    element: None,
+                    per_element: None,
+                    on_next: false,
+                    if_type: None,
+                    skill_filter: None,
+                    skill_where: None,
+                };
+                self.apply_stat_change(&sm);
+            }
+        }
+    }
+
     fn apply_mark_change(&mut self, m: &Mutation) {
         let Mutation::MarkChange { target_team, name, delta, action, ratio, source_abnormal } = m
         else {
             return;
         };
-        let cname = statics::canonical_mark_name(name).to_string();
+        let resolved_name = if action == "apply" && (name == "random_positive" || name == "random_negative") {
+            let mut cands: Vec<String> = if name == "random_positive" {
+                statics::positive_mark_names().to_vec()
+            } else {
+                statics::negative_mark_names().to_vec()
+            };
+            cands.sort();
+            if cands.is_empty() {
+                return;
+            }
+            self.rng.choice(&cands).clone()
+        } else {
+            name.clone()
+        };
+        let cname = statics::canonical_mark_name(&resolved_name).to_string();
         let name = &cname;
         let self_loc = Loc(self.self_player(), self.self_idx);
         match action.as_str() {
             "apply" => {
                 let category = statics::classify_mark(name).to_string();
                 let coexist = self.mark_coexist(self_loc);
+                let opp_team = self.other_team_key();
                 if target_team == "both" {
                     let own = self.team;
-                    let opp = self.other_team_key();
                     self.apply_mark_to(own, name, &category, *delta, coexist);
-                    self.apply_mark_to(opp, name, &category, *delta, coexist);
+                    self.apply_mark_to(opp_team, name, &category, *delta, coexist);
+                    if name == "星陨印记" && *delta > 0 {
+                        self.sprite_mut(self_loc).inc_counter("opp_starfall_stacks", *delta);
+                    }
                 } else {
-                    let team = if target_team == "own" { self.team } else { self.other_team_key() };
+                    let team = if target_team == "own" { self.team } else { opp_team };
                     self.apply_mark_to(team, name, &category, *delta, coexist);
+                    if team == opp_team && name == "星陨印记" && *delta > 0 {
+                        self.sprite_mut(self_loc).inc_counter("opp_starfall_stacks", *delta);
+                    }
                 }
             }
             "dispel" => {
@@ -1550,21 +1788,53 @@ impl<'a> Replayer<'a> {
                 let from_team = if team == self.team { opp_team } else { self.team };
                 let count = if *delta != 0 { *delta } else { 1 };
                 let mut moved: Option<(String, i64, String)> = None;
-                if let Some(marks) = self.state.globals.mark_effects.get_mut(from_team) {
-                    if let Some(mark) = marks.iter_mut().find(|mk| mk.name == *name && mk.stacks > 0) {
-                        let removed = mark.stacks.min(count);
-                        mark.stacks -= removed;
-                        moved = Some((mark.name.clone(), removed, mark.category.clone()));
+                if !name.is_empty() {
+                    if let Some(marks) = self.state.globals.mark_effects.get_mut(from_team) {
+                        if let Some(mark) = marks.iter_mut().find(|mk| mk.name == *name && mk.stacks > 0) {
+                            let removed = mark.stacks.min(count);
+                            mark.stacks -= removed;
+                            moved = Some((mark.name.clone(), removed, mark.category.clone()));
+                        }
+                        marks.retain(|mk| mk.stacks > 0);
                     }
-                    if let Some(ms) = self.state.globals.mark_effects.get_mut(from_team) {
-                        ms.retain(|mk| mk.stacks > 0);
+                } else {
+                    // 对齐 py replayer_field.py:236-248：pos + neg 顺序中随机偷取 1 种有层数的印记
+                    let avail_indices: Vec<usize> = self
+                        .state
+                        .globals
+                        .mark_effects
+                        .get(from_team)
+                        .map(|ms| {
+                            let mut pos_idx = Vec::new();
+                            let mut neg_idx = Vec::new();
+                            for (i, mk) in ms.iter().enumerate() {
+                                if mk.stacks > 0 {
+                                    if mk.is_positive() {
+                                        pos_idx.push(i);
+                                    } else {
+                                        neg_idx.push(i);
+                                    }
+                                }
+                            }
+                            pos_idx.extend(neg_idx);
+                            pos_idx
+                        })
+                        .unwrap_or_default();
+                    if !avail_indices.is_empty() {
+                        let pick_i = *self.rng.choice(&avail_indices);
+                        if let Some(marks) = self.state.globals.mark_effects.get_mut(from_team) {
+                            if let Some(mark) = marks.get_mut(pick_i) {
+                                let removed = mark.stacks.min(count);
+                                mark.stacks -= removed;
+                                moved = Some((mark.name.clone(), removed, mark.category.clone()));
+                            }
+                            marks.retain(|mk| mk.stacks > 0);
+                        }
                     }
                 }
-                if !name.is_empty() {
-                    if let Some((mname, removed, category)) = moved {
-                        let coexist = self.mark_coexist(self_loc);
-                        self.apply_mark_to(team, &mname, &category, removed, coexist);
-                    }
+                if let Some((mname, removed, category)) = moved {
+                    let coexist = self.mark_coexist(self_loc);
+                    self.apply_mark_to(team, &mname, &category, removed, coexist);
                 }
             }
             "convert" => {
@@ -1695,8 +1965,17 @@ impl<'a> Replayer<'a> {
             if let EffectKind::Abnormal { stacks, .. } = &mut existing.kind {
                 *stacks += delta;
             }
-            if existing.stacks() <= 0 {
+            let cur_stacks = existing.stacks();
+            if cur_stacks <= 0 {
                 sprite.active_effects.retain(|e| !(e.is_abnormal() && e.name == name));
+            } else if name == "引电" && cur_stacks >= 2 {
+                let elems = sprite.species.elements();
+                if !statics::is_element_immune(&elems, "引电") {
+                    let mult = statics::element_mult("电", &elems);
+                    let dmg = crate::damage::py_round(sprite.max_hp as f64 * 0.25 * mult).max(1);
+                    sprite.take_damage(dmg);
+                }
+                sprite.update_stacks("引电", cur_stacks - 2);
             }
             return;
         }
@@ -1738,6 +2017,15 @@ impl<'a> Replayer<'a> {
             },
         };
         sprite.active_effects.push(new_effect);
+        if name == "引电" && delta >= 2 {
+            let elems = sprite.species.elements();
+            if !statics::is_element_immune(&elems, "引电") {
+                let mult = statics::element_mult("电", &elems);
+                let dmg = crate::damage::py_round(sprite.max_hp as f64 * 0.25 * mult).max(1);
+                sprite.take_damage(dmg);
+            }
+            sprite.update_stacks("引电", delta - 2);
+        }
     }
 
     fn apply_dispel(&mut self, m: &Mutation) {
@@ -1753,11 +2041,15 @@ impl<'a> Replayer<'a> {
                 }
             }
             "negative" => {
-                if let Some(src) = source {
-                    dispel_by_source(self.sprite_mut(loc), src, false);
+                let removed = if let Some(src) = source {
+                    dispel_by_source(self.sprite_mut(loc), src, false)
                 } else {
                     let n = limit.unwrap_or(-1);
-                    self.sprite_mut(loc).dispel_negative(n);
+                    self.sprite_mut(loc).dispel_negative(n)
+                };
+                self.dispel_actuals.push(removed as i64);
+                if removed > 0 {
+                    self.sprite_mut(loc).inc_counter("self_neg_dispel_count", 1);
                 }
             }
             "abnormal" => {
@@ -1888,12 +2180,18 @@ impl<'a> Replayer<'a> {
                     }
                     let self_loc = Loc(self.self_player(), self.self_idx);
                     self.sprite_mut(self_loc).gain_energy(total_stolen);
+                    if total_stolen > 0 {
+                        self.sprite_mut(self_loc).inc_counter("energy_stolen_count", 1);
+                    }
                 } else {
                     let from_loc = self.target_loc(from_target);
                     let stolen = self.state.players[from_loc.0].team[from_loc.1].energy.min(amount);
                     self.state.players[from_loc.0].team[from_loc.1].lose_energy(stolen);
                     let self_loc = Loc(self.self_player(), self.self_idx);
                     self.sprite_mut(self_loc).gain_energy(stolen);
+                    if stolen > 0 {
+                        self.sprite_mut(self_loc).inc_counter("energy_stolen_count", 1);
+                    }
                 }
             }
             "mark" => {
@@ -2021,14 +2319,35 @@ impl<'a> Replayer<'a> {
                 self.sprite_mut(b).skills = sa;
             }
             "adjacent_skills" => {
-                let sprite = self.sprite_mut(a);
-                let n = sprite.skills.len();
-                let mut i = 0;
-                while i + 1 < n {
-                    if i % 2 == 0 {
-                        sprite.skills.swap(i, i + 1);
+                let pre_ids: Vec<u64> = {
+                    let sprite = self.sprite_mut(a);
+                    let ids: Vec<u64> = sprite.skills.iter().map(|b| b.skill_id).collect();
+                    let n = sprite.skills.len();
+                    let mut i = 0;
+                    while i + 1 < n {
+                        if i % 2 == 0 {
+                            sprite.skills.swap(i, i + 1);
+                        }
+                        i += 2;
                     }
-                    i += 2;
+                    ids
+                };
+                let moved: Vec<u64> = self.state.players[a.0].team[a.1]
+                    .skills
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, bs)| {
+                        if pre_ids.get(i).copied() != Some(bs.skill_id) {
+                            Some(bs.skill_id)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                let team_a = if a.0 == 0 { "A" } else { "B" };
+                let opp_ai = self.state.players[1 - a.0].active_index;
+                for sid in moved {
+                    self.moved_skill_positions.push((team_a, a.1, opp_ai, sid));
                 }
             }
             _ => {}
@@ -2248,12 +2567,14 @@ fn sync_state_effect(sprite: &mut Sprite, state_type: &str) {
     });
 }
 
-fn dispel_by_source(sprite: &mut Sprite, source: &str, positive_only: bool) {
+fn dispel_by_source(sprite: &mut Sprite, source: &str, positive_only: bool) -> usize {
+    let before = sprite.active_effects.len();
     sprite.active_effects.retain(|e| {
         !(e.is_stat_buff()
             && e.source == source
             && ((positive_only && e.steps() > 0) || (!positive_only && e.steps() < 0)))
     });
+    before.saturating_sub(sprite.active_effects.len())
 }
 
 /// _sync_stat_buff_effect：按 (stat_key, scope) 合并或新建 StatBuffEffect。

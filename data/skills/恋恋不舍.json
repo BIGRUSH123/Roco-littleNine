@@ -5,6 +5,47 @@
   "skill_type": "魔攻",
   "energy_cost": 4,
   "power": 110,
-  "effects": [],
+  "effects": [
+    {
+      "when": {
+        "cond": "and",
+        "conditions": [
+          {
+            "cond": "compare",
+            "q": "counter",
+            "of": "sprite_self",
+            "name": "opp_debuff_applied_count",
+            "op": "gte",
+            "value": 3
+          },
+          {
+            "cond": "compare",
+            "q": "counter",
+            "of": "sprite_self",
+            "name": "恋恋不舍_已强化",
+            "op": "lt",
+            "value": 1
+          }
+        ]
+      },
+      "then": [
+        {
+          "op": "counter",
+          "target": "sprite_self",
+          "key": "恋恋不舍_已强化",
+          "mode": "set",
+          "value": 1
+        },
+        {
+          "op": "power_mod",
+          "target": "skill_off_0",
+          "attr": "power",
+          "delta": 30,
+          "scope": "permanent",
+          "source": "恋恋不舍"
+        }
+      ]
+    }
+  ],
   "description": "✦造成魔伤，使敌方获得至少3次减益后，本技能威力永久+30。"
 }

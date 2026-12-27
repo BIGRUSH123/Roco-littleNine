@@ -73,18 +73,21 @@ pub struct SelfSkillRecord {
 /// 【活缓存引用】——ctx 构建后的变化对后续读取可见；rust 需在使用点
 /// 借助 `refresh_live_effects` 重取以镜像该语义。
 pub fn sprite_effects_summary(sprite: &crate::battle_state::Sprite)
-    -> (IMap, IMap, bool, bool, i64)
+    -> (IMap, IMap, bool, bool, i64, i64)
 {    let mut stages: IMap = BTreeMap::new();
     let mut abnormals: IMap = BTreeMap::new();
     let mut charging = false;
     let mut charged = false;
     let mut positive = 0i64;
+    let mut negative = 0i64;
     for e in &sprite.active_effects {
         match &e.kind {
             EffectKind::StatBuff { stat_key, steps, .. } => {
                 *stages.entry(stat_key.clone()).or_insert(0) += *steps;
                 if *steps > 0 {
                     positive += 1;
+                } else if *steps < 0 {
+                    negative += 1;
                 }
             }
             EffectKind::Abnormal { stacks, .. } => {
@@ -100,7 +103,7 @@ pub fn sprite_effects_summary(sprite: &crate::battle_state::Sprite)
             _ => {}
         }
     }
-    (stages, abnormals, charging, charged, positive)
+    (stages, abnormals, charging, charged, positive, negative)
 }
 
 /// _collect_skill_summary：(elements, counts, energy_sum, zero_cost)。
@@ -210,7 +213,7 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
     let hp_self_max = ss.max_hp;
     let hp_self_ratio = if hp_self_max > 0 { hp_self as f64 / hp_self_max as f64 } else { 0.0 };
     let elements_self: Vec<String> = ss.species.elements();
-    let (stat_stages_self, abnormal_stacks_self, is_charging_self, charged_self, positive_self) =
+    let (stat_stages_self, abnormal_stacks_self, is_charging_self, charged_self, positive_self, negative_self) =
         sprite_effects_summary(ss);
     let (skill_elements_self, skill_element_counts_self, skills_energy_sum_self, zero_cost_self) =
         skill_summary(ss);
@@ -220,7 +223,7 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
     let hp_opp_max = os.max_hp;
     let hp_opp_ratio = if hp_opp_max > 0 { hp_opp as f64 / hp_opp_max as f64 } else { 0.0 };
     let elements_opp: Vec<String> = os.species.elements();
-    let (stat_stages_opp, abnormal_stacks_opp, is_charging_opp, charged_opp, positive_opp) =
+    let (stat_stages_opp, abnormal_stacks_opp, is_charging_opp, charged_opp, positive_opp, negative_opp) =
         sprite_effects_summary(os);
     let (skill_elements_opp, skill_element_counts_opp, skills_energy_sum_opp, _zc_opp) =
         skill_summary(os);
@@ -328,13 +331,24 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         }
     }
 
-    // 全场异常层数合计
+    // 全场异常层数合计（对齐 py battle.py:900：self_sprite + opp_player.active）
     let mut abnormal_stacks_battle: IMap = BTreeMap::new();
     for (k, v) in &abnormal_stacks_self {
         *abnormal_stacks_battle.entry(k.clone()).or_insert(0) += v;
     }
-    for (k, v) in &abnormal_stacks_opp {
-        *abnormal_stacks_battle.entry(k.clone()).or_insert(0) += v;
+    let opp_active_idx = state.players[opp_pi].active_index;
+    if o.opp_idx == opp_active_idx {
+        for (k, v) in &abnormal_stacks_opp {
+            *abnormal_stacks_battle.entry(k.clone()).or_insert(0) += v;
+        }
+    } else if let Some(oa) = state.players[opp_pi].team.get(opp_active_idx) {
+        for e in &oa.active_effects {
+            if let crate::battle_state::EffectKind::Abnormal { stacks, .. } = e.kind {
+                if stacks != 0 {
+                    *abnormal_stacks_battle.entry(e.name.clone()).or_insert(0) += stacks;
+                }
+            }
+        }
     }
 
     // ── 事件上下文 ──
@@ -422,6 +436,7 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         abnormal_count_self: abnormal_stacks_self.values().sum(),
         abnormal_stacks_self,
         positive_count_self: positive_self,
+        negative_count_self: negative_self,
         first_action_self: ss.first_action,
         first_action_battle_self: ss.first_action_battle,
         charged_self,
@@ -450,6 +465,7 @@ pub fn build_ctx(state: &BattleState, o: &BuildCtxOpts) -> Ctx {
         abnormal_count_opp: abnormal_stacks_opp.values().sum(),
         abnormal_stacks_opp,
         positive_count_opp: positive_opp,
+        negative_count_opp: negative_opp,
         charged_opp,
         skill_elements_opp,
         skill_element_counts_opp,

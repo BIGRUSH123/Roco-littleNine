@@ -691,7 +691,7 @@ class SkillResolver:
                     s.locked_turns = 0
                     events.append(f'{s.name} 禁足解除')
 
-        events += globals_.weather_turn_effects(all_sprites)
+        events += globals_.weather_turn_effects(all_sprites, sprites_by_team=sprites)
         globals_.tick_weather()
         events += globals_.mark_turn_end_effects(sprites)
 

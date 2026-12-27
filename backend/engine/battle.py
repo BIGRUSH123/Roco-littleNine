@@ -493,6 +493,7 @@ class BattleVMEngine:
         from backend.vm.journal import (
             AbnormalChange,
             Damage,
+            Dispel,
             EnergyChange,
             Heal,
             ModifierInjection,
@@ -508,6 +509,7 @@ class BattleVMEngine:
             "post_abnormal_apply",
             "post_positive_change",
             "post_heal",
+            "post_dispel",
         )
         if not registry.has_any_candidates(mutation_triggers):
             return []
@@ -562,6 +564,11 @@ class BattleVMEngine:
                 if _is_positive_modifier(m):
                     trigger = "post_positive_change"
                     ctx.event.positive_changed_of = "sprite_self" if m.target in ("sprite_self",) else "sprite_opp"
+            elif isinstance(m, Dispel):
+                if getattr(replayer, "_dispel_actual", {}).get(id(m), 0) > 0:
+                    trigger = "post_dispel"
+                    ctx.event.dispel_what = m.what
+                    ctx.event.dispel_target = "sprite_self" if m.target in ("sprite_self", "self") else "sprite_opp"
 
             if trigger and trigger not in fired:
                 fired.add(trigger)
@@ -608,6 +615,8 @@ class BattleVMEngine:
         """
         if not self.registry.has_candidates(trigger):
             return []
+        if species_lookup is None and battle is not None:
+            species_lookup = getattr(battle, "lookup_species_by_number", None)
         replayer = JournalReplayer(
             self_sprite, opp_sprite, globals_, self.registry, team=team,
             species_lookup=species_lookup,
@@ -755,13 +764,16 @@ class BattleVMEngine:
                     and obs.owner_sprite_id == owner_id
                     and obs.owner_skill_id == owner_skill_id):
                 return  # already registered
+        explicit_listen = mutation.listen
+        listen = frozenset(explicit_listen) if explicit_listen else infer_triggers(mutation.cond)
         self.registry.register(Observer(
             cond=mutation.cond,
             then=mutation.then,  # Pass raw dict list; _index() will compile it
             scope=mutation.scope,
             name=mutation.name or "",
             source="counter",
-            listen=infer_triggers(mutation.cond),
+            listen=listen,
+            once=bool(getattr(mutation, "once", False)),
             threshold=mutation.threshold,
             reset_on_fire=mutation.reset_on_fire,
             reset=getattr(mutation, "reset", ""),

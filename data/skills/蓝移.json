@@ -5,6 +5,25 @@
   "skill_type": "魔攻",
   "energy_cost": 4,
   "power": 110,
-  "effects": [],
+  "effects": [
+    {
+      "when": {
+        "cond": "compare",
+        "q": "counter",
+        "of": "sprite_self",
+        "name": "opp_starfall_stacks",
+        "op": "gte",
+        "value": 4
+      },
+      "then": [
+        {
+          "op": "mark",
+          "target": "team_opp",
+          "name": "星陨印记",
+          "stacks": 1
+        }
+      ]
+    }
+  ],
   "description": "✦造成魔伤，使敌方获得至少4层星陨后，每次使用本技能可使敌方获得1层星陨。"
 }

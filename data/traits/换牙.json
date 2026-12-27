@@ -2,5 +2,27 @@
   "id": 200331,
   "name": "换牙",
   "description": "驱散1次自己的减益后，获得物攻永久+50%。（最多触发1次）",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_dispel",
+      "once": true,
+      "scope": "permanent",
+      "cond": {
+        "cond": "on_dispel",
+        "of": "sprite_self",
+        "what": "negative"
+      },
+      "then": [
+        {
+          "op": "stat_stage",
+          "target": "sprite_self",
+          "stat": "atk",
+          "steps": 5,
+          "scope": "permanent",
+          "source": "换牙"
+        }
+      ]
+    }
+  ]
 }

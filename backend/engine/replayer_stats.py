@@ -330,6 +330,8 @@ class StatsReplayerMixin:
         self._sync_stat_buff_effect(sprite, m.stat, steps, m.scope,
                                     m.source or "skill",
                                     is_inherent=self._trait_sourcing)
+        if steps < 0 and m.target in _OPP_TARGET_ALIASES and m.stat in _STAGE_STATS:
+            self.self.inc_counter("opp_debuff_applied_count", 1)
         # ── 以下为纯 UI 显示逻辑，MCTS 仿真模式跳过 ──
         if self.is_headless:
             return ""
@@ -800,6 +802,11 @@ class StatsReplayerMixin:
             return "" if self.is_headless else f"{sprite.name} 驱散 {n} 增益"
         elif m.what == "negative":
             n = self._dispel_by_source(sprite, m.source, positive_only=False) if m.source else sprite.dispel_negative(m.limit if m.limit else -1)
+            if n > 0:
+                if not hasattr(self, "_dispel_actual"):
+                    self._dispel_actual = {}
+                self._dispel_actual[id(m)] = n
+                sprite.inc_counter("self_neg_dispel_count", 1)
             return "" if self.is_headless else f"{sprite.name} 驱散 {n} 减益"
         elif m.what == "abnormal":
             if m.name == '萌化' and self._species_lookup is not None and sprite._moe_position > 0:
@@ -1037,11 +1044,15 @@ class StatsReplayerMixin:
                     if not self.is_headless:
                         names.append(f"{s.name}({s_stolen})")
                 self.self.gain_energy(total_stolen)
+                if total_stolen > 0:
+                    self.self.inc_counter("energy_stolen_count", 1)
                 return "" if self.is_headless else f"{self.self.name} 偷取 {total_stolen}E from {', '.join(names)}"
             target = self._target_sprite(m.from_target)
             stolen = min(target.energy, amount)
             target.lose_energy(stolen)
             self.self.gain_energy(stolen)
+            if stolen > 0:
+                self.self.inc_counter("energy_stolen_count", 1)
             return "" if self.is_headless else f"{self.self.name} 偷取 {stolen}E from {target.name}"
         elif m.what == "mark":
             from_team_key = self._target_team(m.from_target, default_opp=True)

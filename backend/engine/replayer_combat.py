@@ -119,6 +119,8 @@ class CombatReplayerMixin:
     def _apply_heal(self, m: Heal) -> str:
         sprite = self._target_sprite(m.target)
         actual = sprite.heal(m.amount)
+        if actual > 0 and sprite.max_hp > 0:
+            sprite.inc_counter("heal_pct_milli", actual * 1000 // sprite.max_hp)
         return "" if self.is_headless else f"{sprite.name} +{actual}HP"
 
     def _apply_energy_change(self, m: EnergyChange) -> str:

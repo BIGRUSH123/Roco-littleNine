@@ -17,12 +17,15 @@ pub struct Observer {
     pub source: String,
     /// 触发点列表；空 = 全部触发
     pub listen: Vec<String>,
+    pub once: bool,
     pub threshold: i64,
     pub reset_on_fire: bool,
     /// owner：(team_key, sprite_index)；None = 无主（全局）
     pub owner: Option<(&'static str, usize)>,
     pub owner_skill_id: Option<u64>,
     pub hit_count: i64,
+    pub fired_once: bool,
+    pub reg_seq: u64,
     /// 注册时 source 已注入 then 的效果树（_bake_inject_source 语义）
     pub source_baked: bool,
 }
@@ -30,6 +33,25 @@ pub struct Observer {
 impl Observer {
     pub fn eval_cond(&self, ctx: &Ctx) -> Result<bool, ()> {
         crate::cond::eval_one(ctx, &self.cond)
+    }
+
+    /// 与 Python Observer.hit() 完全一致：支持 once、threshold 与 reset_on_fire。
+    pub fn hit(&mut self) -> bool {
+        if self.once {
+            if self.fired_once {
+                return false;
+            }
+            self.fired_once = true;
+            return true;
+        }
+        self.hit_count += 1;
+        if self.hit_count >= self.threshold {
+            if self.reset_on_fire {
+                self.hit_count = 0;
+            }
+            return true;
+        }
+        false
     }
 }
 
@@ -87,11 +109,12 @@ pub fn prepare_then(then: &[J], source: &str, scope: &str, listen: &[String]) ->
 #[derive(Debug, Clone, Default)]
 pub struct ObserverRegistry {
     pub observers: Vec<Observer>,
+    pub next_seq: u64,
 }
 
 impl ObserverRegistry {
     pub fn new() -> Self {
-        ObserverRegistry { observers: Vec::new() }
+        ObserverRegistry { observers: Vec::new(), next_seq: 0 }
     }
 
     pub fn has_candidates(&self, trigger: &str) -> bool {
@@ -119,7 +142,18 @@ impl ObserverRegistry {
         if is_post && !obs.then.is_empty() {
             bake_inject_scope(&mut obs.then, &obs.scope);
         }
+        obs.reg_seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
         self.observers.push(obs);
+    }
+
+    /// 按 reg_seq 在真实注册表中递增命中计数并返回是否达到触发阈值。
+    pub fn hit_by_seq(&mut self, reg_seq: u64) -> bool {
+        if let Some(obs) = self.observers.iter_mut().find(|o| o.reg_seq == reg_seq) {
+            obs.hit()
+        } else {
+            false
+        }
     }
 
     /// 候选：listen 匹配 + owner 过滤（owner=None 时返回全部候选，

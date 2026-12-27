@@ -265,6 +265,7 @@ def build_ctx(
         charged_self,
         positive_count_self,
     ) = _extract_sprite_effects(ss)
+    negative_count_self = _extract_negative_count(ss)
 
     (
         skill_elements_self,
@@ -293,6 +294,7 @@ def build_ctx(
         charged_opp,
         positive_count_opp,
     ) = _extract_sprite_effects(os)
+    negative_count_opp = _extract_negative_count(os)
     (
         skill_elements_opp,
         skill_element_counts_opp,
@@ -469,6 +471,7 @@ def build_ctx(
         abnormal_count_self=sum(abnormal_stacks_self.values()),
         abnormal_stacks_self=abnormal_stacks_self,
         positive_count_self=positive_count_self,
+        negative_count_self=negative_count_self,
         first_action_self=ss.first_action,
         first_action_battle_self=ss.first_action_battle,
         charged_self=charged_self,
@@ -503,6 +506,7 @@ def build_ctx(
         abnormal_count_opp=sum(abnormal_stacks_opp.values()),
         abnormal_stacks_opp=abnormal_stacks_opp,
         positive_count_opp=positive_count_opp,
+        negative_count_opp=negative_count_opp,
         charged_opp=charged_opp,
         skill_elements_opp=skill_elements_opp,
         skill_element_counts_opp=skill_element_counts_opp,
@@ -611,13 +615,45 @@ def fill_extended_registers(ctx: Ctx, self_sprite, opp_sprite, globals_,
     # BattleSkill.name 已按巧变/借用/打断口径解析。
     if self_skill is not None:
         ctx.skill_name_self = getattr(self_skill, "name", "") or ""
+    # 自身/敌方减益条数（Cython build_ctx 不认识这两个字段，在此补齐）
+    if self_sprite is not None:
+        if hasattr(self_sprite, "get_effects_snapshot"):
+            ctx.negative_count_self = int(self_sprite.get_effects_snapshot().get("negative", 0))
+        else:
+            from backend.vm.effect import StatBuffEffect as _SBE
+            ctx.negative_count_self = sum(
+                1 for e in getattr(self_sprite, "active_effects", ())
+                if isinstance(e, _SBE) and e.steps < 0
+            )
+    if opp_sprite is not None:
+        if hasattr(opp_sprite, "get_effects_snapshot"):
+            ctx.negative_count_opp = int(opp_sprite.get_effects_snapshot().get("negative", 0))
+        else:
+            from backend.vm.effect import StatBuffEffect as _SBE
+            ctx.negative_count_opp = sum(
+                1 for e in getattr(opp_sprite, "active_effects", ())
+                if isinstance(e, _SBE) and e.steps < 0
+            )
     return ctx
 
 
 # ── Internal helpers ──
 
+def _extract_negative_count(sprite: Sprite) -> int:
+    """返回精灵当前的减益条数（与 _extract_sprite_effects 分离以兼容 snapshot_cy.pyd 5 元组 ABI）。"""
+    if hasattr(sprite, '_cached_negative'):
+        if getattr(sprite, '_effects_dirty', False):
+            sprite._rebuild_effects_cache()
+        return int(sprite._cached_negative)
+    from backend.vm.effect import StatBuffEffect
+    return sum(
+        1 for e in getattr(sprite, 'active_effects', ())
+        if isinstance(e, StatBuffEffect) and e.steps < 0
+    )
+
+
 def _extract_sprite_effects(sprite: Sprite) -> tuple[dict[str, int], dict[str, int], bool, bool, int]:
-    """返回 {stages, abnormals, charging, charged, positive}。
+    """返回 (stages, abnormals, charging, charged, positive)。
 
     优先使用 Sprite 增量维护的 O(1) 缓存；若 sprite 不含缓存接口
     （测试或其他调用方），回退到 O(N) 遍历。

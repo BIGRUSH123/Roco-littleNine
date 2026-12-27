@@ -215,7 +215,8 @@ pub fn augment_with_header(effects: &[J], skill: Option<&J>) -> Vec<J> {
         let mut v = effects.to_vec();
         let mut hit = serde_json::Map::new();
         hit.insert("op".into(), J::String("hit".into()));
-        hit.insert("power".into(), J::from(power));
+        // 对齐 Python InjectHitPass：隐含 HitOp 的威力走 Query("power_self")（含技能级修正 & 重放时取当前技能威力）
+        hit.insert("power".into(), serde_json::json!({"q": "power_base", "of": "skill_off_0"}));
         hit.insert("type".into(), J::String(skill_type.to_string()));
         if let Some(el) = sk.get("element") {
             hit.insert("element".into(), el.clone());
@@ -1177,6 +1178,7 @@ fn op_count_inner(ctx: &Ctx, e: &J, from_observer: bool) -> Option<Vec<Mutation>
         }
         _ => return None,
     };
+    let once = e.get("once").and_then(|v| v.as_bool()).unwrap_or(false);
     Some(vec![Mutation::CounterRegister {
         name: Some(name),
         cond: cond.cloned(),
@@ -1186,6 +1188,7 @@ fn op_count_inner(ctx: &Ctx, e: &J, from_observer: bool) -> Option<Vec<Mutation>
         },
         scope: get_str(e, "scope", "persistent")?.to_string(),
         listen,
+        once,
         threshold,
         reset_on_fire,
     }])

@@ -97,6 +97,7 @@ VALID_STATS = frozenset({
     "combo", "combo_current", "combo_mult",
     "abnormal_count", "abnormal_stacks",
     "positive_count",
+    "negative_count",
     "mark_count",
     "times_entered", "times_left",
     "elements_used_count",

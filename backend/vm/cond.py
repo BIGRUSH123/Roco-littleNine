@@ -241,6 +241,7 @@ CONDITION_TRIGGERS: dict[str, frozenset[str]] = {
     "on_positive_changed":     frozenset({"post_positive_change"}),
     "on_energy_changed":       frozenset({"post_energy_change"}),
     "on_heal":                 frozenset({"post_heal"}),
+    "on_dispel":               frozenset({"post_dispel"}),
     # Turn boundaries
     "turn_end":                frozenset({"turn_end"}),
     "turn_start":              frozenset({"turn_start"}),
@@ -462,6 +463,10 @@ COND_EVAL = {
         ctx.event.heal_of == cond.get("of", "sprite_self")
         and ctx.heal_delta_self > 0
     ),
+    "on_dispel": lambda ctx, cond: (
+        ctx.event.dispel_target == cond.get("of", "sprite_self")
+        and (not cond.get("what") or ctx.event.dispel_what == cond.get("what"))
+    ),
 
     # ── Turn boundaries ──
     "turn_end": lambda ctx, cond: ctx.event.turn_end,
@@ -635,6 +640,7 @@ _TRAIT_PATH_MAP: dict[str, str] = {
     "first_action_battle": "first_action_battle_self",
     "self.charged": "charged_self",
     "self.positive_count": "positive_count_self",
+    "self.negative_count": "negative_count_self",
     "self.abnormal_count": "abnormal_count_self",
     "self.fainted": "self_koed",
     "self.just_entered": "just_entered",
@@ -645,6 +651,7 @@ _TRAIT_PATH_MAP: dict[str, str] = {
     "target.hp_ratio": "hp_opp_ratio",
     "target.max_hp": "hp_opp_max",
     "target.positive_count": "positive_count_opp",
+    "target.negative_count": "negative_count_opp",
     "target.abnormal_count": "abnormal_count_opp",
     "target.fainted": "self_koed",
     # Skill
