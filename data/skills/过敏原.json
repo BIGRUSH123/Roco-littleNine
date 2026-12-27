@@ -3,7 +3,7 @@
   "name": "过敏原",
   "element": "毒",
   "skill_type": "魔攻",
-  "power": 35,
+  "power": 40,
   "energy_cost": 3,
   "combo": 1,
   "description": "✦造成魔伤，1连击，若敌方有中毒效果，本次技能连击数+2。",

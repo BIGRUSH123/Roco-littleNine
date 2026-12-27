@@ -1,0 +1,11 @@
+{
+  "id": 7170380,
+  "name": "灵扰",
+  "element": "幽",
+  "skill_type": "物攻",
+  "energy_cost": 3,
+  "power": 25,
+  "combo": 3,
+  "effects": [],
+  "description": "✦造成物伤，3连击。偷取敌方能量至少1次后，本技能连击数永久+1。"
+}

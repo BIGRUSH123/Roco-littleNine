@@ -1,0 +1,10 @@
+{
+  "id": 7160440,
+  "name": "恋恋不舍",
+  "element": "萌",
+  "skill_type": "魔攻",
+  "energy_cost": 4,
+  "power": 110,
+  "effects": [],
+  "description": "✦造成魔伤，使敌方获得至少3次减益后，本技能威力永久+30。"
+}

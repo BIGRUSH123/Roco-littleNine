@@ -1,0 +1,9 @@
+{
+  "id": 7100360,
+  "name": "咒火",
+  "element": "龙",
+  "skill_type": "状态",
+  "energy_cost": 3,
+  "effects": [],
+  "description": "✦蓄力，自己获得2层龙噬印记。"
+}

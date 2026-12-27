@@ -1,0 +1,11 @@
+{
+  "id": 7030640,
+  "name": "果粒",
+  "element": "草",
+  "skill_type": "魔攻",
+  "energy_cost": 3,
+  "power": 45,
+  "combo": 2,
+  "effects": [],
+  "description": "✦造成魔伤，2连击。"
+}

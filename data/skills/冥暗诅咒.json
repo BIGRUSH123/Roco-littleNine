@@ -1,0 +1,9 @@
+{
+  "id": 7170370,
+  "name": "冥暗诅咒",
+  "element": "幽",
+  "skill_type": "状态",
+  "energy_cost": 2,
+  "effects": [],
+  "description": "✦敌方失去5能量，且下回合末回复3能量，应对防御：下回合不回复能量。"
+}

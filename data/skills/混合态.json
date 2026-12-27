@@ -1,0 +1,9 @@
+{
+  "id": 7190540,
+  "name": "混合态",
+  "element": "幻",
+  "skill_type": "状态",
+  "energy_cost": 1,
+  "effects": [],
+  "description": "✦敌方获得随机10层属性减益。"
+}

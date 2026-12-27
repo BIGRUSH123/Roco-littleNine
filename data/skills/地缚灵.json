@@ -1,0 +1,9 @@
+{
+  "id": 7170390,
+  "name": "地缚灵",
+  "element": "幽",
+  "skill_type": "状态",
+  "energy_cost": 2,
+  "effects": [],
+  "description": "✦敌方获得双防-70%，若敌方本回合更换精灵，敌方额外获得速度-50。"
+}

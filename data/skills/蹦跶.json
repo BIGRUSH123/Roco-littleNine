@@ -3,7 +3,7 @@
   "name": "蹦跶",
   "element": "萌",
   "skill_type": "魔攻",
-  "power": 110,
+  "power": 95,
   "energy_cost": 3,
   "description": "✦造成魔伤，自己有减益时本技能能耗-1，选择：自己获得萌化或解除萌化。",
   "effects": [

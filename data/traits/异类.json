@@ -1,7 +1,7 @@
 {
   "id": 20199,
   "name": "异类",
-  "description": "携带的翼系攻击技能获得选择：能耗+1，攻击时吸血50%。",
+  "description": "携带的翼系攻击技能获得选择：能耗+1，攻击时吸血100%。",
   "effects": [
     {
       "op": "observer",
@@ -33,7 +33,7 @@
                   "op": "mult_mod",
                   "target": "skill_off_0",
                   "attr": "life_drain",
-                  "value": 0.5,
+                  "value": 1.0,
                   "mode": "add"
                 }
               ]

@@ -3,7 +3,7 @@
   "name": "透镜实验",
   "element": "光",
   "skill_type": "物攻",
-  "power": 115,
+  "power": 100,
   "energy_cost": 4,
   "counter": "状态",
   "choices": [

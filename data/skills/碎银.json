@@ -1,0 +1,10 @@
+{
+  "id": 7080480,
+  "name": "碎银",
+  "element": "地",
+  "skill_type": "魔攻",
+  "energy_cost": 10,
+  "power": 170,
+  "effects": [],
+  "description": "✦造成魔伤，消耗至少10能量后，本技能能耗永久-5。"
+}

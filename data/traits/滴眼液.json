@@ -1,7 +1,7 @@
 {
   "id": 20200,
   "name": "滴眼液",
-  "description": "天气为雨天时，使用水系攻击技能时吸血50%。",
+  "description": "天气为雨天时，使用水系攻击技能时吸血100%。",
   "effects": [
     {
       "op": "observer",
@@ -25,7 +25,7 @@
           "op": "mult_mod",
           "target": "sprite_self",
           "attr": "life_drain",
-          "value": 0.5
+          "value": 1.0
         }
       ]
     }

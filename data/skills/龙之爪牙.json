@@ -1,0 +1,11 @@
+{
+  "id": 7100390,
+  "name": "龙之爪牙",
+  "element": "龙",
+  "skill_type": "物攻",
+  "energy_cost": 3,
+  "power": 25,
+  "combo": 5,
+  "effects": [],
+  "description": "✦蓄力，造成物伤，5连击。"
+}

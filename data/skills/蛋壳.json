@@ -1,0 +1,9 @@
+{
+  "id": 7021290,
+  "name": "蛋壳",
+  "element": "普通",
+  "skill_type": "防御",
+  "energy_cost": 2,
+  "effects": [],
+  "description": "✦减伤60%，应对攻击：驱散敌方所有增益。"
+}

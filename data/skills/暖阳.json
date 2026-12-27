@@ -3,7 +3,7 @@
   "name": "暖阳",
   "element": "火",
   "skill_type": "物攻",
-  "power": 70,
+  "power": 65,
   "energy_cost": 2,
   "effects": [
     {
@@ -33,7 +33,7 @@
         "q": "counter",
         "of": "sprite_self",
         "name": "暖阳蓄能",
-        "scale": 40
+        "scale": 60
       }
     },
     {
@@ -45,5 +45,5 @@
       "needs": "counter"
     }
   ],
-  "description": "✦造成物伤，每使用1次其他火系技能，威力永久+40，使用本技能后重置。"
+  "description": "✦造成物伤，每使用1次其他火系技能，威力永久+60，使用本技能后重置。"
 }

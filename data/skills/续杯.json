@@ -1,0 +1,9 @@
+{
+  "id": 7050560,
+  "name": "续杯",
+  "element": "水",
+  "skill_type": "状态",
+  "energy_cost": 2,
+  "effects": [],
+  "description": "✦自己获得双攻+50%，本技能能耗每-1，额外获得50%。"
+}

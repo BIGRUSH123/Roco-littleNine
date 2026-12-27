@@ -1,0 +1,9 @@
+{
+  "id": 7110480,
+  "name": "重启",
+  "element": "电",
+  "skill_type": "状态",
+  "energy_cost": 0,
+  "effects": [],
+  "description": "✦本回合和下个回合的结束时，自己返场。"
+}

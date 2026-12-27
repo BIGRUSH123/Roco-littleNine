@@ -1,0 +1,9 @@
+{
+  "id": 7130380,
+  "name": "夏蛰",
+  "element": "虫",
+  "skill_type": "状态",
+  "energy_cost": 4,
+  "effects": [],
+  "description": "✦己方队伍获得2次随机奉献，应对防御：获得所有种类的奉献各1次。"
+}

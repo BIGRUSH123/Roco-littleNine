@@ -1,0 +1,10 @@
+{
+  "id": 7030650,
+  "name": "维管束重构",
+  "element": "草",
+  "skill_type": "魔攻",
+  "energy_cost": 4,
+  "power": 110,
+  "effects": [],
+  "description": "✦造成魔伤，自己累计回复至少40%生命后，每次使用本技能可回复3能量。"
+}

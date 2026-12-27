@@ -1,0 +1,9 @@
+{
+  "id": 7080490,
+  "name": "矿物置换",
+  "element": "地",
+  "skill_type": "状态",
+  "energy_cost": 1,
+  "effects": [],
+  "description": "✦自己获得魔攻+120%和3回合禁足。"
+}

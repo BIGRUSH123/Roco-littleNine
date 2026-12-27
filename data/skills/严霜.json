@@ -1,0 +1,9 @@
+{
+  "id": 7090480,
+  "name": "严霜",
+  "element": "冰",
+  "skill_type": "状态",
+  "energy_cost": 4,
+  "effects": [],
+  "description": "✦敌方获得8层冻结。"
+}

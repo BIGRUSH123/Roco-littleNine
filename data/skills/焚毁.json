@@ -14,7 +14,7 @@
     {
       "op": "mult_mod",
       "target": "sprite_self",
-      "attr": "atk",
+      "attr": "sp_atk",
       "mode": "add",
       "value": {
         "q": "mark_count",
@@ -23,5 +23,5 @@
       }
     }
   ],
-  "description": "✦造成魔伤，驱散敌方所有印记，每驱散1层，获得物攻+20%。"
+  "description": "✦造成魔伤，驱散敌方所有印记，每驱散1层，获得魔攻+20%。"
 }
