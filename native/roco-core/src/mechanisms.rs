@@ -333,7 +333,7 @@ pub fn refresh(state: &mut BattleState, _engine: &mut VmEngine, rng: &mut PyRand
                     declarations.push((src.clone(), sc.clone(), pl.clone(), opp_pi, opp_ai, "aura_both"));
                 }
             }
-            let mut live_keys: BTreeSet<String> = BTreeSet::new();
+            let mut live_keys: BTreeSet<(String, String, String)> = BTreeSet::new();
             for (source, scope, payload, owner_pi, owner_si, prefix) in declarations {
                 let stat = payload.get("stat").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let count_name = payload.get("count").and_then(|v| v.as_str()).unwrap_or("");
@@ -344,10 +344,10 @@ pub fn refresh(state: &mut BattleState, _engine: &mut VmEngine, rng: &mut PyRand
                     continue;
                 };
                 let per_unit = payload.get("per_unit").and_then(|v| v.as_i64()).unwrap_or(1);
-                let key = format!("{}:{}:{}", prefix, source, stat);
+                let key = (prefix.to_string(), source.clone(), stat.clone());
                 live_keys.insert(key.clone());
                 let want = per_unit * cnt;
-                let applied = state.players[pi].team[si].counters.get(&key).copied().unwrap_or(0);
+                let applied = state.players[pi].team[si].aura_applied.get(&key).copied().unwrap_or(0);
                 if want == applied {
                     continue;
                 }
@@ -367,36 +367,36 @@ pub fn refresh(state: &mut BattleState, _engine: &mut VmEngine, rng: &mut PyRand
                     skill_filter: None,
                     skill_where: None,
                 }]);
-                state.players[pi].team[si].counters.insert(key, want);
+                if want != 0 {
+                    state.players[pi].team[si].aura_applied.insert(key, want);
+                } else {
+                    state.players[pi].team[si].aura_applied.remove(&key);
+                }
             }
-            let stale: Vec<(String, i64)> = state.players[pi].team[si]
-                .counters
+            let stale: Vec<((String, String, String), i64)> = state.players[pi].team[si]
+                .aura_applied
                 .iter()
-                .filter(|(k, v)| **v != 0 && (k.starts_with("aura:") || k.starts_with("aura_both:")) && !live_keys.contains(k.as_str()))
+                .filter(|(k, _)| !live_keys.contains(*k))
                 .map(|(k, v)| (k.clone(), *v))
                 .collect();
-            for (k, v) in stale {
-                if k.starts_with("aura_both:") && !state.players[pi].team[si].is_fainted() {
-                    let mut parts = k.splitn(3, ':');
-                    let _ = parts.next();
-                    if let (Some(src), Some(st)) = (parts.next(), parts.next()) {
-                        let mut replayer = Replayer::new(state, team, si, opp_ai, None, rng);
-                        replayer.replay(&[Mutation::StatChange {
-                            target: "sprite_self".into(),
-                            stat: st.to_string(),
-                            steps: -v,
-                            scope: "battlefield".into(),
-                            source: Some(if src.is_empty() { "aura".into() } else { src.to_string() }),
-                            element: None,
-                            per_element: None,
-                            on_next: false,
-                            if_type: None,
-                            skill_filter: None,
-                            skill_where: None,
-                        }]);
-                    }
+            for ((prefix, src, st), v) in stale {
+                if v != 0 && prefix == "aura_both" && !state.players[pi].team[si].is_fainted() {
+                    let mut replayer = Replayer::new(state, team, si, opp_ai, None, rng);
+                    replayer.replay(&[Mutation::StatChange {
+                        target: "sprite_self".into(),
+                        stat: st.clone(),
+                        steps: -v,
+                        scope: "battlefield".into(),
+                        source: Some(if src.is_empty() { "aura".into() } else { src.clone() }),
+                        element: None,
+                        per_element: None,
+                        on_next: false,
+                        if_type: None,
+                        skill_filter: None,
+                        skill_where: None,
+                    }]);
                 }
-                state.players[pi].team[si].counters.insert(k, 0);
+                state.players[pi].team[si].aura_applied.remove(&(prefix, src, st));
             }
         }
     }

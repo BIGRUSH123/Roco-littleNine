@@ -156,7 +156,7 @@ def test_mark_kinds_aura_tracks_battlefield():
     battle.player_b.active.clear_effects("battlefield")
     mechanisms.refresh(battle)
     assert _steps(a, "sp_atk") == 0
-    assert a.counters.get("aura:和弦共振:sp_atk", 0) == 0
+    assert a.aura_applied.get(("aura", "和弦共振", "sp_atk"), 0) == 0
 
 
 def test_positive_kinds_aura():

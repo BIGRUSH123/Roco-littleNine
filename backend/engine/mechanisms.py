@@ -277,7 +277,7 @@ def refresh(battle: Battle) -> None:
             )
             shared_decls = opp_both_decls if is_active else []
 
-            live_keys: set[str] = set()
+            live_keys: set[tuple[str, str, str]] = set()
             for e, owner_sp, prefix in (
                 [(e, sprite, "aura") for e in own_decls]
                 + [(e, opp_active, "aura_both") for e in shared_decls]
@@ -287,33 +287,32 @@ def refresh(battle: Battle) -> None:
                 src_fn = COUNT_SOURCES.get(payload.get("count", ""))
                 if not stat or src_fn is None:
                     continue
-                key = f"{prefix}:{e.source}:{stat}"
+                key = (prefix, e.source, stat)
                 live_keys.add(key)
                 want = int(payload.get("per_unit", 1)) * int(
                     src_fn(battle, owner_sp, payload.get("count_params")))
-                applied = sprite.counters.get(key, 0)
+                applied = sprite.aura_applied.get(key, 0)
                 if want == applied:
                     continue
                 _replay(battle, team, sprite, [StatChange(
                     target="sprite_self", stat=stat, steps=want - applied,
                     scope=e.scope or "battlefield", source=e.source or "aura",
                 )])
-                sprite.counters[key] = want
+                if want:
+                    sprite.aura_applied[key] = want
+                else:
+                    sprite.aura_applied.pop(key, None)
 
             # 声明已消失（离场/驱散/对方离场）但追踪仍在 → 归零；对方赋予的 aura_both 需主动回退步数
-            counters = sprite.counters
-            if counters:
-                for key, val in list(counters.items()):
-                    if not val or not key or key[0] != 'a' or key in live_keys:
+            aura_applied = sprite.aura_applied
+            if aura_applied:
+                for key, val in list(aura_applied.items()):
+                    if key in live_keys:
                         continue
-                    if key.startswith("aura_both:"):
-                        if not sprite.is_fainted:
-                            parts = key.split(":", 2)
-                            if len(parts) == 3:
-                                _replay(battle, team, sprite, [StatChange(
-                                    target="sprite_self", stat=parts[2], steps=-val,
-                                    scope="battlefield", source=parts[1] or "aura",
-                                )])
-                        counters[key] = 0
-                    elif key.startswith("aura:"):
-                        counters[key] = 0
+                    prefix, src, stat = key
+                    if val and prefix == "aura_both" and not sprite.is_fainted:
+                        _replay(battle, team, sprite, [StatChange(
+                            target="sprite_self", stat=stat, steps=-val,
+                            scope="battlefield", source=src or "aura",
+                        )])
+                    aura_applied.pop(key, None)

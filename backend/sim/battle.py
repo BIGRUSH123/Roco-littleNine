@@ -337,6 +337,7 @@ class Battle(BattleMechanicsMixin):
                     "charged_idx": getattr(sprite, '_charged_skill_index', -1),
                     "charged_ref": getattr(sprite, '_charged_skill_ref', None),
                     "counters": getattr(sprite, 'counters', {}).copy(),
+                    "aura_applied": getattr(sprite, 'aura_applied', {}).copy(),
                     "first_action": sprite.first_action,
                     "first_action_battle": sprite.first_action_battle,
                     "locked_turns": getattr(sprite, 'locked_turns', 0),
@@ -493,6 +494,8 @@ class Battle(BattleMechanicsMixin):
                 sprite._charged_skill_index = s["charged_idx"]
                 sprite._charged_skill_ref = s.get("charged_ref")
                 sprite.counters = s["counters"].copy()
+                if "aura_applied" in s:
+                    sprite.aura_applied = s["aura_applied"].copy()
                 sprite.first_action = s["first_action"]
                 sprite.first_action_battle = s["first_action_battle"]
                 sprite.locked_turns = s["locked_turns"]

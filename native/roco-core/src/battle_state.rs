@@ -484,6 +484,9 @@ pub struct Sprite {
     pub entry_turn: i64,
     #[serde(default)]
     pub counters: IMap,
+    /// 光环已应用步数内部追踪（键：(prefix, source, stat)，与业务 counters 分离）
+    #[serde(skip)]
+    pub aura_applied: BTreeMap<(String, String, String), i64>,
     #[serde(default = "default_true2")]
     pub first_action: bool,
     #[serde(default = "default_true2")]
@@ -1027,11 +1030,7 @@ impl Sprite {
                 matches!(&e.kind, EffectKind::Grant { mechanism, .. } if mechanism == "aura")
             });
             if !has_aura {
-                for (k, v) in self.counters.iter_mut() {
-                    if k.starts_with("aura:") {
-                        *v = 0;
-                    }
-                }
+                self.aura_applied.retain(|(prefix, _, _), _| prefix != "aura");
             }
         }
         let mod_scopes = self.mod_scopes.clone();
@@ -1735,6 +1734,7 @@ impl BattleState {
                     active_effects: vec![],
                     entry_turn: 0,
                     counters: BTreeMap::new(),
+                    aura_applied: BTreeMap::new(),
                     first_action: true,
                     first_action_battle: true,
                     pending_return: false,

@@ -79,6 +79,8 @@ class Sprite:
 
     # 通用计数器（"每使用N次技能" / "每受到N次伤害" / "每入场N次" 等）
     counters: dict[str, int] = field(default_factory=dict)
+    # 光环已应用步数内部追踪（键：(prefix, source, stat)，与业务 counters 分离）
+    aura_applied: dict[tuple[str, str, str], int] = field(default_factory=dict)
 
     # 迸发判定：进场后第一次行动
     first_action: bool = True
@@ -400,9 +402,7 @@ class Sprite:
             from backend.vm.effect import GrantEffect
             for e in old_effects:
                 if getattr(e, 'scope', '') in scopes and isinstance(e, GrantEffect) and e.mechanism == "aura":
-                    key = f"aura:{e.source}:{e.payload.get('stat', '')}"
-                    if self.counters.get(key):
-                        self.counters[key] = 0
+                    self.aura_applied.pop(("aura", e.source, e.payload.get('stat', '')), None)
         # 清除不可见 modifier（_mod_scopes 中记录的 key）
         for mod_key, mod_scope in list(self._mod_scopes.items()):
             if mod_scope == scope or (scope in ('battlefield', 'turn') and mod_scope == 'aura'):
