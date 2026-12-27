@@ -4,6 +4,29 @@
   "element": "水",
   "skill_type": "状态",
   "energy_cost": 2,
-  "effects": [],
+  "effects": [
+    {
+      "op": "stat_stage",
+      "target": "sprite_self",
+      "stat": "atk",
+      "steps": {
+        "q": "energy_cost_reduction",
+        "of": "skill_off_0",
+        "scale": 5,
+        "offset": 5
+      }
+    },
+    {
+      "op": "stat_stage",
+      "target": "sprite_self",
+      "stat": "sp_atk",
+      "steps": {
+        "q": "energy_cost_reduction",
+        "of": "skill_off_0",
+        "scale": 5,
+        "offset": 5
+      }
+    }
+  ],
   "description": "✦自己获得双攻+50%，本技能能耗每-1，额外获得50%。"
 }

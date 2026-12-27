@@ -4,6 +4,23 @@
   "element": "电",
   "skill_type": "状态",
   "energy_cost": 0,
-  "effects": [],
+  "effects": [
+    {
+      "op": "return",
+      "target": "sprite_self",
+      "needs": "turn_end"
+    },
+    {
+      "op": "defer",
+      "turns": 1,
+      "at": "turn_end",
+      "then": [
+        {
+          "op": "return",
+          "target": "sprite_self"
+        }
+      ]
+    }
+  ],
   "description": "✦本回合和下个回合的结束时，自己返场。"
 }

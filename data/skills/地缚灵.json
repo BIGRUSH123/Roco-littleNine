@@ -4,6 +4,32 @@
   "element": "幽",
   "skill_type": "状态",
   "energy_cost": 2,
-  "effects": [],
+  "effects": [
+    {
+      "op": "stat_stage",
+      "target": "sprite_opp",
+      "stat": "def",
+      "steps": -7
+    },
+    {
+      "op": "stat_stage",
+      "target": "sprite_opp",
+      "stat": "sp_def",
+      "steps": -7
+    },
+    {
+      "when": {
+        "cond": "opp_switched"
+      },
+      "then": [
+        {
+          "op": "stat_stage",
+          "target": "sprite_opp",
+          "stat": "speed",
+          "steps": -5
+        }
+      ]
+    }
+  ],
   "description": "✦敌方获得双防-70%，若敌方本回合更换精灵，敌方额外获得速度-50。"
 }

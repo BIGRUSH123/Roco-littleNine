@@ -6,6 +6,18 @@
   "energy_cost": 3,
   "power": 25,
   "combo": 5,
-  "effects": [],
+  "effects": [
+    {
+      "when": {
+        "cond": "charged"
+      },
+      "then": [],
+      "else": [
+        {
+          "op": "charge"
+        }
+      ]
+    }
+  ],
   "description": "✦蓄力，造成物伤，5连击。"
 }

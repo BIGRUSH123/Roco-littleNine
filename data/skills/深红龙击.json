@@ -5,6 +5,27 @@
   "skill_type": "物攻",
   "energy_cost": 5,
   "power": 115,
-  "effects": [],
+  "effects": [
+    {
+      "op": "observer",
+      "scope": "persistent",
+      "cond": {
+        "cond": "is_charging"
+      },
+      "then": [
+        {
+          "op": "power_mod",
+          "target": "sprite_self",
+          "skill_where": {
+            "name": "深红龙击"
+          },
+          "attr": "energy_cost",
+          "delta": -2,
+          "scope": "permanent",
+          "source": "深红龙击"
+        }
+      ]
+    }
+  ],
   "description": "✦造成物伤。自己每进入1次蓄力状态，本技能能耗永久-2。"
 }

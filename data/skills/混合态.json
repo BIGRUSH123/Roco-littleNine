@@ -4,6 +4,15 @@
   "element": "幻",
   "skill_type": "状态",
   "energy_cost": 1,
-  "effects": [],
+  "effects": [
+    {
+      "op": "stat_random",
+      "target": "sprite_opp",
+      "direction": "negative",
+      "layers": 10,
+      "scope": "battlefield",
+      "source": "混合态"
+    }
+  ],
   "description": "✦敌方获得随机10层属性减益。"
 }

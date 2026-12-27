@@ -2,5 +2,34 @@
   "id": 280039,
   "name": "深层侵蚀",
   "description": "使用技能后，敌方获得中毒，获得层数等于中毒印记层数的2倍。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_skill",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "compare",
+        "q": "mark_stacks",
+        "of": "team_opp",
+        "name": "中毒印记",
+        "op": "gte",
+        "value": 1
+      },
+      "then": [
+        {
+          "op": "abnormal",
+          "target": "sprite_opp",
+          "name": "中毒",
+          "stacks": {
+            "q": "mark_stacks",
+            "of": "team_opp",
+            "name": "中毒印记",
+            "scale": 2
+          },
+          "scope": "persistent",
+          "source": "深层侵蚀"
+        }
+      ]
+    }
+  ]
 }

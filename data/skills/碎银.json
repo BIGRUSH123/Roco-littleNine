@@ -5,6 +5,53 @@
   "skill_type": "魔攻",
   "energy_cost": 10,
   "power": 170,
-  "effects": [],
+  "effects": [
+    {
+      "op": "observer",
+      "scope": "persistent",
+      "cond": {
+        "cond": "and",
+        "conditions": [
+          {
+            "cond": "skill_use"
+          },
+          {
+            "cond": "trait_path",
+            "path": "self.counters[energy_spent]",
+            "op": "gte",
+            "value": 10
+          },
+          {
+            "cond": "compare",
+            "q": "counter",
+            "of": "sprite_self",
+            "name": "碎银_已减费",
+            "op": "lt",
+            "value": 1
+          }
+        ]
+      },
+      "then": [
+        {
+          "op": "counter",
+          "target": "sprite_self",
+          "key": "碎银_已减费",
+          "mode": "set",
+          "value": 1
+        },
+        {
+          "op": "power_mod",
+          "target": "sprite_self",
+          "skill_where": {
+            "name": "碎银"
+          },
+          "attr": "energy_cost",
+          "delta": -5,
+          "scope": "permanent",
+          "source": "碎银"
+        }
+      ]
+    }
+  ],
   "description": "✦造成魔伤，消耗至少10能量后，本技能能耗永久-5。"
 }

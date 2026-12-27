@@ -4,6 +4,59 @@
   "element": "虫",
   "skill_type": "状态",
   "energy_cost": 4,
-  "effects": [],
-  "description": "✦己方队伍获得2次随机奉献，应对防御：获得所有种类的奉献各1次。"
+  "effects": [
+    {
+      "when": {
+        "cond": "counter_succeeded"
+      },
+      "then": [
+        {
+          "op": "devotion",
+          "target": "team_own",
+          "name": "连击数+1",
+          "value": 1,
+          "mode": "add"
+        },
+        {
+          "op": "devotion",
+          "target": "team_own",
+          "name": "能耗-2",
+          "value": 1,
+          "mode": "add"
+        },
+        {
+          "op": "devotion",
+          "target": "team_own",
+          "name": "中毒两层",
+          "value": 1,
+          "mode": "add"
+        },
+        {
+          "op": "devotion",
+          "target": "team_own",
+          "name": "威力+20",
+          "value": 1,
+          "mode": "add"
+        },
+        {
+          "op": "devotion",
+          "target": "team_own",
+          "name": "10%吸血",
+          "value": 1,
+          "mode": "add"
+        }
+      ],
+      "else": [
+        {
+          "op": "devotion",
+          "target": "team_own",
+          "name": "random",
+          "value": 2,
+          "mode": "add"
+        }
+      ]
+    }
+  ],
+  "description": "✦己方队伍获得2次随机奉献，应对防御：获得所有种类的奉献各1次。",
+  "counter": "防御"
 }

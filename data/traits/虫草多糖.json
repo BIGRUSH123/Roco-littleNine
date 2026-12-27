@@ -2,5 +2,43 @@
   "id": 200336,
   "name": "虫草多糖",
   "description": "草系技能获得1次随机奉献，虫系技能使敌方获得1层寄生。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_skill",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "skill_use",
+        "element": "草"
+      },
+      "then": [
+        {
+          "op": "devotion",
+          "target": "team_own",
+          "name": "random",
+          "value": 1,
+          "mode": "add"
+        }
+      ]
+    },
+    {
+      "op": "observer",
+      "listen": "post_skill",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "skill_use",
+        "element": "虫"
+      },
+      "then": [
+        {
+          "op": "abnormal",
+          "target": "sprite_opp",
+          "name": "寄生",
+          "stacks": 1,
+          "scope": "persistent",
+          "source": "虫草多糖"
+        }
+      ]
+    }
+  ]
 }

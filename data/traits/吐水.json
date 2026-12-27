@@ -2,5 +2,47 @@
   "id": 200326,
   "name": "吐水",
   "description": "使用技能水弹后，敌方获得双攻+10%，双防-10%。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_skill",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "trait_path",
+        "path": "skill",
+        "op": "eq",
+        "value": "水弹"
+      },
+      "then": [
+        {
+          "op": "stat_stage",
+          "target": "sprite_opp",
+          "stat": "atk",
+          "steps": 1,
+          "source": "吐水"
+        },
+        {
+          "op": "stat_stage",
+          "target": "sprite_opp",
+          "stat": "sp_atk",
+          "steps": 1,
+          "source": "吐水"
+        },
+        {
+          "op": "stat_stage",
+          "target": "sprite_opp",
+          "stat": "def",
+          "steps": -1,
+          "source": "吐水"
+        },
+        {
+          "op": "stat_stage",
+          "target": "sprite_opp",
+          "stat": "sp_def",
+          "steps": -1,
+          "source": "吐水"
+        }
+      ]
+    }
+  ]
 }

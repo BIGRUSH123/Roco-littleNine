@@ -4,6 +4,18 @@
   "element": "地",
   "skill_type": "状态",
   "energy_cost": 1,
-  "effects": [],
+  "effects": [
+    {
+      "op": "stat_stage",
+      "target": "sprite_self",
+      "stat": "sp_atk",
+      "steps": 12
+    },
+    {
+      "op": "lock",
+      "target": "sprite_self",
+      "turns": 3
+    }
+  ],
   "description": "✦自己获得魔攻+120%和3回合禁足。"
 }

@@ -2,5 +2,33 @@
   "id": 200339,
   "name": "幸福铃音",
   "description": "天气为霞光梦境时，回合结束时敌方获得3层寄生。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "turn_end",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "and",
+        "conditions": [
+          {
+            "cond": "turn_end"
+          },
+          {
+            "cond": "weather_is",
+            "weather": "霞光梦境"
+          }
+        ]
+      },
+      "then": [
+        {
+          "op": "abnormal",
+          "target": "sprite_opp",
+          "name": "寄生",
+          "stacks": 3,
+          "scope": "persistent",
+          "source": "幸福铃音"
+        }
+      ]
+    }
+  ]
 }

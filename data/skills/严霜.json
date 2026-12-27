@@ -4,6 +4,14 @@
   "element": "冰",
   "skill_type": "状态",
   "energy_cost": 4,
-  "effects": [],
+  "effects": [
+    {
+      "op": "abnormal",
+      "target": "sprite_opp",
+      "name": "冻结",
+      "stacks": 8,
+      "scope": "persistent"
+    }
+  ],
   "description": "✦敌方获得8层冻结。"
 }

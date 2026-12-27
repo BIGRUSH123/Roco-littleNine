@@ -4,6 +4,12 @@
   "element": "萌",
   "skill_type": "状态",
   "energy_cost": 7,
-  "effects": [],
+  "effects": [
+    {
+      "op": "weather",
+      "weather": "霞光梦境",
+      "turns": 8
+    }
+  ],
   "description": "✦将天气改为霞光梦境，持续8回合。"
 }

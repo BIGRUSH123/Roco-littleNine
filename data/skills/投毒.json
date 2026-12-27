@@ -5,6 +5,55 @@
   "skill_type": "物攻",
   "energy_cost": 3,
   "power": 90,
-  "effects": [],
+  "effects": [
+    {
+      "op": "observer",
+      "scope": "persistent",
+      "cond": {
+        "cond": "on_abnormal_applied",
+        "of": "sprite_opp",
+        "name": "中毒"
+      },
+      "then": [
+        {
+          "op": "counter",
+          "target": "sprite_self",
+          "key": "投毒_中毒次数",
+          "mode": "add",
+          "delta": 1
+        }
+      ]
+    },
+    {
+      "when": {
+        "cond": "and",
+        "conditions": [
+          {
+            "cond": "compare",
+            "q": "counter",
+            "of": "sprite_self",
+            "name": "投毒_中毒次数",
+            "op": "gte",
+            "value": 2
+          },
+          {
+            "cond": "have",
+            "what": "abnormal",
+            "of": "sprite_opp",
+            "name": "中毒"
+          }
+        ]
+      },
+      "then": [
+        {
+          "op": "power_mod",
+          "target": "skill_off_0",
+          "feeds": "power",
+          "attr": "power",
+          "delta": 25
+        }
+      ]
+    }
+  ],
   "description": "✦造成物伤，使敌方获得至少2次中毒后，每次使用本技能攻击中毒目标时威力+25。"
 }

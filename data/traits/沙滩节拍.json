@@ -2,5 +2,27 @@
   "id": 200333,
   "name": "沙滩节拍",
   "description": "使用水系技能后，下次行动草系技能能耗-3。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_skill",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "skill_use",
+        "element": "水"
+      },
+      "then": [
+        {
+          "op": "power_mod",
+          "target": "sprite_self",
+          "element": "草",
+          "attr": "energy_cost",
+          "delta": -3,
+          "on_next": true,
+          "scope": "battlefield",
+          "source": "沙滩节拍"
+        }
+      ]
+    }
+  ]
 }

@@ -2,5 +2,39 @@
   "id": 200325,
   "name": "旧玩具",
   "description": "己方精灵每使用过1个不同系别的技能，自己入场时获得双攻+10%。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_entry",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "sprite_entered",
+        "of": "sprite_self"
+      },
+      "then": [
+        {
+          "op": "stat_stage",
+          "target": "sprite_self",
+          "stat": "atk",
+          "steps": {
+            "q": "elements_used_count",
+            "of": "sprite_self"
+          },
+          "scope": "battlefield",
+          "source": "旧玩具"
+        },
+        {
+          "op": "stat_stage",
+          "target": "sprite_self",
+          "stat": "sp_atk",
+          "steps": {
+            "q": "elements_used_count",
+            "of": "sprite_self"
+          },
+          "scope": "battlefield",
+          "source": "旧玩具"
+        }
+      ]
+    }
+  ]
 }

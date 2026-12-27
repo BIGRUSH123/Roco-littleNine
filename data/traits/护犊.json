@@ -2,5 +2,45 @@
   "id": 200332,
   "name": "护犊",
   "description": "队伍中存在被萌化的精灵时，自己获得双防+50%。",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "listen": "post_entry",
+      "scope": "battlefield",
+      "cond": {
+        "cond": "and",
+        "conditions": [
+          {
+            "cond": "sprite_entered",
+            "of": "sprite_self"
+          },
+          {
+            "cond": "compare",
+            "q": "moe_stacks",
+            "of": "team_own",
+            "op": "gte",
+            "value": 1
+          }
+        ]
+      },
+      "then": [
+        {
+          "op": "stat_stage",
+          "target": "sprite_self",
+          "stat": "def",
+          "steps": 5,
+          "scope": "battlefield",
+          "source": "护犊"
+        },
+        {
+          "op": "stat_stage",
+          "target": "sprite_self",
+          "stat": "sp_def",
+          "steps": 5,
+          "scope": "battlefield",
+          "source": "护犊"
+        }
+      ]
+    }
+  ]
 }

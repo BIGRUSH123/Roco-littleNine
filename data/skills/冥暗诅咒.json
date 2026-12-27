@@ -4,6 +4,35 @@
   "element": "幽",
   "skill_type": "状态",
   "energy_cost": 2,
-  "effects": [],
-  "description": "✦敌方失去5能量，且下回合末回复3能量，应对防御：下回合不回复能量。"
+  "effects": [
+    {
+      "op": "energize",
+      "target": "sprite_opp",
+      "delta": -5
+    },
+    {
+      "when": {
+        "cond": "not",
+        "condition": {
+          "cond": "counter_succeeded"
+        }
+      },
+      "then": [
+        {
+          "op": "defer",
+          "turns": 1,
+          "at": "turn_end",
+          "then": [
+            {
+              "op": "energize",
+              "target": "sprite_opp",
+              "delta": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "description": "✦敌方失去5能量，且下回合末回复3能量，应对防御：下回合不回复能量。",
+  "counter": "防御"
 }

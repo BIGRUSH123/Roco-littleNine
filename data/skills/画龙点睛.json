@@ -4,6 +4,66 @@
   "element": "龙",
   "skill_type": "状态",
   "energy_cost": 1,
-  "effects": [],
+  "effects": [
+    {
+      "op": "observer",
+      "scope": "persistent",
+      "cond": {
+        "cond": "is_charging"
+      },
+      "then": [
+        {
+          "op": "counter",
+          "target": "sprite_self",
+          "key": "画龙点睛_蓄力",
+          "mode": "add",
+          "delta": 1
+        }
+      ]
+    },
+    {
+      "when": {
+        "cond": "or",
+        "conditions": [
+          {
+            "cond": "charged"
+          },
+          {
+            "cond": "compare",
+            "q": "counter",
+            "of": "sprite_self",
+            "name": "画龙点睛_蓄力",
+            "op": "gte",
+            "value": 2
+          }
+        ]
+      },
+      "then": [
+        {
+          "op": "stat_stage",
+          "target": "sprite_self",
+          "stat": "atk",
+          "steps": 8
+        },
+        {
+          "op": "stat_stage",
+          "target": "sprite_self",
+          "stat": "sp_atk",
+          "steps": 8
+        },
+        {
+          "op": "stat_stage",
+          "target": "sprite_self",
+          "stat": "speed",
+          "steps": 3
+        }
+      ],
+      "else": [
+        {
+          "op": "charge"
+        }
+      ]
+    }
+  ],
   "description": "✦蓄力，自己获得双攻+80%和速度+30。任意方式蓄力2次后，本技能不再需要蓄力。"
 }

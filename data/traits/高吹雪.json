@@ -2,5 +2,37 @@
   "id": 200335,
   "name": "高吹雪",
   "description": "使敌方获得10层冻结后，天气变为暴风雪，持续5回合。（最多触发1次）",
-  "effects": []
+  "effects": [
+    {
+      "op": "observer",
+      "once": true,
+      "listen": "post_abnormal_apply",
+      "scope": "persistent",
+      "cond": {
+        "cond": "and",
+        "conditions": [
+          {
+            "cond": "on_abnormal_applied",
+            "of": "sprite_opp",
+            "name": "冻结"
+          },
+          {
+            "cond": "compare",
+            "q": "abnormal_stacks",
+            "of": "sprite_opp",
+            "name": "冻结",
+            "op": "gte",
+            "value": 10
+          }
+        ]
+      },
+      "then": [
+        {
+          "op": "weather",
+          "weather": "暴风雪",
+          "turns": 5
+        }
+      ]
+    }
+  ]
 }
