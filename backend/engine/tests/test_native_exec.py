@@ -70,6 +70,8 @@ RUST_TO_PY = {
     "replace_skill": "ReplaceSkill",
     "skill_rotate": "SkillRotate",
     "starfall_trigger": "StarfallTrigger",
+    "level_change": "LevelChange",
+    "dice_roll": "DiceRoll",
 }
 
 

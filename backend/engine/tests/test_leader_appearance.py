@@ -99,7 +99,8 @@ def test_leader_form_cannot_evolve_again(factory):
     battle._resolve_item("A")
     assert sprite.species.name == before
 
-    from backend.ai.search.mcts import ITEM_ACTION_IDX, ITEM_VARIANT_ACTION_BASE, get_valid_actions
+    from backend.ai.search.mcts import ITEM_ACTION_IDX, get_valid_actions
+    from backend.common.constants import ITEM_VARIANT_ACTION_BASE
     _, mask = get_valid_actions(p1, battle)
     assert mask[ITEM_ACTION_IDX] == 0
     assert mask[ITEM_VARIANT_ACTION_BASE:].sum() == 0

@@ -14,9 +14,10 @@ from __future__ import annotations
 import json
 import random
 import time
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any
 
 import numpy as np
 
@@ -29,8 +30,8 @@ from backend.ai.teambuilder.encoding import (
     sample_team_from_pruning_table,
 )
 from backend.ai.training.ppo.rust_env import (
-    _RustSpirePolicyDriver,
     _build_ppo_spec_from_matchup,
+    _RustSpirePolicyDriver,
     ensure_rust_spire_vocabs,
 )
 from backend.ai.training.ppo.rust_selfplay_hook import _build_spec_from_teams
@@ -161,7 +162,7 @@ def _evaluate_batch_probs(
             raise ValueError("Invalid SpireBattleNet batch value output")
         return np.asarray(probs, dtype=np.float64)
     probs_rows = []
-    for st, mk in zip(states, masks):
+    for st, mk in zip(states, masks, strict=False):
         val, pr = evaluator.evaluate(st, mk)
         if not np.isfinite(val):
             raise ValueError("Invalid SpireBattleNet value output")
@@ -517,8 +518,7 @@ def sample_matchup_dataset(
                 num_games=games_per_matchup,
                 seed=seed * 10000 + existing_rows + i,
             )
-            for t in tasks:
-                yield t
+            yield from tasks
 
     with out.open("a", encoding="utf-8") as f:
         def _on_game_done(mid: int, score_a: float, turns: int) -> None:

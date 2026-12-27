@@ -16,7 +16,6 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from backend.ai.teambuilder.encoding import (
     SKILL_CONT_DIM,

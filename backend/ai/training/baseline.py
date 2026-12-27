@@ -24,6 +24,19 @@ def preserve_initial_baseline(model, checkpoints_dir: str) -> tuple[Path, bool]:
             os.link(temporary, destination)
         except FileExistsError:
             return destination, False
+        except PermissionError:
+            # Windows policies/sandboxes may disallow hardlinks; fall back to
+            # exclusive creation (O_CREAT|O_EXCL), which also never overwrites.
+            try:
+                out_fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                return destination, False
+            try:
+                with os.fdopen(out_fd, "wb") as dst, open(temporary, "rb") as src:
+                    dst.write(src.read())
+            except Exception:
+                destination.unlink(missing_ok=True)
+                raise
         return destination, True
     finally:
         Path(temporary).unlink(missing_ok=True)

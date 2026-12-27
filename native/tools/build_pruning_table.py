@@ -31,7 +31,6 @@ from backend.ai.datasets.build_from_reference import (  # noqa: E402
     legal_bloodlines,
 )
 from backend.ai.datasets.meta_teams import (  # noqa: E402
-    _bloodline_skill_names,
     load_meta_teams,
     resolve_entry_name,
 )

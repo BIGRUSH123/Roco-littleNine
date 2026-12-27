@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from backend.sim.traits import get_trait
 from backend.vm.cond import compile_cond
 from backend.vm.damage import calc_damage as _vm_damage
 from backend.vm.effect import AbnormalEffect

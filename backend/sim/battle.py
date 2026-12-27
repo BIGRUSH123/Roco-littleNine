@@ -9,14 +9,13 @@ import contextlib
 import itertools
 import random
 from contextlib import suppress
-from copy import copy
 from typing import TYPE_CHECKING
 
 from backend.common.constants import DEFAULT_LIVES
 
 # 巧变（morph）与机制（mechanisms）——引擎侧通用服务（模块级 import 无环）
 from backend.engine import mechanisms, morph
-from backend.vm.effect import AbnormalEffect, StatBuffEffect, StateEffect
+from backend.vm.effect import AbnormalEffect
 from backend.vm.ir_skill import ChargeOp, CompiledSkill, WhenBlock, WhenBranch
 
 from .action import Action
@@ -30,8 +29,6 @@ from .pipeline import TurnPipeline
 from .resolver import SkillResolver
 from .round_record import ActionRecord, RoundRecord
 from .round_record import _action_short as _rr_action_short
-from .traits import dispatch_entry, dispatch_leave
-from .traits.trait_engine import fire_hook_first
 
 if TYPE_CHECKING:
     from .agent import Agent

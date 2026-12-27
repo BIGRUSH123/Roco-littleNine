@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from backend.ai.datasets.meta_teams import _bloodline_skill_names, resolve_entry_name
+from backend.ai.datasets.meta_teams import resolve_entry_name
 from backend.ai.datasets.pruning_table import pruned_skills_with_bloodline
 from backend.ai.datasets.sprite_random_pool import SPRITE_RANDOM_POOL
 from backend.common.constants import BLOODLINES, STAT_KEYS
@@ -379,7 +379,6 @@ def perturb_team_from_pruning_table(
         elif mode == "bloodline":
             t_entry = table["sprites"][nm]
             new_bl = rng.choice(t_entry["bloodlines"])
-            old_bl = str(sp_entry.get("bloodline", "") or "")
             sp_entry["bloodline"] = new_bl
             # 若原技能含旧血脉独占技，则替换为新血脉下合法技能
             allowed = set(pruned_skills_with_bloodline(table, nm, new_bl))

@@ -173,7 +173,7 @@ def test_crn_cultivation_sampler_and_delta_verify_smoke(tmp_path):
         num_envs=4,
     )
     assert stats["written"] == 2
-    rows = [json.loads(l) for l in out_jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [json.loads(line) for line in out_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(rows) == 2
     assert rows[0]["kind"] == "cultivation_pair"
     assert abs((rows[0]["wr_mut"] - rows[0]["wr_base"]) - rows[0]["delta_wr"]) < 1e-4
