@@ -135,11 +135,18 @@ LOCKED_BLOODLINES: frozenset[str] = frozenset(['污染', '奇异'])
 
 
 # ═══════════════════════════════════════════════
-# AI 动作空间布局（NUM_ACTIONS = 22）
-#   0-9  技能    10-14 换宠    15 聚能
-#   16   愿力
+# AI 动作空间布局（NUM_ACTIONS = 33）
+#   0-9   技能（分支 0 / 默认效果）
+#   10-14 换宠
+#   15    聚能（分支 0 / 默认 +5E）
+#   16    愿力 / 普通道具
 #   17-21 进化之力的首领形态槽位（玩家选择目标形态，如圣光/圣水/圣火/圣草迪莫）
+#   22-31 技能分支 1（含 choices 的「二选一」技能第 2 效果）
+#   32    聚能分支 1（如「长久保存制法」授予的聚能附加分支）
 # ═══════════════════════════════════════════════
 
 ITEM_VARIANT_SLOTS: int = 5
 ITEM_VARIANT_ACTION_BASE: int = 17
+SKILL_BRANCH1_SLOTS: int = 10
+SKILL_BRANCH1_ACTION_BASE: int = 22
+GATHER_BRANCH1_ACTION_IDX: int = 32

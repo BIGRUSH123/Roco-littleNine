@@ -572,7 +572,7 @@ def test_end_to_end_report_with_ci_side_bias_contrast_and_losses(sim_factory: Si
     pairs, suite_manifest = build_benchmark_suites(
         sim_factory,
         suites=("meta_mirror", "ood_random"),
-        pairs_per_suite=1,
+        pairs_per_suite=2,
         roster_seed=303,
         game_seed=404,
         team_size=3,
@@ -589,7 +589,7 @@ def test_end_to_end_report_with_ci_side_bias_contrast_and_losses(sim_factory: Si
         include_pool_matrix=True,
         baseline_name="max_damage",
         workers=1,
-        max_turns=25,
+        max_turns=60,
         dump_losses=2,
         progress=False,
     )
@@ -836,8 +836,8 @@ def test_meta_teams_strict_holdout_isolation_and_perturbed_suite(sim_factory: Si
     all_teams = load_meta_teams()
     train_teams = load_meta_teams(split="train")
     holdout_teams = load_meta_teams(split="holdout")
-    assert len(all_teams) == 61
-    assert len(train_teams) == 53
+    assert len(all_teams) == 72
+    assert len(train_teams) == 64
     assert len(holdout_teams) == 8
     assert len(train_teams) + len(holdout_teams) == len(all_teams)
     train_names = {t["name"] for t in train_teams}

@@ -33,6 +33,7 @@ def main() -> None:
         if not name:
             continue
         form = str(data.get("form", "")).strip()
+        appearance = str(data.get("appearance", "")).strip()
         number = str(data.get("number", "")).strip()
         attrs = data.get("attributes", [])
         if not isinstance(attrs, list):
@@ -43,6 +44,7 @@ def main() -> None:
         entry = {
             "name": name,
             "form": form,
+            "appearance": appearance,
             "number": number,
             "hp": int(data.get("hp", 0)),
             "atk": int(data.get("atk", 0)),

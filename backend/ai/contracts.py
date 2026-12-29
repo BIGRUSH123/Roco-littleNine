@@ -18,8 +18,9 @@ if TYPE_CHECKING:
 # 动作合法性掩码：float32 一维数组（1.0=合法，0.0=非法），长度与对应动作空间一致。
 ActionMask: TypeAlias = Any
 
-# AlphaZero / MCTS 默认动作空间大小（技能0-9 + 换宠10-14 + 聚能15 + 愿力16 + 首领形态17-21）
-AZ_NUM_ACTIONS = 22
+# AlphaZero / MCTS / Spire 统一动作空间大小
+# （技能0-9 + 换宠10-14 + 聚能15 + 愿力16 + 首领形态17-21 + 技能分支1 22-31 + 聚能分支1 32）
+AZ_NUM_ACTIONS = 33
 
 
 @runtime_checkable

@@ -46,12 +46,26 @@ def factory():
 
 @pytest.fixture(scope="module")
 def pool_buckets():
-    """运行时角色分桶：输出前 6 + 坦度前 6（互不重复）。"""
-    roles = _sprite_roles(SimFactory(), dict(SPRITE_RANDOM_POOL))
+    """运行时角色分桶：输出前 6 + 坦度前 6（按图鉴编号互不重复）。"""
+    sf = SimFactory()
+    roles = _sprite_roles(sf, dict(SPRITE_RANDOM_POOL))
     info = roles["info"]
-    atk = sorted(roles["attackers"], key=lambda n: -info[n]["offense"])[:6]
-    tank = [n for n in sorted(roles["tanks"], key=lambda n: -info[n]["bulk"])
-            if n not in atk][:6]
+    seen_nums: set[str] = set()
+
+    def _pick_unique(candidates: list[str], limit: int) -> list[str]:
+        out: list[str] = []
+        for n in candidates:
+            num = sf.sprite_db.get(n).number
+            if num in seen_nums:
+                continue
+            seen_nums.add(num)
+            out.append(n)
+            if len(out) == limit:
+                break
+        return out
+
+    atk = _pick_unique(sorted(roles["attackers"], key=lambda n: -info[n]["offense"]), 6)
+    tank = _pick_unique(sorted(roles["tanks"], key=lambda n: -info[n]["bulk"]), 6)
     if len(atk) < 6 or len(tank) < 6:
         pytest.skip("精灵池不足 12 只，跳过 BC 管线测试")
     return {"attack": atk, "tank": tank}
@@ -125,9 +139,16 @@ def test_leader_form_entries_are_fielded_as_base_form(factory):
 
     # 未指定的血脉由改写补成「首领」（否则局内无法变身）
     # 同队其他槽位要避开 罗隐 的编号——同编号是同一只精灵，不能带两只
-    boss_number = factory.sprite_db.get("罗隐").number
-    fillers = [n for n in SPRITE_RANDOM_POOL
-               if factory.sprite_db.get(n).number != boss_number][:5]
+    seen_numbers = {factory.sprite_db.get("罗隐").number}
+    fillers: list[str] = []
+    for n in SPRITE_RANDOM_POOL:
+        num = factory.sprite_db.get(n).number
+        if num in seen_numbers:
+            continue
+        seen_numbers.add(num)
+        fillers.append(n)
+        if len(fillers) == 5:
+            break
     team = {
         "name": "boss_smoke",
         "item": "进化之力",
@@ -247,7 +268,19 @@ def test_shipped_meta_teams_validate():
 
 
 def test_strategy_lead_restriction(factory, pool_buckets):
-    names = pool_buckets["attack"][:3] + pool_buckets["tank"][:3]
+    seen_nums: set[str] = set()
+    names: list[str] = []
+    for bucket in ("attack", "tank"):
+        picked = 0
+        for n in pool_buckets[bucket]:
+            num = factory.sprite_db.get(n).number
+            if num in seen_nums:
+                continue
+            seen_nums.add(num)
+            names.append(n)
+            picked += 1
+            if picked == 3:
+                break
     specs = []
     for i, name in enumerate(names):
         skills = SPRITE_RANDOM_POOL[name][:4] or ["撞击"]
@@ -259,11 +292,11 @@ def test_strategy_lead_restriction(factory, pool_buckets):
 
     # 全队 lead=True → 仍走评分；只留 tank 首位为候选 → 必须选它
     strat_all = TeamStrategy(sprites={
-        n: SpriteStrategy(lead=True) for n in names})
+        sp.name: SpriteStrategy(lead=True) for sp in p1.team})
     agent = RuleAgentV2("A", p1, strategy=strat_all)
     assert agent.choose_lead(battle) in range(6)
 
-    lead_only = names[3]  # tank 桶第一位
+    lead_only = p1.team[3].name  # tank 桶第一位（策略表键用引擎可见名）
     strat_one = TeamStrategy(sprites={
         lead_only: SpriteStrategy(lead=True)})
     agent2 = RuleAgentV2("A", p1, strategy=strat_one)

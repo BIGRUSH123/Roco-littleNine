@@ -15,9 +15,13 @@ class Action:
 
     def __repr__(self) -> str:
         if self.kind == 'skill':
+            if self.branch is not None and self.branch > 0:
+                return f'Action(skill[{self.skill_index}]@b{self.branch})'
             return f'Action(skill[{self.skill_index}])'
         if self.kind == 'switch':
             return f'Action(switch→[{self.switch_index}])'
         if self.kind == 'item':
             return f'Action(item[{self.variant}])' if self.variant is not None else 'Action(item)'
+        if self.kind == 'gather' and self.branch is not None and self.branch > 0:
+            return f'Action(gather@b{self.branch})'
         return f'Action({self.kind})'

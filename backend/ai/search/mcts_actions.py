@@ -6,19 +6,29 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from backend.common.constants import ITEM_VARIANT_ACTION_BASE, ITEM_VARIANT_SLOTS
+from backend.common.constants import (
+    GATHER_BRANCH1_ACTION_IDX,
+    ITEM_VARIANT_ACTION_BASE,
+    ITEM_VARIANT_SLOTS,
+    SKILL_BRANCH1_ACTION_BASE,
+    SKILL_BRANCH1_SLOTS,
+)
 from backend.sim.action import Action
 
 if TYPE_CHECKING:
     from backend.sim.player import Player
 
-NUM_ACTIONS = 22  # 技能0-9 + 换宠10-14 + 聚能15 + 愿力16 + 首领形态17-21
+# 0-9 技能(分支0) + 10-14 换宠 + 15 聚能(分支0) + 16 愿力 + 17-21 首领形态
+# + 22-31 技能(分支1) + 32 聚能(分支1)
+NUM_ACTIONS = 33
 ITEM_ACTION_IDX = 16
 _EMPTY_PRIOR = np.zeros(NUM_ACTIONS, dtype=np.float32)
 _EMPTY_PRIOR.setflags(write=False)
 _SKILL_ACTIONS = tuple(Action(kind="skill", skill_index=i) for i in range(10))
+_SKILL_BRANCH1_ACTIONS = tuple(Action(kind="skill", skill_index=i, branch=1) for i in range(SKILL_BRANCH1_SLOTS))
 _SWITCH_ACTIONS = tuple(Action(kind="switch", switch_index=i) for i in range(6))
 _GATHER_ACTION = Action(kind="gather")
+_GATHER_BRANCH1_ACTION = Action(kind="gather", branch=1)
 _ITEM_ACTION = Action(kind="item")
 _ITEM_VARIANT_ACTIONS = tuple(
     Action(kind="item", variant=i) for i in range(ITEM_VARIANT_SLOTS)
@@ -69,7 +79,7 @@ def _can_pay_skill_cost(
 
 
 def get_valid_actions(player: Player, battle=None) -> tuple[list[int], np.ndarray]:
-    """返回 (有效动作索引列表, 22维 float32 mask)。"""
+    """返回 (有效动作索引列表, 33维 float32 mask)。"""
     mask = np.zeros(NUM_ACTIONS, dtype=np.float32)
 
     active = player.active if player.active_index < len(player.team) else None
@@ -102,23 +112,37 @@ def get_valid_actions(player: Player, battle=None) -> tuple[list[int], np.ndarra
             return bool(battle.action_legality(team, action).ok)
         if action.kind == "skill":
             sk = active.skills[action.skill_index] if action.skill_index < len(active.skills) else None
-            return bool(sk is not None and not sk.sealed and sk.cooldown <= 0
-                        and _can_pay_skill_cost(player, active, sk, action.skill_index, battle,
-                                                energy_cost_mod, energy_cost_mult, mark_energy_mod))
+            if sk is None or sk.sealed or sk.cooldown > 0:
+                return False
+            if action.branch is not None and action.branch > 0:
+                base_choices = getattr(getattr(sk, "base", None), "choices", None) or ()
+                if action.branch >= len(base_choices):
+                    return False
+            return bool(_can_pay_skill_cost(player, active, sk, action.skill_index, battle,
+                                            energy_cost_mod, energy_cost_mult, mark_energy_mod))
         if action.kind == "switch":
             idx = action.switch_index
             return bool(idx is not None and idx != player.active_index
                         and idx < len(player.team) and not player.team[idx].is_fainted
                         and active.locked_turns <= 0)
         if action.kind == "gather":
-            return not getattr(active, "_charging", False)
+            if getattr(active, "_charging", False):
+                return False
+            if action.branch is not None and action.branch > 0:
+                return False
+            return True
         return True
+
+    def _mark_skill_slot(i: int) -> None:
+        if _legal(_SKILL_ACTIONS[i]):
+            mask[i] = 1.0
+        if _legal(_SKILL_BRANCH1_ACTIONS[i]):
+            mask[SKILL_BRANCH1_ACTION_BASE + i] = 1.0
 
     charging = getattr(active, "_charging", False)
     if charging:
         for i in range(min(10, len(active.skills))):
-            if _legal(_SKILL_ACTIONS[i]):
-                mask[i] = 1.0
+            _mark_skill_slot(i)
         bench_slot = 0
         for i in range(len(player.team)):
             if i == player.active_index:
@@ -129,8 +153,7 @@ def get_valid_actions(player: Player, battle=None) -> tuple[list[int], np.ndarra
         return _valid_from_mask(mask), mask
 
     for i in range(min(10, len(active.skills))):
-        if _legal(_SKILL_ACTIONS[i]):
-            mask[i] = 1.0
+        _mark_skill_slot(i)
 
     bench_slot = 0
     for i in range(len(player.team)):
@@ -141,13 +164,17 @@ def get_valid_actions(player: Player, battle=None) -> tuple[list[int], np.ndarra
             bench_slot += 1
 
     mask[15] = 1.0 if _legal(_GATHER_ACTION) else 0.0
+    if _legal(_GATHER_BRANCH1_ACTION):
+        mask[GATHER_BRANCH1_ACTION_IDX] = 1.0
 
     item = player.item
     if item is not None and not item.is_exhausted:
         team_label = "A" if battle.player_a is player else "B"
         if item.name == "进化之力" and battle is not None and hasattr(battle, "item_variants"):
-            for k in range(min(len(battle.item_variants(team_label)), ITEM_VARIANT_SLOTS)):
-                mask[ITEM_VARIANT_ACTION_BASE + k] = 1.0
+            already_evolved = any(sp.species.is_leader_stage() for sp in player.team)
+            if not already_evolved and item.can_use(battle.turn):
+                for k in range(min(len(battle.item_variants(team_label)), ITEM_VARIANT_SLOTS)):
+                    mask[ITEM_VARIANT_ACTION_BASE + k] = 1.0
         elif battle is None or not hasattr(battle, "item_usable") or battle.item_usable(team_label):
             mask[ITEM_ACTION_IDX] = 1.0
 
@@ -155,7 +182,7 @@ def get_valid_actions(player: Player, battle=None) -> tuple[list[int], np.ndarra
 
 
 def action_index_to_action(player: Player, action_idx: int) -> Action | None:
-    """将 0-21 动作索引转为 Action 对象。"""
+    """将 0-32 动作索引转为 Action 对象。"""
     if action_idx < 10:
         return _SKILL_ACTIONS[action_idx]
     if action_idx < 15:
@@ -170,6 +197,10 @@ def action_index_to_action(player: Player, action_idx: int) -> Action | None:
         return _ITEM_ACTION
     if action_idx < ITEM_VARIANT_ACTION_BASE + ITEM_VARIANT_SLOTS:
         return _ITEM_VARIANT_ACTIONS[action_idx - ITEM_VARIANT_ACTION_BASE]
+    if SKILL_BRANCH1_ACTION_BASE <= action_idx < SKILL_BRANCH1_ACTION_BASE + SKILL_BRANCH1_SLOTS:
+        return _SKILL_BRANCH1_ACTIONS[action_idx - SKILL_BRANCH1_ACTION_BASE]
+    if action_idx == GATHER_BRANCH1_ACTION_IDX:
+        return _GATHER_BRANCH1_ACTION
     return None
 
 

@@ -151,7 +151,7 @@ fn np_sum_f64(a: &[f64]) -> f64 {
 }
 
 pub fn gather_action() -> Action {
-    Action { kind: "gather", skill_index: None, switch_index: None }
+    Action { kind: "gather", skill_index: None, switch_index: None, branch: None }
 }
 
 /// py mask / max(mask.sum(), 1.0)（float32 逐元素除法）。
@@ -252,17 +252,19 @@ pub(crate) fn np_trace_enabled() -> bool {
 pub fn action_index_to_action(state: &BattleState, team: &str, action_idx: usize) -> Option<Action> {
     let pi = if team == "A" { 0 } else { 1 };
     if action_idx < 10 {
-        return Some(Action { kind: "skill", skill_index: Some(action_idx), switch_index: None });
+        return Some(Action { kind: "skill", skill_index: Some(action_idx), switch_index: None, branch: None });
     }
     if action_idx < 15 {
         let bench_slot = action_idx - 10;
         let p = &state.players[pi];
         let team_idx = bench_to_team_index(p.active_index, bench_slot, p.team.len())?;
-        return Some(Action { kind: "switch", skill_index: None, switch_index: Some(team_idx) });
+        return Some(Action { kind: "switch", skill_index: None, switch_index: Some(team_idx), branch: None });
     }
     match action_idx {
         15 => Some(gather_action()),
-        16 => Some(Action { kind: "item", skill_index: None, switch_index: None }),
+        16 => Some(Action { kind: "item", skill_index: None, switch_index: None, branch: None }),
+        22..=31 => Some(Action { kind: "skill", skill_index: Some(action_idx - 22), switch_index: None, branch: Some(1) }),
+        32 => Some(Action { kind: "gather", skill_index: None, switch_index: None, branch: Some(1) }),
         _ => None,
     }
 }

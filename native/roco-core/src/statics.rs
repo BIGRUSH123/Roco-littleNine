@@ -160,6 +160,14 @@ pub fn classify_mark(name: &str) -> &'static str {
     }
 }
 
+pub fn positive_mark_names() -> &'static [String] {
+    &load().positive_marks
+}
+
+pub fn negative_mark_names() -> &'static [String] {
+    &load().negative_marks
+}
+
 pub fn devotion_types() -> &'static [String] {
     &load().devotion_types
 }

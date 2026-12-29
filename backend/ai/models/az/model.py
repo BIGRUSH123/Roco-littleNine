@@ -290,8 +290,8 @@ class EntityBottleneckNet(nn.Module):
             from backend.ai.shared.history import HIST_FEAT_DIM
 
             hist_dim = 64
-            # 动作 id：-1（补位）→ 0 号槽（padding_idx），0..21 → 1..22
-            self.hist_action_emb = nn.Embedding(23, 16, padding_idx=0)
+            # 动作 id：-1（补位）→ 0 号槽（padding_idx），0..32 → 1..33
+            self.hist_action_emb = nn.Embedding(self.NUM_ACTIONS + 1, 16, padding_idx=0)
             self.hist_gru = nn.GRU(HIST_FEAT_DIM + 32, hist_dim, batch_first=True)
 
         fusion_in = (384 + 384 + 320 + 32 + self.ast_dim + form_flat_dim
@@ -350,6 +350,21 @@ class EntityBottleneckNet(nn.Module):
             nn.GELU(),
             nn.Dropout(dropout),
             nn.Linear(policy_hidden, 1 + ITEM_VARIANT_SLOTS),
+        )
+        # 分支 1 头：22-31 = 技能分支 1，32 = 聚能分支 1
+        self.skill_branch1_head = nn.Sequential(
+            nn.Linear(trunk_dim, policy_hidden),
+            nn.LayerNorm(policy_hidden),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(policy_hidden, 10),
+        )
+        self.gather_branch1_head = nn.Sequential(
+            nn.Linear(trunk_dim, policy_hidden),
+            nn.LayerNorm(policy_hidden),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(policy_hidden, 1),
         )
 
         # ── 辅助头（v5，可选）：终局每只精灵的血量比 ──
@@ -558,11 +573,13 @@ class EntityBottleneckNet(nn.Module):
         # ── 双头输出 ──
         value = self.value_head(h)
         logits = torch.cat([
-            self.skill_head(h),    # (B, 10)
-            self.switch_head(h),   # (B, 5)
-            self.gather_head(h),   # (B, 1)
-            self.item_head(h),     # (B, 6)  → 16 愿力 + 17-21 首领形态槽
-        ], dim=-1)                 # → (B, 22)
+            self.skill_head(h),          # (B, 10)  0-9 技能分支0
+            self.switch_head(h),         # (B, 5)   10-14 换宠
+            self.gather_head(h),         # (B, 1)   15 聚能分支0
+            self.item_head(h),           # (B, 6)   16 愿力 + 17-21 首领形态槽
+            self.skill_branch1_head(h),  # (B, 10)  22-31 技能分支1
+            self.gather_branch1_head(h), # (B, 1)   32 聚能分支1
+        ], dim=-1)                       # → (B, 33)
         aux = self.aux_head(h) if self.aux_heads else None   # (B, AUX_TARGET_DIM)
         return value, logits, aux
 
@@ -618,7 +635,23 @@ class EntityBottleneckNet(nn.Module):
             aux_dim=int(data.get("aux_dim", AUX_TARGET_DIM)),
             history=int(data.get("history", 0)),
         )
-        model.load_state_dict(data["state_dict"])
+        sd = dict(data["state_dict"])
+        if "skill_head.0.weight" in sd and "skill_branch1_head.0.weight" not in sd:
+            for k, v in list(sd.items()):
+                if k.startswith("skill_head."):
+                    sd[k.replace("skill_head.", "skill_branch1_head.", 1)] = v.clone()
+        if "gather_head.0.weight" in sd and "gather_branch1_head.0.weight" not in sd:
+            for k, v in list(sd.items()):
+                if k.startswith("gather_head."):
+                    sd[k.replace("gather_head.", "gather_branch1_head.", 1)] = v.clone()
+        if "hist_action_emb.weight" in sd and hasattr(model, "hist_action_emb"):
+            old_emb = sd["hist_action_emb.weight"]
+            target_rows = model.hist_action_emb.weight.shape[0]
+            if old_emb.shape[0] < target_rows:
+                new_emb = torch.zeros((target_rows, old_emb.shape[1]), dtype=old_emb.dtype, device=old_emb.device)
+                new_emb[: old_emb.shape[0]] = old_emb
+                sd["hist_action_emb.weight"] = new_emb
+        model.load_state_dict(sd)
         model.to(device)
         model.eval()
         return model

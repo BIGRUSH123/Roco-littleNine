@@ -449,7 +449,7 @@ pub(super) fn resolve_after_switch(
                 .map(|ob| ob.cooldown <= 0 && resolve_counter(ob, &swift_bs))
                 .unwrap_or(false);
             let swift_action =
-                Action { kind: "skill", skill_index: Some(si), switch_index: None };
+                Action { kind: "skill", skill_index: Some(si), switch_index: None, branch: None };
             execute_skill_vm(
                 state, engine, rng, switch_team, &swift_action,
                 false,
@@ -537,7 +537,7 @@ pub(super) fn resolve_swift_both(
         let countered_skill = first_bs.as_ref().and_then(|fb| {
             if first_team != Some(team) && resolve_counter(&bs, fb) { Some(bs.clone()) } else { None }
         });
-        let act = Action { kind: "skill", skill_index: Some(idx), switch_index: None };
+        let act = Action { kind: "skill", skill_index: Some(idx), switch_index: None, branch: None };
         execute_skill_vm(
             state, engine, rng, team, &act,
             countered,

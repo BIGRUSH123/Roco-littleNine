@@ -120,7 +120,10 @@ def test_spire_model_pointer_slot_permutation_equivariance():
     assert torch.allclose(win1, win2, atol=1e-5)
     assert torch.allclose(logits1[0, 0], logits2[0, 1], atol=1e-5)
     assert torch.allclose(logits1[0, 1], logits2[0, 0], atol=1e-5)
-    assert torch.allclose(logits1[0, 2:], logits2[0, 2:], atol=1e-5)
+    assert torch.allclose(logits1[0, 2:22], logits2[0, 2:22], atol=1e-5)
+    assert torch.allclose(logits1[0, 22], logits2[0, 23], atol=1e-5)
+    assert torch.allclose(logits1[0, 23], logits2[0, 22], atol=1e-5)
+    assert torch.allclose(logits1[0, 24:], logits2[0, 24:], atol=1e-5)
 
     # 交换己方板凳槽 0 与 2（对应 sprite 槽 1 与 3，动作 10 与 12）
     swapped_bn = {k: v.clone() for k, v in batch.items()}
@@ -2066,7 +2069,7 @@ def test_unified_pointer_head_second_pass_equivariance_and_candidates(tmp_path):
     # 5) 训练反向传播：unified_pointer 与二次前向 scatter 反馈模块均可正常收到非零梯度
     net.train()
     aux = net.forward_train_aux(st)
-    assert aux["policy_logits"].shape == (1, 22)
+    assert aux["policy_logits"].shape == (1, NUM_ACTIONS)
     assert aux["opp_logits"].shape == (1, 16)
     valid_a = int(torch.nonzero(mask[0] > 0.5, as_tuple=False)[0].item())
     loss, _ = spire_ppo_loss(

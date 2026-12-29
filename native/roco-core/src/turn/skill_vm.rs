@@ -98,17 +98,48 @@ pub(super) fn execute_skill_vm_once(
     }
 
     if action.kind == "gather" {
+        let opp_team_key = if opp_pi == 0 { "A" } else { "B" };
+        let tc = state.team_counters.entry(opp_team_key.into()).or_default();
+        *tc.entry("enemy_gather".into()).or_insert(0) += 1;
+        *tc.entry("enemy_action".into()).or_insert(0) += 1;
+        state.players[pi].team[user_idx].modifiers.remove("use_count_bonus");
+        let gather_choices = crate::mechanisms::choices_for(state, pi, user_idx, "gather", None);
+        if !gather_choices.is_empty() {
+            let b_idx = action.branch.unwrap_or(0);
+            if b_idx >= 1 && b_idx <= gather_choices.len() {
+                let chosen = &gather_choices[b_idx - 1];
+                let branch_effects: Vec<J> = chosen
+                    .get("effects")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let opp_ai = state.players[opp_pi].active_index;
+                let ctx = crate::snapshot::build_ctx(
+                    state,
+                    &crate::snapshot::BuildCtxOpts {
+                        team,
+                        self_idx: user_idx,
+                        opp_idx: opp_ai,
+                        turn: state.turn,
+                        ..Default::default()
+                    },
+                );
+                let journal = crate::vm_exec::execute(&ctx, &branch_effects);
+                crate::replayer::Replayer::new(state, team, user_idx, opp_ai, None, rng).replay(&journal);
+                let user = &mut state.players[pi].team[user_idx];
+                user.first_action = false;
+                user.first_action_battle = false;
+                user.inc_counter("times_gathered", 1);
+                user.inc_counter("times_gathered_turn", 1);
+                return;
+            }
+        }
         let gained = state.players[pi].team[user_idx].gain_energy(5);
         let user = &mut state.players[pi].team[user_idx];
         user.first_action = false;
         user.first_action_battle = false;
         user.inc_counter("times_gathered", 1);
         user.inc_counter("times_gathered_turn", 1);
-        let opp_team_key = if opp_pi == 0 { "A" } else { "B" };
-        let tc = state.team_counters.entry(opp_team_key.into()).or_default();
-        *tc.entry("enemy_gather".into()).or_insert(0) += 1;
-        *tc.entry("enemy_action".into()).or_insert(0) += 1;
-        let _ = gained;
         // post_energy_change（囤积等）
         let opp_ai = state.players[opp_pi].active_index;
         if gained > 0 && engine.registry.has_candidates("post_energy_change") {
@@ -284,7 +315,7 @@ pub(super) fn execute_skill_vm_once(
                         .unwrap_or_else(|| format!("branch{i}"))
                 })
                 .collect();
-            let mut branch_idx = 0usize;
+            let mut branch_idx = action.branch.unwrap_or(0).min(choices.len() - 1);
             let mut chosen = &choices[branch_idx];
             if let Some(cond) = chosen.get("cond").filter(|v| !v.is_null()) {
                 let probe_opp_idx = _countered_skill

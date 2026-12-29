@@ -16,6 +16,8 @@ pub struct SpeciesEntry {
     #[serde(default)]
     pub form: String,
     #[serde(default)]
+    pub appearance: String,
+    #[serde(default)]
     pub number: String,
     #[serde(default)]
     pub hp: i64,
@@ -73,6 +75,8 @@ impl SpeciesEntry {
             pre_species: self.pre_species.clone(),
             bloodline_skills: self.bloodline_skills.clone(),
             base: self.base_dict(),
+            form: self.form.clone(),
+            appearance: self.appearance.clone(),
         }
     }
 }
@@ -156,15 +160,32 @@ pub fn get(name: &str, form: &str) -> Option<&'static SpeciesEntry> {
     candidates.first().copied()
 }
 
-/// py SpriteDB.lookup_by_number(number, form)：编号下优先匹配 form，
-/// 否则第一个。
-pub fn lookup_by_number(number: &str, form: &str) -> Option<&'static SpeciesEntry> {
+/// py SpriteDB.lookup_by_number(number, appearance)：过滤首领形态后，
+/// 逐级回退：同外观基础形态 → 默认外观基础形态 → 任意基础形态。
+pub fn lookup_by_number(number: &str, appearance: &str) -> Option<&'static SpeciesEntry> {
+    if number.is_empty() {
+        return None;
+    }
     let d = db();
     let list = d.by_number.get(number)?;
-    if let Some(e) = list.iter().find(|e| e.form == form) {
-        return Some(e);
+    let mut base_exact: Option<&'static SpeciesEntry> = None;
+    let mut base_default: Option<&'static SpeciesEntry> = None;
+    let mut base_any: Option<&'static SpeciesEntry> = None;
+    for e in list {
+        if e.form.contains("首领") {
+            continue;
+        }
+        if e.appearance == appearance && base_exact.is_none() {
+            base_exact = Some(e);
+        }
+        if e.appearance.is_empty() && base_default.is_none() {
+            base_default = Some(e);
+        }
+        if base_any.is_none() {
+            base_any = Some(e);
+        }
     }
-    list.first()
+    base_exact.or(base_default).or(base_any)
 }
 
 // ── StatsCalc（backend/common/formulas.py）──

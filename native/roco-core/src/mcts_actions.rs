@@ -48,7 +48,12 @@ pub fn valid_actions_mask(state: &BattleState, team: &str) -> [f32; NUM_ACTIONS]
         if (0..10).contains(&charged_idx) {
             let i = charged_idx as usize;
             let sk = &active.skills[i];
-            if sk.cooldown <= 0 && can_pay(state, team, ai, sk, i) {
+            if !sk.sealed
+                && sk.replaced_by.is_none()
+                && !sk.is_temporary
+                && sk.cooldown <= 0
+                && can_pay(state, team, ai, sk, i)
+            {
                 mask[i] = 1.0;
             }
         }
@@ -108,7 +113,12 @@ fn can_pay(
     if cost <= 0 || user.energy >= cost {
         return true;
     }
-    let blood_price = user.modifiers.get("blood_price").copied().unwrap_or(0.0);
+    let blood_price = user
+        .modifiers
+        .get("blood_price")
+        .copied()
+        .unwrap_or(0.0)
+        .max(sk.declared_hp_energy_price());
     if blood_price <= 0.0 {
         return false;
     }

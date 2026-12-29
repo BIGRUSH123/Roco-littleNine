@@ -253,9 +253,10 @@ class Battle(BattleMechanicsMixin, BattleStateIOMixin, BattleSkillVMMixin, Battl
         user: Sprite,
         skill: BattleSkill,
         skill_index: int | None = None,
+        cost_delta: int = 0,
     ) -> tuple[bool, int, int]:
         """Return (can_pay, energy_cost, hp_cost) without mutating battle state."""
-        cost = self.skill_energy_cost(team, user, skill, skill_index)
+        cost = max(0, self.skill_energy_cost(team, user, skill, skill_index) + int(cost_delta))
         if cost <= 0 or user.energy >= cost:
             return True, cost, 0
 
