@@ -175,6 +175,11 @@ def _run_one_game_core(
     factory: SimFactory,
     eval_factory,
 ) -> tuple[dict, list[dict], RestartSpec | None]:
+    from backend.ai.training.ppo.rust_env import _run_one_game_rust, should_use_rust_env
+
+    if should_use_rust_env(task):
+        return _run_one_game_rust(task, factory, eval_factory)
+
     evaluator = eval_factory(task["model_path"])
 
     matchup = task["matchup"]

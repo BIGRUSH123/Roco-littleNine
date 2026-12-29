@@ -24,6 +24,7 @@ pub mod rule_agent;
 pub mod selfplay;
 pub mod snapshot;
 pub mod species_db;
+pub mod spire_encoder;
 pub mod statics;
 pub mod turn;
 pub mod vm_ctx;

@@ -470,6 +470,7 @@ def run(args) -> dict:
                             "lead_b": use_lb,
                             "restart": rst_obj,
                             "collect_restart": (rst_obj is None and args.restart_frac > 0 and opp_spec[0] != "model"),
+                            "use_rust_env": True if getattr(args, "rust_env", False) else None,
                         }
                     )
 
@@ -877,6 +878,7 @@ def main():
     parser.add_argument("--gpu-wait-ms", type=float, default=1.0, help="GPU 推理服务器合并多 worker 请求的等待窗口（毫秒）")
     parser.add_argument("--batched-gpu", dest="batched_gpu", action="store_true", default=None, help="强制开启 SharedMemory 批量推理服务")
     parser.add_argument("--no-batched-gpu", dest="batched_gpu", action="store_false", help="关闭批量推理，退回逐 worker CPU 推理")
+    parser.add_argument("--rust-env", action="store_true", default=False, help="对 model-vs-model 自博弈启用 Rust 对局引擎与 Spire 编码器加速")
     parser.add_argument("--d-model", type=int, default=128)
     parser.add_argument("--num-layers", type=int, default=3)
     parser.add_argument("--nhead", type=int, default=4)

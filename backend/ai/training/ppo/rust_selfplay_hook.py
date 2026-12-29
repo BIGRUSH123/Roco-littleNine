@@ -42,6 +42,7 @@ def _species_dict(ss) -> dict:
     return {
         "name": ss.name,
         "number": ss.number,
+        "form": getattr(ss, "form", ""),
         "appearance": getattr(ss, "appearance", ""),
         "attributes": ss.attributes,
         "bloodline": ss.bloodline,

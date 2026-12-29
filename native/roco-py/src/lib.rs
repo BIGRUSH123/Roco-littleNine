@@ -2,6 +2,8 @@
 //! Python 侧经 backend/engine/native_loader.py 导入，失败自动回退纯 Python。
 //! 带 `py_` 前缀的函数用于 Python↔Rust 差异对拍测试。
 
+mod spire_env;
+
 use pyo3::prelude::*;
 use roco_core::damage::calc_damage;
 use roco_core::rng::PyRandom;
@@ -777,5 +779,7 @@ fn roco_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_selfplay_game, m)?)?;
     m.add_function(wrap_pyfunction!(py_mcts_stub, m)?)?;
     m.add_function(wrap_pyfunction!(py_fixed_turns, m)?)?;
+    m.add_function(wrap_pyfunction!(spire_env::py_init_spire_vocabs, m)?)?;
+    m.add_class::<spire_env::RustBattleEnv>()?;
     Ok(())
 }
