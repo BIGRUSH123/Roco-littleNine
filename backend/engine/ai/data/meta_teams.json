@@ -344,7 +344,7 @@
           "energy_hold": 0
         },
         {
-          "name": "恶魔狼王",
+          "name": "恶魔狼",
           "skills": [
             "蝙蝠",
             "先发制人",
@@ -479,7 +479,7 @@
       "like_count": 1,
       "sprites": [
         {
-          "name": "深渊罗隐",
+          "name": "罗隐",
           "skills": [
             "地刺",
             "彼岸之手",
@@ -3708,7 +3708,7 @@
           "energy_hold": 0,
           "alts": [
             {
-              "name": "恶魔狼王",
+              "name": "恶魔狼",
               "skills": [
                 "蝙蝠",
                 "借用",
@@ -5050,7 +5050,7 @@
       "like_count": 0,
       "sprites": [
         {
-          "name": "祭礼巨像",
+          "name": "仪式巨像",
           "skills": [
             "硬化",
             "多维击打",
