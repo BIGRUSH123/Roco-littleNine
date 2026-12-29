@@ -34,7 +34,8 @@ class TestInjectHitPass:
         assert isinstance(ctx.ir[1], HitOp)
         assert ctx.ir[1].power == Query(field="power_self")
         assert ctx.ir[1].type == "物攻"
-        assert ctx.ir[1].element == "冰"
+        # 隐式 HitOp 的 element 留空，执行期由 op_hit 动态读取 ctx.element_self（兼容 _element_override）
+        assert ctx.ir[1].element is None
 
     def test_no_inject_for_zero_power(self):
         """Skill with power 0 does not get HitOp."""
