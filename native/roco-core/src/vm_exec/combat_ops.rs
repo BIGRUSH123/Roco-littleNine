@@ -491,7 +491,24 @@ pub(super) fn op_hit(ctx: &Ctx, e: &J) -> Option<Vec<Mutation>> {
         Some(J::String(s)) => s.clone(),
         _ => ctx.element_self.clone(),
     };
-    let (atk_base, def_base, atk_stage, def_stage) = if type_ == "物攻" {
+    let resolved_type: &str = if type_ == "动态攻击" {
+        let atk_st = stage_mult(ctx.stat_stages_self.get("atk").copied().unwrap_or(0));
+        let sp_atk_st = stage_mult(ctx.stat_stages_self.get("sp_atk").copied().unwrap_or(0));
+        let eff_atk = if atk_st >= 0.0 {
+            ctx.atk_self as f64 * (1.0 + atk_st)
+        } else {
+            ctx.atk_self as f64 / (1.0 - atk_st)
+        };
+        let eff_sp_atk = if sp_atk_st >= 0.0 {
+            ctx.sp_atk_self as f64 * (1.0 + sp_atk_st)
+        } else {
+            ctx.sp_atk_self as f64 / (1.0 - sp_atk_st)
+        };
+        if eff_atk >= eff_sp_atk { "物攻" } else { "魔攻" }
+    } else {
+        type_.as_str()
+    };
+    let (atk_base, def_base, atk_stage, def_stage) = if resolved_type == "物攻" {
         (
             ctx.atk_self,
             ctx.def_opp,

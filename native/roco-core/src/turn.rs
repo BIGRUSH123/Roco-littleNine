@@ -28,7 +28,7 @@ use self::switch::*;
 use self::transmission::{apply_transmission, cond_contains, reapply_position_modifiers};
 pub(crate) use self::transmission::fire_skill_position_changed;
 use self::end::*;
-pub use self::item::{item_usable, item_variants, resolve_item_variant};
+pub use self::item::{build_wish_impact_skill, item_usable, item_variants, resolve_item_variant};
 pub(crate) use self::item::resolve_item;
 use self::item::{load_traits, remove_direct_mods};
 
@@ -572,7 +572,7 @@ pub(super) fn select_action(
         }
         return action;
     }
-    Action { kind: "gather", skill_index: None, switch_index: None }
+    Action { kind: "gather", skill_index: None, switch_index: None, branch: None }
 }
 
 // ── 阶段 1：回合开始 ──

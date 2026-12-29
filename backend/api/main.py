@@ -698,7 +698,7 @@ def get_items():
         "items": [
             {
                 "name": "愿力",
-                "description": "用对应血脉的血脉技能替换一技能",
+                "description": "将本回合一技能替换为血脉属性的愿力冲击（2费80威力，物/魔取高项，应对状态威力+150%）",
                 "max_uses": 2,
                 "cooldown_turns": 4,
                 "cooldown_description": "两次使用需间隔3回合",
@@ -713,6 +713,15 @@ def get_items():
                 "cooldown_description": "全场仅可使用一次",
                 "requirement": "需将精灵血脉设为\"首领\"",
                 "bloodline_requirement": "首领",
+            },
+            {
+                "name": "光合治愈",
+                "description": "立即恢复15%最大生命值，随后回合结束时恢复15%最大生命值（持续3回合，换下场不保留）",
+                "max_uses": 1,
+                "cooldown_turns": 0,
+                "cooldown_description": "全场仅可使用一次",
+                "requirement": "任意血脉可用",
+                "bloodline_requirement": "any",
             },
         ]
     }
@@ -767,6 +776,8 @@ def _init_battle_impl(req: schemas.InitRequest):
         item = Item.wish()
     elif req.item == '进化之力':
         item = Item.leader()
+    elif req.item == '光合治愈':
+        item = Item.photosynthesis()
 
     player_a = FACTORY.build_player("玩家", team_a_specs, item=item)
     player_b = FACTORY.build_player("AI", team_b_specs, style=PlayStyle(aggression=0.7))

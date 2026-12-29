@@ -62,6 +62,13 @@ def op_hit(ctx: Ctx, effect) -> list[Mutation]:
     type_ = effect.type
     element = effect.element if effect.element is not None else ctx.element_self
 
+    if type_ == "动态攻击":
+        atk_st = _stage_mult(ctx.stat_stages_self.get("atk", 0))
+        sp_atk_st = _stage_mult(ctx.stat_stages_self.get("sp_atk", 0))
+        eff_atk = ctx.atk_self * (1.0 + atk_st) if atk_st >= 0 else ctx.atk_self / (1.0 - atk_st)
+        eff_sp_atk = ctx.sp_atk_self * (1.0 + sp_atk_st) if sp_atk_st >= 0 else ctx.sp_atk_self / (1.0 - sp_atk_st)
+        type_ = "物攻" if eff_atk >= eff_sp_atk else "魔攻"
+
     if type_ == "物攻":
         atk_base = ctx.atk_self
         def_base = ctx.def_opp

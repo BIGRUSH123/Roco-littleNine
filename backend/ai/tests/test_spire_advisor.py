@@ -216,7 +216,7 @@ def test_advisor_api_end_to_end(
         # 删除会话
         del_resp = client.delete(f"/api/advisor/session/{session_id}")
         assert del_resp.status_code == 200
-        assert del_resp.json()["deleted"] is True
+        assert del_resp.json()["deleted"] == session_id
 
         # 再次同步已删除会话 -> 404
         gone_resp = client.post(
@@ -418,6 +418,83 @@ def test_simulate_turn_preserves_first_turn_number_and_entry_turn(
 
     assert observed_turns == [1], f"首回合结算期间 battle.turn 应为 1，实际为 {observed_turns}"
     assert shadow.battle.turn == 2
+
+
+def test_sync_replace_abnormals_clears_absent_but_preserves_on_none(
+    factory: SimFactory,
+    sample_species_and_skills: list[dict],
+) -> None:
+    """HUD 权威异常覆写：replace_abnormals=True 时空字典清空旧异常，None 则保持不动。"""
+    own_team = sample_species_and_skills[:2]
+    opp_a = sample_species_and_skills[2]
+    shadow = LiveShadowBattle(factory, own_team, opp_lead=opp_a["name"])
+
+    shadow.sync(
+        own_abnormals={"灼烧": 2, "中毒": 1},
+        opp_abnormals={"冻结": 3},
+        replace_abnormals=True,
+    )
+    assert shadow.battle.player_a.active.get_stacks("灼烧") == 2
+    assert shadow.battle.player_a.active.get_stacks("中毒") == 1
+    assert shadow.battle.player_b.active.get_stacks("冻结") == 3
+
+    # HUD 读到我方无异常（{}）、敌方仅剩中毒 1 层 -> 自动清除旧的灼烧/冻结
+    shadow.sync(
+        own_abnormals={},
+        opp_abnormals={"中毒": 1},
+        replace_abnormals=True,
+    )
+    assert shadow.battle.player_a.active.get_stacks("灼烧") == 0
+    assert shadow.battle.player_a.active.get_stacks("中毒") == 0
+    assert shadow.battle.player_b.active.get_stacks("冻结") == 0
+    assert shadow.battle.player_b.active.get_stacks("中毒") == 1
+
+    # 识别器未运行（None）时，即使 replace_abnormals=True 也不应误清已有异常
+    shadow.sync(own_abnormals=None, opp_abnormals=None, replace_abnormals=True)
+    assert shadow.battle.player_b.active.get_stacks("中毒") == 1
+
+
+def test_sync_marks_and_statuses_override_and_replace(
+    factory: SimFactory,
+    sample_species_and_skills: list[dict],
+) -> None:
+    """HUD 权威印记与特殊状态覆写：支持别名归一、权威清空、None 保持不动及「禁足」同步到 locked_turns。"""
+    own_team = sample_species_and_skills[:2]
+    opp_a = sample_species_and_skills[2]
+    shadow = LiveShadowBattle(factory, own_team, opp_lead=opp_a["name"])
+
+    w = shadow.sync(
+        own_marks={"攻击印记": 2, "风起印记": 1},
+        opp_marks={"棘刺印记": 3, "中毒印记": 2},
+        own_statuses={"禁足": 1, "迅捷": 1},
+        opp_statuses={"禁足": 2},
+        replace_abnormals=True,
+    )
+    assert w == []
+    assert shadow.battle.globals.get_mark_by_name("A", "攻击印记").stacks == 2
+    assert shadow.battle.globals.get_mark_by_name("A", "风起").stacks == 1
+    assert shadow.battle.globals.get_mark_by_name("B", "棘刺").stacks == 3
+    assert shadow.battle.globals.get_mark_by_name("B", "中毒印记").stacks == 2
+    assert shadow.battle.player_a.active.locked_turns == 1
+    assert shadow.battle.player_b.active.locked_turns == 2
+
+    # 权威清空我方印记/禁足，敌方仅保留中毒印记 1 层
+    shadow.sync(
+        own_marks={},
+        opp_marks={"中毒印记": 1},
+        own_statuses={},
+        opp_statuses={"先手": 1},
+        replace_abnormals=True,
+    )
+    assert shadow.battle.globals.mark_effects["A"] == []
+    assert [m.name for m in shadow.battle.globals.mark_effects["B"]] == ["中毒印记"]
+    assert shadow.battle.globals.get_mark_by_name("B", "中毒印记").stacks == 1
+    assert shadow.battle.player_a.active.locked_turns == 0
+    assert shadow.battle.player_b.active.locked_turns == 0
+
+    # None 不应清空既有印记
+    shadow.sync(opp_marks=None, replace_abnormals=True)
+    assert shadow.battle.globals.get_mark_by_name("B", "中毒印记").stacks == 1
 
 
 def test_advisor_step_and_undo_api_with_presync(

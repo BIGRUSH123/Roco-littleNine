@@ -37,12 +37,12 @@ class InjectHitPass:
         # power 走 `power_self`（= 技能基础威力 + 技能级修正，见 engine/snapshot.py），
         # **不能**写死成 JSON 原始威力：写死会让「永久技能级威力修正」（萌化/陶醉/
         # 冲锋号角一类 power_mod scope:permanent）只对 AI 估伤生效、实战无效。
-        element = raw.get("element")
+        # element 留 None：运行时由 op_hit 回退到 ctx.element_self（含属性覆写/展翅等）
         combo = raw.get("combo", 1)
         hit = HitOp(
             power=Query(field="power_self"),
             type=skill_type,
-            element=element,
+            element=None,
             combo=combo,
         )
         ctx.ir.append(hit)

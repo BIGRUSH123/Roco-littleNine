@@ -36,24 +36,38 @@ def item_usable(battle, team: str) -> bool:
 
 
 def bloodline_skill(battle, sprite):
-    """愿力会换出的血脉技能（BattleSkill）；不可用时返回 None。"""
-    bloodline = getattr(sprite, 'bloodline', '')
-    if not bloodline or bloodline == '首领':
-        return None
-    skill_id = (getattr(sprite, 'bloodline_skills', None) or {}).get(bloodline)
-    loader = getattr(battle, 'skill_loader', None)
-    if skill_id is None or loader is None:
-        return None
-    try:
-        from backend.common.skill_trait_ids import SKILL_ID_TO_NAME
+    """愿力强化会换出的「愿力冲击」（BattleSkill，属性=血脉，动态攻击）；不可用时返回 None。"""
+    from backend.common.constants import ELEMENTAL_BLOODLINES
 
-        name = SKILL_ID_TO_NAME.get(int(skill_id))
-    except (TypeError, ValueError):
+    bloodline = getattr(sprite, 'bloodline', '')
+    if bloodline not in ELEMENTAL_BLOODLINES:
         return None
-    if not name:
-        return None
-    skills = loader([name]) or []
-    return skills[0] if skills else None
+    builder = getattr(battle, '_build_wish_impact_skill', None)
+    if callable(builder):
+        return builder(bloodline)
+    from backend.sim.battleskill import BattleSkill
+    from backend.sim.skill import Skill
+
+    loader = getattr(battle, 'skill_loader', None)
+    bs = None
+    if loader is not None:
+        loaded = loader(['愿力冲击']) or []
+        if loaded:
+            bs = loaded[0]
+    if bs is None:
+        bs = BattleSkill(base=Skill(
+            id=0,
+            name='愿力冲击',
+            element=bloodline,
+            skill_type='动态攻击',
+            power=80,
+            energy_cost=2,
+            counter='状态',
+            description='造成伤害，类型取决于精灵攻击最高的一项。应对状态：本次威力+150%。',
+        ))
+    bs._element_override = bloodline
+    bs.is_temporary = True
+    return bs
 
 
 def estimate_damage(battle, attacker, defender, skill, team: str) -> int:
@@ -85,13 +99,33 @@ def should_evolve(battle, team: str, sprite) -> bool:
             and item_usable(battle, team))
 
 
+def should_use_photosynthesis(battle, team: str, sprite,
+                              hp_threshold: float = 0.75) -> bool:
+    """光合治愈：全场 1 次、任意血脉可用，血量跌到阈值以下时立即触发续航。"""
+    player = battle.get_player(team) if hasattr(battle, 'get_player') else None
+    item = getattr(player, 'item', None) if player is not None else None
+    if item is None or item.name != '光合治愈':
+        return False
+    if not item_usable(battle, team):
+        return False
+    max_hp = getattr(sprite, 'max_hp', 0)
+    cur_hp = getattr(sprite, 'current_hp', 0)
+    if max_hp <= 0 or cur_hp <= 0:
+        return False
+    return (cur_hp / max_hp) <= hp_threshold
+
+
 def wish_decision(battle, team: str, sprite, opp,
                   best_attack_dmg: int | None = None) -> str:
-    """愿力的用法判定：'kill'（换出的技能能斩杀）/ 'better'（比最强攻击更疼）/ ''（不用）。
+    """愿力的用法判定：'kill'（换出的愿力冲击能斩杀）/ 'better'（比最强攻击更疼）/ ''（不用）。
 
-    换出的血脉技能只持续本回合，所以判据就是"这个替代品本回合的伤害"：
+    换出的愿力冲击只持续本回合，所以判据就是"这个替代品本回合的伤害"：
     比最强可负担攻击更疼或能斩杀 → 值得用；血脉属性克制对手时它自然胜出。
     """
+    player = battle.get_player(team) if hasattr(battle, 'get_player') else None
+    item = getattr(player, 'item', None) if player is not None else None
+    if item is not None and item.name != '愿力':
+        return ''
     if not item_usable(battle, team) or opp is None:
         return ''
     wish = bloodline_skill(battle, sprite)

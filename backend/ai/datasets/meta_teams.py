@@ -145,7 +145,7 @@ def validate_meta_teams(
     from backend.common.constants import BLOODLINES
     from backend.sim.player import Item
 
-    valid_items = {"进化之力", "愿力"}
+    valid_items = {"进化之力", "愿力", "光合治愈"}
     problems: list[str] = []
     for team in teams:
         tname = team.get("name", "?")
@@ -155,7 +155,7 @@ def validate_meta_teams(
         item = team.get("item", "")
         if item and item not in valid_items:
             problems.append(f"[{tname}] 道具名无效: {item}")
-        elif item:
+        elif item in ("进化之力", "愿力"):
             Item.leader() if item == "进化之力" else Item.wish()  # 构造性校验
         if _has_chief(sprites) and item != "进化之力":
             problems.append(f"[{tname}] 队内有首领血脉却带 {item or '（未声明）'}（必须是进化之力）")
@@ -355,6 +355,8 @@ def item_from_team(team: dict, specs: list[dict] | None = None) -> Item | None:
         return Item.leader()
     if name == "愿力":
         return Item.wish()
+    if name == "光合治愈":
+        return Item.photosynthesis()
     if specs is None and _has_chief(team.get("sprites") or [], include_alts=True):
         return Item.leader()
     return None

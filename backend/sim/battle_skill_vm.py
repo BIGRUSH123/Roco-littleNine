@@ -186,8 +186,7 @@ class BattleSkillVMMixin:
         branch_effects = None
         chosen_branch_name = ''
         from backend.engine import mechanisms as _mech
-        choices = tuple(getattr(record, 'choices', ()) or ()) + tuple(
-            _mech.choices_for(self, user, action="", bs=bs))
+        choices = self.skill_choices(user, bs)
         if choices:
             branch_idx = action.branch if action.branch is not None else 0
             branch_idx = max(0, min(branch_idx, len(choices) - 1))
@@ -426,9 +425,9 @@ class BattleSkillVMMixin:
                 "skill_name": bs.name,
             }
 
-        # 生效属性：element_convert 声明（展翅）把携带技能转为另一系别。
+        # 生效属性：element_convert 声明（展翅）或实例属性覆写（愿力冲击/元素转换）。
         # 以替换后的 record 参与 ctx 构建（record 缓存按名共享，故仅在生效时复制）。
-        eff_element = _mech.element_for(self, user, bs) or record.element
+        eff_element = _mech.element_for(self, user, bs) or getattr(bs, '_element_override', '') or record.element
         if eff_element != record.element:
             import dataclasses
             record = dataclasses.replace(record, element=eff_element)

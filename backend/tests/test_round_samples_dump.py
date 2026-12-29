@@ -13,6 +13,8 @@ sys.path.insert(0, ".")
 
 import numpy as np
 
+from backend.ai.search.mcts_actions import NUM_ACTIONS
+
 
 def _fake_states(n: int) -> list[dict[str, np.ndarray]]:
     g = np.random.default_rng(0)
@@ -42,10 +44,10 @@ def test_dump_round_samples_is_bc_pretrain_compatible(tmp_path):
 
     n = 16
     states = _fake_states(n)
-    probs = np.zeros((n, 22), dtype=np.float32)
-    probs[np.arange(n), np.arange(n) % 22] = 0.6
-    probs[np.arange(n), (np.arange(n) + 1) % 22] = 0.4
-    masks = np.ones((n, 22), dtype=np.float32)
+    probs = np.zeros((n, NUM_ACTIONS), dtype=np.float32)
+    probs[np.arange(n), np.arange(n) % NUM_ACTIONS] = 0.6
+    probs[np.arange(n), (np.arange(n) + 1) % NUM_ACTIONS] = 0.4
+    masks = np.ones((n, NUM_ACTIONS), dtype=np.float32)
     outcomes = np.linspace(-1.0, 1.0, n).astype(np.float32)
 
     _dump_round_samples(str(tmp_path), 3, states, probs, masks, outcomes, None,
@@ -56,7 +58,7 @@ def test_dump_round_samples_is_bc_pretrain_compatible(tmp_path):
     for key in _OBS_KEYS:
         assert key in ds, f"缺观测键 {key}"
         assert ds[key].shape[0] == n
-    assert ds["policy"].shape == (n, 22)
+    assert ds["policy"].shape == (n, NUM_ACTIONS)
     assert np.allclose(ds["policy"].sum(axis=1), 1.0, atol=1e-5)
     assert ds["action"].tolist() == ds["policy"].argmax(axis=1).tolist()
     assert ds["is_meta"].shape == (n,) and ds["team_id"].shape == (n,)
@@ -81,10 +83,10 @@ def test_offline_retrain_from_dumped_round(tmp_path):
 
     n = 32
     states = _fake_states(n)
-    probs = np.full((n, 22), 1 / 22, dtype=np.float32)
+    probs = np.full((n, NUM_ACTIONS), 1 / NUM_ACTIONS, dtype=np.float32)
     probs[:, 0] = 0.5
     probs /= probs.sum(axis=1, keepdims=True)
-    masks = np.ones((n, 22), dtype=np.float32)
+    masks = np.ones((n, NUM_ACTIONS), dtype=np.float32)
     outcomes = np.linspace(-1.0, 1.0, n).astype(np.float32)
     _dump_round_samples(str(tmp_path), 1, states, probs, masks, outcomes, None)
 

@@ -13,6 +13,7 @@ import torch
 
 from backend.ai.models.az.model import AUX_TARGET_DIM, ModularBattleNet
 from backend.ai.models.az.vocab import SLOT_COUNT, SLOT_MARKER_IDS
+from backend.ai.search.mcts_actions import NUM_ACTIONS
 
 
 def _batch(batch_size: int = 2, seq_len: int = 384) -> dict[str, torch.Tensor]:
@@ -84,13 +85,13 @@ def test_v5_flags_are_opt_in_and_change_output():
 
     assert base.slot_pool is False and base.aux_heads is False
     v5_value, v5_logits, v5_aux = v5.forward_with_aux(state)
-    assert v5_value.shape == (2, 1) and v5_logits.shape == (2, 22)
+    assert v5_value.shape == (2, 1) and v5_logits.shape == (2, NUM_ACTIONS)
     assert v5_aux.shape == (2, AUX_TARGET_DIM)
     assert torch.isfinite(v5_value).all() and torch.isfinite(v5_logits).all()
 
     # 推理路径（forward）只吐两个头，形状与 v4 一致
     value, logits = v5(state)
-    assert value.shape == (2, 1) and logits.shape == (2, 22)
+    assert value.shape == (2, 1) and logits.shape == (2, NUM_ACTIONS)
     _, _, aux_none = base.forward_with_aux(state)
     assert aux_none is None
 
@@ -111,7 +112,7 @@ def test_legacy_checkpoint_loads_as_v4(tmp_path):
     loaded = ModularBattleNet.load(str(path), device="cpu")
     assert loaded.slot_pool is False and loaded.aux_heads is False
     value, logits = loaded(_batch())
-    assert value.shape == (2, 1) and logits.shape == (2, 22)
+    assert value.shape == (2, 1) and logits.shape == (2, NUM_ACTIONS)
 
 
 def test_v5_checkpoint_roundtrip(tmp_path):
@@ -245,13 +246,13 @@ def test_train_rl_consumes_history_extra():
     buffer = RecentIterationsReplayBuffer(keep_iterations=1)
     buffer.push_batch(
         states,
-        np.eye(22, dtype=np.float32)[np.zeros(n, dtype=int)],
-        np.ones((n, 22), dtype=np.float32),
+        np.eye(NUM_ACTIONS, dtype=np.float32)[np.zeros(n, dtype=int)],
+        np.ones((n, NUM_ACTIONS), dtype=np.float32),
         np.linspace(-1.0, 1.0, n).astype(np.float32),
         np.arange(n, dtype=np.int64),
         obs_extra={
             "hist_feats": np.random.rand(n, 2, 26).astype(np.float32),
-            "hist_actions": np.random.randint(-1, 22, (n, 2, 2)).astype(np.int64),
+            "hist_actions": np.random.randint(-1, NUM_ACTIONS, (n, 2, 2)).astype(np.int64),
         },
     )
     assert buffer.obs_extra is not None
@@ -346,8 +347,8 @@ def test_train_rl_consumes_aux_labels():
     buffer = RecentIterationsReplayBuffer(keep_iterations=1)
     buffer.push_batch(
         states,
-        np.eye(22, dtype=np.float32)[np.zeros(n, dtype=int)],
-        np.ones((n, 22), dtype=np.float32),
+        np.eye(NUM_ACTIONS, dtype=np.float32)[np.zeros(n, dtype=int)],
+        np.ones((n, NUM_ACTIONS), dtype=np.float32),
         np.linspace(-1.0, 1.0, n).astype(np.float32),
         np.arange(n, dtype=np.int64),
         aux=np.full((n, AUX_TARGET_DIM), 0.5, dtype=np.float32),

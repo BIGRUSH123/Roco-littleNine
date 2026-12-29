@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from .action import Action
 from .battleskill import SkillUse
-from .item_policy import should_evolve, should_use_wish
+from .item_policy import should_evolve, should_use_photosynthesis, should_use_wish
 
 if TYPE_CHECKING:
     from .battle import Battle
@@ -229,10 +229,10 @@ class RuleAgent:
                     return _switch_action(replacement)
                 return _GATHER_ACTION
 
-        # 道具·愿力：换出的血脉技能比最强攻击更疼/能斩杀 → 先用道具再出招，
-        # 同一回合完成（放在换宠/聚能之后：确定要出手才花这一次次数与冷却）
+        # 道具·愿力 / 光合治愈（不消耗回合，先用道具再出招）
         if (item and item.can_use(battle.turn)
-                and should_use_wish(battle, self.team, s, opponent)):
+                and (should_use_wish(battle, self.team, s, opponent)
+                     or should_use_photosynthesis(battle, self.team, s))):
             return _ITEM_ACTION
 
         # 评分所有技能（威力通过伤害计算器估算，含克制/天气/印记）

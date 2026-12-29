@@ -79,9 +79,11 @@ def test_train_rl_ce_aux_path():
     assert set(states[0]) == set(keys)
     aux = np.random.default_rng(0).integers(0, 23, size=(n,), dtype=np.int64)
 
+    from backend.ai.search.mcts_actions import NUM_ACTIONS
+
     buf = RecentIterationsReplayBuffer(keep_iterations=1)
-    buf.push_batch(states, np.eye(22, dtype=np.float32)[np.zeros(n, dtype=int)],
-                   np.ones((n, 22), dtype=np.float32),
+    buf.push_batch(states, np.eye(NUM_ACTIONS, dtype=np.float32)[np.zeros(n, dtype=int)],
+                   np.ones((n, NUM_ACTIONS), dtype=np.float32),
                    np.linspace(-1, 1, n).astype(np.float32),
                    np.arange(n, dtype=np.int64), aux=aux)
     model = ModularBattleNet(trunk_dim=64, num_blocks=1, dropout=0.0,

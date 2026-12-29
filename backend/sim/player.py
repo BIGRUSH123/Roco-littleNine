@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 class Item:
     """玩家携带的道具。决定特殊操作类型与使用次数上限。"""
 
-    name: str                   # "进化之力" | "愿力"
+    name: str                   # "进化之力" | "愿力" | "光合治愈"
     max_uses: int               # 全场最大使用次数
     cooldown_turns: int = 0     # 两次使用间的最短回合间隔（0=无冷却）
     uses: int = 0               # 已使用次数
@@ -42,6 +42,11 @@ class Item:
     def wish(cls) -> 'Item':
         """愿力：全场 2 次，间隔≥4 回合（含使用回合间隔3回合）。"""
         return cls(name='愿力', max_uses=2, cooldown_turns=4)
+
+    @classmethod
+    def photosynthesis(cls) -> 'Item':
+        """光合治愈：全场 1 次，任意血脉可用，立即与回合末各回复 15% 最大生命（持续 3 回合，离场清除）。"""
+        return cls(name='光合治愈', max_uses=1, cooldown_turns=0)
 
 
 @dataclass

@@ -191,6 +191,24 @@ pub(super) fn phase_turn_end(
     // resolver.turn_end（tick + 冷却 + 暴风雪 + 天气 + 印记）
     if !turn_end_blocked {
         turn_end_settlement(state, engine, rng, false);
+        // 光合治愈：回合结束时恢复 15% 最大生命，持续 3 回合（换下场已随 battlefield scope 清除）
+        for &(pi, _, ai) in &sprites {
+            let sp = &mut state.players[pi].team[ai];
+            if sp.is_fainted() {
+                continue;
+            }
+            let rem = sp.modifiers.get("photosynthesis_turns").copied().unwrap_or(0.0) as i64;
+            if rem > 0 {
+                let amount = crate::damage::py_round(sp.max_hp as f64 * 0.15);
+                sp.heal(amount);
+                if rem <= 1 {
+                    sp.modifiers.remove("photosynthesis_turns");
+                    sp.mod_scopes.remove("photosynthesis_turns");
+                } else {
+                    sp.modifiers.insert("photosynthesis_turns".to_string(), (rem - 1) as f64);
+                }
+            }
+        }
     }
 
     // extra_turn 判定同样基于结算前的 sprites 快照（py 1806-1809）

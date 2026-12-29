@@ -25,7 +25,8 @@ def client() -> TestClient:
 def sample_sprite_selection(client: TestClient) -> dict:
     resp = client.get("/api/sprites")
     assert resp.status_code == 200
-    sprites = resp.json()
+    data = resp.json()
+    sprites = data["sprites"] if isinstance(data, dict) else data
     assert isinstance(sprites, list) and len(sprites) > 0
     for entry in sprites:
         skills = entry.get("skills") or []

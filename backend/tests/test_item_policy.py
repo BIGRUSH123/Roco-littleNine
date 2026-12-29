@@ -71,31 +71,31 @@ def test_evolution_power_skipped_without_leader_form(agent_cls):
     assert action.kind != "item"
 
 
-# ══ 愿力：换出的血脉技能更疼 / 能斩杀才用 ══
+# ══ 愿力：换出的「愿力冲击」（血脉属性，2费80威力动态攻击）更疼 / 能斩杀才用 ══
 
 
 @pytest.mark.parametrize("agent_cls", _agents())
-def test_wish_used_when_bloodline_skill_hits_harder(agent_cls):
-    """草衣虫 · 血脉光 → 虹光冲击（100 威力魔攻）比自身攻击更疼 → 用愿力。"""
-    b = _battle("草衣虫", "光", ["猛烈撞击", "甩水"], Item.wish())
+def test_wish_used_when_wish_impact_hits_harder(agent_cls):
+    """草衣虫 · 血脉火 → 愿力冲击（火系80威力动态攻击，克制草/虫系花衣蝶）比自身攻击更疼 → 用愿力。"""
+    b = _battle("草衣虫", "火", ["猛烈撞击", "甩水"], Item.wish())
     s, opp = b.player_a.active, b.player_b.active
     wish = item_policy.bloodline_skill(b, s)
-    assert wish is not None and wish.name == "虹光冲击"
+    assert wish is not None and wish.name == "愿力冲击" and wish.element == "火"
     wish_dmg = item_policy.estimate_damage(b, s, opp, wish, "A")
     best_dmg = item_policy.best_attack_damage(b, s, opp, "A")
-    assert wish_dmg > best_dmg, f"夹具失效：愿力技 {wish_dmg} 未超过最强攻击 {best_dmg}"
+    assert wish_dmg > best_dmg, f"夹具失效：愿力冲击 {wish_dmg} 未超过最强攻击 {best_dmg}"
 
     action = agent_cls("A", b.player_a).choose_action(b)
     assert action.kind == "item"
 
 
 @pytest.mark.parametrize("agent_cls", _agents())
-def test_wish_used_when_bloodline_skill_kills(agent_cls):
-    """血脉技能能斩杀（对面 50 血 < 68 伤害）而自身攻击杀不掉 → 用愿力斩杀。"""
-    b = _battle("草衣虫", "光", ["猛烈撞击", "甩水"], Item.wish())
+def test_wish_used_when_wish_impact_kills(agent_cls):
+    """愿力冲击能斩杀而自身攻击杀不掉 → 用愿力斩杀。"""
+    b = _battle("草衣虫", "火", ["猛烈撞击", "甩水"], Item.wish())
     s, opp = b.player_a.active, b.player_b.active
     best_dmg = item_policy.best_attack_damage(b, s, opp, "A")
-    opp.current_hp = best_dmg + 1          # 自身打不死、血脉技能能打死
+    opp.current_hp = best_dmg + 1
     assert item_policy.wish_decision(b, "A", s, opp) == "kill"
 
     action = agent_cls("A", b.player_a).choose_action(b)
@@ -103,24 +103,15 @@ def test_wish_used_when_bloodline_skill_kills(agent_cls):
 
 
 @pytest.mark.parametrize("agent_cls", _agents())
-def test_wish_skipped_when_bloodline_skill_is_status(agent_cls):
-    """血脉火 → 引燃是状态技（伤害 0）→ 愿力换不出输出，不用。"""
-    b = _battle("草衣虫", "火", ["猛烈撞击", "甩水"], Item.wish())
-    wish = item_policy.bloodline_skill(b, b.player_a.active)
-    assert wish is not None and not wish.is_attack
-    action = agent_cls("A", b.player_a).choose_action(b)
-    assert action.kind != "item"
-
-
-@pytest.mark.parametrize("agent_cls", _agents())
-def test_wish_skipped_when_bloodline_skill_is_weaker(agent_cls):
-    """血脉草 → 荆棘爪（35 伤害）不如自身最强攻击（46）→ 不用。"""
+def test_wish_skipped_when_wish_impact_is_weaker(agent_cls):
+    """草衣虫 · 血脉草（被虫/草系花衣蝶抵抗）→ 愿力冲击不如自身最强攻击 → 不用。"""
     b = _battle("草衣虫", "草", ["猛烈撞击", "甩水"], Item.wish())
     s, opp = b.player_a.active, b.player_b.active
     wish = item_policy.bloodline_skill(b, s)
+    assert wish is not None and wish.name == "愿力冲击" and wish.element == "草"
     wish_dmg = item_policy.estimate_damage(b, s, opp, wish, "A")
     best_dmg = item_policy.best_attack_damage(b, s, opp, "A")
-    assert wish_dmg <= best_dmg, f"夹具失效：愿力技 {wish_dmg} 超过了最强攻击 {best_dmg}"
+    assert wish_dmg <= best_dmg, f"夹具失效：愿力冲击 {wish_dmg} 超过了最强攻击 {best_dmg}"
 
     action = agent_cls("A", b.player_a).choose_action(b)
     assert action.kind != "item"
@@ -128,13 +119,32 @@ def test_wish_skipped_when_bloodline_skill_is_weaker(agent_cls):
 
 @pytest.mark.parametrize("agent_cls", _agents())
 def test_wish_skipped_with_non_elemental_bloodline(agent_cls):
-    """首领血脉用不了愿力（愿力要求元素血脉）→ 引擎判定不可用，agent 不空放。
-
-    注：不传血脉时 `factory.build_sprite` 会默认取自体属性（`species.elements[0]`），
-    所以"没有血脉"这种状态在引擎里其实不存在，只能拿首领血脉做反例。
-    """
+    """首领血脉用不了愿力（愿力要求元素血脉）→ 引擎判定不可用，agent 不空放。"""
     b = _battle("草衣虫", "首领", ["猛烈撞击", "甩水"], Item.wish())
     assert b.player_a.active.bloodline == "首领"
     assert not b.item_usable("A")
+    action = agent_cls("A", b.player_a).choose_action(b)
+    assert action.kind != "item"
+
+
+# ══ 光合治愈：任意血脉可用，血量跌破阈值触发 ══
+
+
+@pytest.mark.parametrize("agent_cls", _agents())
+def test_photosynthesis_used_when_damaged_any_bloodline(agent_cls):
+    """首领血脉也可以用光合治愈，残血时触发。"""
+    b = _battle("水灵", "首领", ["猛烈撞击", "甩水"], Item.photosynthesis(), opp="雪怪")
+    s = b.player_a.active
+    s.current_hp = round(s.max_hp * 0.5)
+    assert b.item_usable("A")
+    action = agent_cls("A", b.player_a).choose_action(b)
+    assert action.kind == "item"
+
+
+@pytest.mark.parametrize("agent_cls", _agents())
+def test_photosynthesis_skipped_at_full_hp(agent_cls):
+    """满血时不浪费全场一次的光合治愈。"""
+    b = _battle("草衣虫", "火", ["猛烈撞击", "甩水"], Item.photosynthesis())
+    assert b.item_usable("A")
     action = agent_cls("A", b.player_a).choose_action(b)
     assert action.kind != "item"

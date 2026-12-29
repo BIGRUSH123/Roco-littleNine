@@ -72,6 +72,11 @@ class BattleMechanicsMixin:
         if kind == 'gather':
             if getattr(user, '_charging', False):
                 return ActionCheck(False, "illegal", "charging_locked", True)
+            if action.branch is not None and action.branch > 0:
+                from backend.engine import mechanisms as _mech
+                gather_choices = _mech.choices_for(self, user, action="gather")
+                if action.branch > len(gather_choices):
+                    return ActionCheck(False, "illegal", "no_such_branch", True)
             return _OK
 
         if kind == 'switch':
@@ -106,7 +111,24 @@ class BattleMechanicsMixin:
                           or int(user._modifiers.get('charge_any_skill', 0) or 0) > 0)
                 if not (releases or usable):
                     return ActionCheck(False, "illegal", "charging_locked", True)
-            can_pay, cost, hp_cost = self.can_pay_skill_energy_cost(team, user, bs, idx)
+            branch_cost_delta = 0
+            if action.branch is not None and action.branch > 0:
+                choices = self.skill_choices(user, bs)
+                if action.branch >= len(choices):
+                    return ActionCheck(False, "illegal", "no_such_branch", True)
+                chosen = choices[action.branch]
+                for _e in (chosen.get("effects") or ()):
+                    if (getattr(_e, 'attr', '') == "energy_cost"
+                            and getattr(_e, 'target', '') == "skill_off_0"
+                            and getattr(_e, 'mode', 'add') == "add"):
+                        try:
+                            _d = getattr(_e, 'delta', 0)
+                            branch_cost_delta += int(getattr(_d, 'value', _d))
+                        except Exception:
+                            pass
+            can_pay, cost, hp_cost = self.can_pay_skill_energy_cost(
+                team, user, bs, idx, cost_delta=branch_cost_delta
+            )
             if not can_pay:
                 code = "no_hp_price" if hp_cost > 0 else "insufficient_energy"
                 return ActionCheck(False, "illegal", code, True,
@@ -114,6 +136,24 @@ class BattleMechanicsMixin:
             return _OK
 
         return _OK
+
+    def skill_choices(self, user: 'Sprite', bs) -> tuple:
+        """返回技能当前可选的 choices 分支元组（技能自带 + 特性 grant_choice）。
+
+        当技能本身无原生 choices 但被特性授予额外分支（如「异类」）时，
+        下标 0 保留为默认空分支，授予分支从下标 1 起（与 gather 分支约定一致）。
+        """
+        from backend.engine import mechanisms as _mech
+        record_name = bs.replaced_by.name if getattr(bs, 'replaced_by', None) is not None else bs.base.name
+        try:
+            record = self._get_skill_record(record_name)
+        except Exception:
+            record = None
+        base_choices = tuple(getattr(record, 'choices', ()) or ()) if record is not None else ()
+        extra_choices = tuple(_mech.choices_for(self, user, action="", bs=bs))
+        if not base_choices and extra_choices:
+            return ({"name": "", "cond": None, "effects": ()},) + extra_choices
+        return base_choices + extra_choices
 
     def _apply_pending_entry_effects(self, team: str, sprite: 'Sprite') -> None:
         pending = self.pending_effects.get(team, [])
@@ -452,13 +492,40 @@ class BattleMechanicsMixin:
         if not item or not item.can_use(self.turn):
             return False
         sprite = player.active
-        if sprite is None:
+        if sprite is None or sprite.is_fainted:
             return False
         if item.name == '进化之力':
             return bool(self.item_variants(team))
         if item.name == '愿力':
-            return sprite.bloodline in ELEMENTAL_BLOODLINES
+            return sprite.bloodline in ELEMENTAL_BLOODLINES and len(sprite.skills) > 0
+        if item.name == '光合治愈':
+            return True
         return True
+
+    def _build_wish_impact_skill(self, element: str):
+        """构造血脉属性对应的「愿力冲击」临时 BattleSkill。"""
+        from .battleskill import BattleSkill
+        from .skill import Skill
+
+        bs = None
+        if self.skill_loader is not None:
+            loaded = self.skill_loader(['愿力冲击'])
+            if loaded:
+                bs = loaded[0]
+        if bs is None:
+            bs = BattleSkill(base=Skill(
+                id=0,
+                name='愿力冲击',
+                element=element,
+                skill_type='动态攻击',
+                power=80,
+                energy_cost=2,
+                counter='状态',
+                description='造成伤害，类型取决于精灵攻击最高的一项。应对状态：本次威力+150%。',
+            ))
+        bs._element_override = element
+        bs.is_temporary = True
+        return bs
 
     def _resolve_item(self, team: str, variant: int | None = None) -> str:
         """使用道具，立即应用效果。返回道具名（用于记录）。
@@ -516,24 +583,25 @@ class BattleMechanicsMixin:
             return '进化之力'
 
         elif item.name == '愿力':
-            # 愿力：用血脉对应的血脉技能替换一技能（技能槽0），持续一回合
+            # 愿力强化：将本回合一技能（技能槽0）替换为血脉属性的「愿力冲击」，持续一回合
+            if len(sprite.skills) == 0:
+                return ''
             bl_element = sprite.bloodline
-            bl_skill_id = sprite.bloodline_skills.get(bl_element)
-            if bl_skill_id is None:
-                return ''
-            if self.skill_loader is None:
-                return ''
             item.use(self.turn)
-            new_skill_name = self._get_skill_name_by_id(bl_skill_id)
-            if new_skill_name:
-                new_skills = self.skill_loader([new_skill_name])
-                if new_skills and len(sprite.skills) > 0:
-                    old_name = sprite.skills[0].name
-                    # 存入还原队列，回合结束时还原
-                    self._wish_restore[(team, 0)] = sprite.skills[0]
-                    sprite.skills[0] = new_skills[0]
-                    return f'愿力({old_name}→{new_skills[0].name})'
-            return '愿力'
+            old_name = sprite.skills[0].name
+            wish_skill = self._build_wish_impact_skill(bl_element)
+            # 存入还原队列，回合结束时还原
+            self._wish_restore[(team, 0)] = sprite.skills[0]
+            sprite.skills[0] = wish_skill
+            return f'愿力({old_name}→愿力冲击[{bl_element}])'
+
+        elif item.name == '光合治愈':
+            # 光合治愈：立即回复 15% 最大生命，并在接下来 3 回合末回复 15% 最大生命（离场不保留）
+            item.use(self.turn)
+            healed = sprite.heal(round(sprite.max_hp * 0.15))
+            sprite._modifiers['photosynthesis_turns'] = 3
+            sprite._mod_scopes['photosynthesis_turns'] = 'battlefield'
+            return f'光合治愈(+{healed}HP)' if healed > 0 else '光合治愈'
 
         return item.name
 

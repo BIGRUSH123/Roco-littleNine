@@ -167,6 +167,20 @@ class BattleTurnEndMixin:
                 events.append('⏳ 回合末效果被抑制（陨落）')
         else:
             events += SkillResolver.turn_end(sprites, self.globals)
+            # 光合治愈：回合结束时恢复 15% 最大生命，持续 3 回合（换下场已随 battlefield scope 清除）
+            for _team, _sp in sprites.items():
+                if _sp.is_fainted:
+                    continue
+                _photo_rem = int(_sp._modifiers.get('photosynthesis_turns', 0))
+                if _photo_rem > 0:
+                    _healed = _sp.heal(round(_sp.max_hp * 0.15))
+                    if not mcts_sim and _healed > 0:
+                        events.append(f'{_sp.name} 光合治愈回复 {_healed} 点生命')
+                    if _photo_rem <= 1:
+                        _sp._modifiers.pop('photosynthesis_turns', None)
+                        _sp._mod_scopes.pop('photosynthesis_turns', None)
+                    else:
+                        _sp._modifiers['photosynthesis_turns'] = _photo_rem - 1
 
         # 双向光速：extra_turn_end flag 让回合末效果额外触发一次（被抑制时不生效）
         extra_turn = (not turn_end_blocked) and any(

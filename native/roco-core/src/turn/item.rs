@@ -27,6 +27,48 @@ pub fn item_variants(state: &BattleState, pi: usize) -> &[crate::battle_state::L
     &sp.leader_forms[..n]
 }
 
+/// 构造血脉属性对应的「愿力冲击」临时 BattleSkill（对齐 battle_mechanics.py:_build_wish_impact_skill）。
+pub fn build_wish_impact_skill(element: &str) -> BattleSkill {
+    let mut base = crate::data::skills::skill_by_name("愿力冲击").unwrap_or_else(|| {
+        crate::data::skills::SkillJson {
+            id: 0,
+            name: "愿力冲击".to_string(),
+            element: element.to_string(),
+            skill_type: "动态攻击".to_string(),
+            power: 80,
+            energy_cost: 2,
+            counter: "状态".to_string(),
+            priority: 0,
+            combo: 1,
+            combo_keyword: Some(false),
+            effects: vec![serde_json::json!({
+                "when": { "cond": "counter_succeeded" },
+                "then": [{
+                    "op": "mult_mod",
+                    "target": "skill_off_0",
+                    "attr": "power_mult",
+                    "value": 2.5
+                }]
+            })],
+            exclusive_to: String::new(),
+            transmission: 0,
+            description: "造成伤害，类型取决于精灵攻击最高的一项。应对状态：本次威力+150%。".to_string(),
+            usable_while_charging: false,
+            use_devotion: false,
+            choices: Vec::new(),
+            morph: None,
+            qiaobian: None,
+            tag: String::new(),
+        }
+    });
+    base.id = 0;
+    base.element = element.to_string();
+    let mut bs = BattleSkill::from_base(base);
+    bs.element_override = element.to_string();
+    bs.is_temporary = true;
+    bs
+}
+
 /// 当前场上精灵能否使用队伍道具（对齐 battle_mechanics.py:item_usable）。
 pub fn item_usable(state: &BattleState, pi: usize) -> bool {
     let turn = state.turn;
@@ -39,16 +81,23 @@ pub fn item_usable(state: &BattleState, pi: usize) -> bool {
         return false;
     }
     let sp = &state.players[pi].team[ai];
+    if sp.is_fainted() {
+        return false;
+    }
     if item.name == "进化之力" {
         return !item_variants(state, pi).is_empty();
     }
     if item.name == "愿力" {
-        return ELEMENTAL_BLOODLINES_RUST.contains(&sp.bloodline.as_str());
+        return ELEMENTAL_BLOODLINES_RUST.contains(&sp.bloodline.as_str())
+            && !sp.skills.is_empty();
+    }
+    if item.name == "光合治愈" {
+        return true;
     }
     true
 }
 
-/// 道具使用（_resolve_item）：进化之力（支持多首领形态 variant 0..4） / 愿力。
+/// 道具使用（_resolve_item）：进化之力（支持多首领形态 variant 0..4） / 愿力 / 光合治愈。
 pub fn resolve_item_variant(
     state: &mut BattleState,
     engine: &mut VmEngine,
@@ -99,25 +148,35 @@ pub fn resolve_item_variant(
         return "进化之力".into();
     }
     if item_name == "愿力" {
-        let bl_skill = state.players[pi].team[ai].bloodline_skill.clone();
-        let Some(mut new_skill) = bl_skill else { return String::new() };
         let has_slot = !state.players[pi].team[ai].skills.is_empty();
         if !has_slot {
             return String::new();
         }
+        let bl_element = state.players[pi].team[ai].bloodline.clone();
         {
             let item = state.players[pi].item.as_mut().unwrap();
             item.uses += 1;
             item.last_use_turn = turn;
         }
-        new_skill.id = 0;
         let old = state.players[pi].team[ai].skills[0].clone();
         let key = format!("{}:0", team);
         state.wish_restore.insert(key, old);
-        let mut bs_new = BattleSkill::from_base(new_skill);
-        bs_new.is_temporary = true;
+        let bs_new = build_wish_impact_skill(&bl_element);
         state.players[pi].team[ai].skills[0] = bs_new;
         return "愿力".into();
+    }
+    if item_name == "光合治愈" {
+        {
+            let item = state.players[pi].item.as_mut().unwrap();
+            item.uses += 1;
+            item.last_use_turn = turn;
+        }
+        let sprite = &mut state.players[pi].team[ai];
+        let amount = crate::damage::py_round(sprite.max_hp as f64 * 0.15);
+        sprite.heal(amount);
+        sprite.modifiers.insert("photosynthesis_turns".to_string(), 3.0);
+        sprite.mod_scopes.insert("photosynthesis_turns".to_string(), "battlefield".to_string());
+        return "光合治愈".into();
     }
     item_name
 }

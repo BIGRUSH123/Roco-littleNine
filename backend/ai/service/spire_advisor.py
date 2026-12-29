@@ -481,13 +481,19 @@ _ABNORMAL_ALIASES: dict[str, str] = {
 }
 
 
-def _apply_abnormals_override(sprite: Sprite, abnormals: dict[str, int] | None) -> list[str]:
-    """按 {异常名: 层数} 覆写精灵异常状态（层数 <= 0 表示清除）。"""
+def _apply_abnormals_override(
+    sprite: Sprite,
+    abnormals: dict[str, int] | None,
+    *,
+    replace: bool = False,
+) -> list[str]:
+    """按 {异常名: 层数} 覆写精灵异常状态（层数 <= 0 表示清除；replace=True 时清除未在观测中的旧异常）。"""
     if abnormals is None:
         return []
     from backend.engine.abnormal_config import ABNORMAL_TEMPLATES
 
     warnings: list[str] = []
+    keep_names: set[str] = set()
     for raw_name, raw_stacks in abnormals.items():
         raw_clean = str(raw_name).strip()
         name = _ABNORMAL_ALIASES.get(raw_clean, raw_clean)
@@ -499,6 +505,7 @@ def _apply_abnormals_override(sprite: Sprite, abnormals: dict[str, int] | None) 
         if template is None:
             warnings.append(f"未知异常状态: {raw_clean!r}（已忽略）")
             continue
+        keep_names.add(name)
         existing = sprite._find_abnormal(name)
         if existing is not None:
             sprite.update_stacks(name, stacks)
@@ -507,7 +514,90 @@ def _apply_abnormals_override(sprite: Sprite, abnormals: dict[str, int] | None) 
             ae.stacks = stacks
             ae.source = "live_sync"
             sprite.add_effect(ae)
+    if replace:
+        for e in list(sprite.get_effects("abnormal")):
+            if e.name not in keep_names:
+                sprite.remove_effect(e.name, category="abnormal")
     return warnings
+
+
+def _apply_marks_override(
+    battle_globals: Any,
+    team: str,
+    marks: dict[str, int] | None,
+    *,
+    replace: bool = False,
+) -> list[str]:
+    """按 {印记名: 层数} 覆写队伍印记（层数 <= 0 表示清除；replace=True 时清除未在观测中的旧印记）。"""
+    if marks is None:
+        return []
+    from dataclasses import replace as _dc_replace
+
+    from backend.engine.mark_config import canonical_mark_name, mark_template
+
+    battle_globals.mark_effects.setdefault(team, [])
+    me_list = battle_globals.mark_effects[team]
+    warnings: list[str] = []
+    keep_names: set[str] = set()
+    for raw_name, raw_stacks in marks.items():
+        raw_clean = str(raw_name).strip()
+        name = canonical_mark_name(raw_clean)
+        stacks = int(raw_stacks)
+        if stacks <= 0:
+            me_list[:] = [e for e in me_list if e.name != name]
+            continue
+        template = mark_template(name)
+        if template is None:
+            warnings.append(f"未知印记: {raw_clean!r}（已忽略）")
+            continue
+        keep_names.add(template.name)
+        existing = next((e for e in me_list if e.name == template.name), None)
+        if existing is not None:
+            existing.stacks = stacks
+        else:
+            me_list.append(_dc_replace(template, stacks=stacks, source="live_sync"))
+    if replace:
+        me_list[:] = [e for e in me_list if e.name in keep_names]
+    return warnings
+
+
+def _apply_statuses_override(
+    sprite: Sprite,
+    statuses: dict[str, int] | None,
+    *,
+    replace: bool = False,
+) -> None:
+    """按 {特殊词条名: 层数} 覆写精灵特殊状态（目前将「禁足」同步到 sprite.locked_turns）。"""
+    if statuses is None:
+        return
+    if "禁足" in statuses:
+        stacks = int(statuses["禁足"])
+        sprite.locked_turns = max(1, stacks) if stacks > 0 else 0
+    elif replace:
+        sprite.locked_turns = 0
+
+
+def _apply_traits_override(
+    store: dict[int, dict[str, int]],
+    slot_idx: int,
+    traits: dict[str, int] | None,
+    *,
+    replace: bool = False,
+) -> None:
+    """按 {特性名: 层数} 同步脚下状态栏观测到的当前在场特性状态（<=0 视为清除）。"""
+    if traits is None:
+        return
+    cur = {} if replace else dict(store.get(slot_idx, {}))
+    for name, raw_val in traits.items():
+        clean = str(name).strip()
+        if not clean:
+            continue
+        val = int(raw_val)
+        if val <= 0:
+            cur.pop(clean, None)
+        else:
+            cur[clean] = val
+    store[slot_idx] = cur
 
 
 def _pick_placeholder_species_name(factory: SimFactory) -> str:
@@ -550,6 +640,8 @@ class LiveShadowBattle:
             item_obj = Item.wish()
         elif own_item == "进化之力":
             item_obj = Item.leader()
+        elif own_item == "光合治愈":
+            item_obj = Item.photosynthesis()
 
         player_a = factory.build_player("我方", own_team_specs, item=item_obj)
         if 0 <= lead_index < len(player_a.team):
@@ -575,6 +667,8 @@ class LiveShadowBattle:
         self.seen_opp_skills: dict[int, set[str]] = {}
         self.opp_slot_by_name: dict[str, int] = {}
         self._opp_unseen_slots: list[int] = list(range(opp_count))
+        self._own_hud_traits: dict[int, dict[str, int]] = {}
+        self._opp_hud_traits: dict[int, dict[str, int]] = {}
         self.turn_history: list[dict[str, Any]] = []
         self._undo_stack: list[dict[str, Any]] = []
         self._last_step_diff: dict[str, Any] | None = None
@@ -639,7 +733,7 @@ class LiveShadowBattle:
 
         for raw in skill_names:
             sk_name = str(raw).strip()
-            if not sk_name:
+            if not sk_name or sk_name == "聚能":
                 continue
             skill_obj = self.factory.get_skill_by_name(sk_name)
             if skill_obj is None:
@@ -917,6 +1011,11 @@ class LiveShadowBattle:
                 pb.item = Item.wish()
             if pb.item.name == "愿力" and pb.item.can_use(self.battle.turn):
                 pb.item.use(self.battle.turn)
+        elif item_name == "光合治愈":
+            if pb.item is None or pb.item.name != "光合治愈":
+                pb.item = Item.photosynthesis()
+            if not pb.item.is_exhausted:
+                pb.item.use(self.battle.turn)
 
     def sync(
         self,
@@ -936,6 +1035,9 @@ class LiveShadowBattle:
         own_skills: list[str] | None = None,
         own_item_used: str | None = None,
         own_abnormals: dict[str, int] | None = None,
+        own_marks: dict[str, int] | None = None,
+        own_statuses: dict[str, int] | None = None,
+        own_traits: dict[str, int] | None = None,
         own_bench_updates: list[dict[str, Any]] | None = None,
         # 敌方覆写
         opp_active_name: str | None = None,
@@ -952,6 +1054,10 @@ class LiveShadowBattle:
         opp_fainted_names: list[str] | None = None,
         opp_alive_count: int | None = None,
         opp_abnormals: dict[str, int] | None = None,
+        opp_marks: dict[str, int] | None = None,
+        opp_statuses: dict[str, int] | None = None,
+        opp_traits: dict[str, int] | None = None,
+        replace_abnormals: bool = False,
         # 战场全局覆写
         weather: str | None = None,
         weather_turns: int | None = None,
@@ -1037,7 +1143,10 @@ class LiveShadowBattle:
             warnings.extend(self.set_own_skills(self.battle.player_a.active_index, own_skills))
         _apply_hp_override(own_active, hp=own_hp, max_hp=own_max_hp, hp_pct=own_hp_pct)
         _apply_energy_override(own_active, own_energy)
-        warnings.extend(_apply_abnormals_override(own_active, own_abnormals))
+        warnings.extend(_apply_abnormals_override(own_active, own_abnormals, replace=replace_abnormals))
+        warnings.extend(_apply_marks_override(self.battle.globals, "A", own_marks, replace=replace_abnormals))
+        _apply_statuses_override(own_active, own_statuses, replace=replace_abnormals)
+        _apply_traits_override(self._own_hud_traits, self.battle.player_a.active_index, own_traits, replace=replace_abnormals)
 
         if own_bench_updates:
             for upd in own_bench_updates:
@@ -1093,9 +1202,12 @@ class LiveShadowBattle:
             opp_active = self.battle.player_b.active
             _apply_hp_override(opp_active, hp=opp_hp, hp_pct=opp_hp_pct)
             _apply_energy_override(opp_active, opp_energy)
-            warnings.extend(_apply_abnormals_override(opp_active, opp_abnormals))
-        elif any(v is not None for v in (opp_hp, opp_hp_pct, opp_energy, opp_abnormals)):
+            warnings.extend(_apply_abnormals_override(opp_active, opp_abnormals, replace=replace_abnormals))
+            _apply_statuses_override(opp_active, opp_statuses, replace=replace_abnormals)
+            _apply_traits_override(self._opp_hud_traits, self.battle.player_b.active_index, opp_traits, replace=replace_abnormals)
+        elif any(v is not None for v in (opp_hp, opp_hp_pct, opp_energy, opp_abnormals, opp_statuses, opp_traits)):
             warnings.append("敌方首发精灵尚未登记（opp.active_name），已暂缓覆写敌方血量/能量")
+        warnings.extend(_apply_marks_override(self.battle.globals, "B", opp_marks, replace=replace_abnormals))
 
         # 敌方道具消耗同步（首领形态自动锁定进化之力已耗尽；愿力走冷却与次数上限防重计）
         opp_has_leader = opp_leader_evolved or any(
@@ -1564,6 +1676,7 @@ class LiveShadowBattle:
                 "is_active": i == self.battle.player_a.active_index,
                 "skills": [bs.name for bs in sp.skills],
                 "abnormals": dict(eff.get("abnormals", {})),
+                "hud_traits": dict(self._own_hud_traits.get(i, {})),
                 "stages": {k: int(v) for k, v in (eff.get("stages") or {}).items() if int(v) != 0},
                 "positive": int(eff.get("positive", 0) or 0),
                 "negative": int(eff.get("negative", 0) or 0),
@@ -1584,6 +1697,7 @@ class LiveShadowBattle:
                 "is_active": slot == self.battle.player_b.active_index,
                 "revealed_skills": sorted(self.seen_opp_skills.get(slot, set())),
                 "abnormals": dict(eff.get("abnormals", {})),
+                "hud_traits": dict(self._opp_hud_traits.get(slot, {})),
                 "stages": {k: int(v) for k, v in (eff.get("stages") or {}).items() if int(v) != 0},
                 "positive": int(eff.get("positive", 0) or 0),
                 "negative": int(eff.get("negative", 0) or 0),
@@ -1591,6 +1705,11 @@ class LiveShadowBattle:
 
         opp_alive_total = sum(1 for sp in self.battle.player_b.team if not sp.is_fainted)
         own_item_obj = self.battle.player_a.item
+        opp_active_slot = (
+            self.battle.player_b.active_index
+            if self.battle.player_b.active_index in self.seen_opp_sprites
+            else None
+        )
         return {
             "turn": self.battle.turn,
             "weather": self.battle.globals.weather,
@@ -1600,12 +1719,10 @@ class LiveShadowBattle:
             "own_item": own_item_obj.name if own_item_obj is not None else None,
             "own_item_exhausted": bool(own_item_obj.is_exhausted) if own_item_obj is not None else True,
             "own_active_index": self.battle.player_a.active_index,
+            "own_traits": dict(self._own_hud_traits.get(self.battle.player_a.active_index, {})),
             "own_team": own_team,
-            "opp_active_slot": (
-                self.battle.player_b.active_index
-                if self.battle.player_b.active_index in self.seen_opp_sprites
-                else None
-            ),
+            "opp_active_slot": opp_active_slot,
+            "opp_traits": dict(self._opp_hud_traits.get(opp_active_slot, {})) if opp_active_slot is not None else {},
             "opp_seen_team": seen_opp_team,
             "opp_unseen_count": len(self._opp_unseen_slots),
             "opp_alive_count": opp_alive_total,

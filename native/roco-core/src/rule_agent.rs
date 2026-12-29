@@ -15,10 +15,12 @@ use crate::vm_exec;
 use serde_json::Value as J;
 use std::cell::Cell;
 
+#[derive(Debug, Clone)]
 pub struct Action {
     pub kind: &'static str, // "skill" | "gather" | "switch" | "item"
     pub skill_index: Option<usize>,
     pub switch_index: Option<usize>,
+    pub branch: Option<usize>,
 }
 
 const AGGRESSION: f64 = 0.5;
@@ -139,7 +141,7 @@ fn json_has_op(e: &J, target_op: &str) -> bool {
     }
 }
 
-fn would_charge(bs: &BattleSkill, attacker: &crate::battle_state::Sprite) -> bool {
+pub(crate) fn would_charge(bs: &BattleSkill, attacker: &crate::battle_state::Sprite) -> bool {
     let effs = &bs.effective_base().effects;
     if !effs.iter().any(|e| json_has_op(e, "charge")) {
         return false;
@@ -150,7 +152,7 @@ fn would_charge(bs: &BattleSkill, attacker: &crate::battle_state::Sprite) -> boo
     (attacker.modifiers.get("pre_charged").copied().unwrap_or(0.0) as i64) <= 0
 }
 
-fn can_pay_skill(
+pub(crate) fn can_pay_skill(
     state: &BattleState,
     team: &str,
     user_idx: usize,
@@ -164,7 +166,12 @@ fn can_pay_skill(
     if cost <= 0 || user.energy >= cost {
         return true;
     }
-    let blood_price = user.modifiers.get("blood_price").copied().unwrap_or(0.0);
+    let blood_price = user
+        .modifiers
+        .get("blood_price")
+        .copied()
+        .unwrap_or(0.0)
+        .max(bs.declared_hp_energy_price());
     if blood_price <= 0.0 {
         return false;
     }
@@ -215,7 +222,7 @@ fn build_estimate_ctx(
     ctx
 }
 
-fn would_redirect_to_self(
+pub(crate) fn would_redirect_to_self(
     state: &BattleState,
     atk_pi: usize,
     atk_si: usize,
@@ -475,7 +482,7 @@ fn eval_same_turn_mods(
 }
 
 /// resolver.calc_damage 的完整规则评估版（对齐 backend/sim/resolver.py）。
-fn estimate_damage_bs(
+pub(crate) fn estimate_damage_bs(
     state: &BattleState,
     atk_pi: usize,
     atk_si: usize,
@@ -488,7 +495,7 @@ fn estimate_damage_bs(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn estimate_damage_bs_ex(
+pub(crate) fn estimate_damage_bs_ex(
     state: &BattleState,
     atk_pi: usize,
     atk_si: usize,
@@ -590,7 +597,7 @@ fn estimate_damage_bs_ex(
     let weather_mult = if crate::cond::normalize_weather(&state.globals.weather) == "rain"
         && elem.contains('水')
     {
-        1.5
+        1.75
     } else {
         1.0
     };
@@ -709,22 +716,28 @@ fn item_usable(state: &BattleState, team: &str) -> bool {
         "愿力" => {
             ELEMENTAL_BLOODLINES.contains(&s.bloodline.as_str())
                 && !s.skills.is_empty()
-                && bloodline_skill_of(s).is_some()
         }
+        "光合治愈" => true,
         _ => false,
     }
 }
 
 fn bloodline_skill_of(sprite: &crate::battle_state::Sprite) -> Option<BattleSkill> {
-    if sprite.bloodline.is_empty() || sprite.bloodline == "首领" {
+    if !ELEMENTAL_BLOODLINES.contains(&sprite.bloodline.as_str()) {
         return None;
     }
-    if let Some(sk) = &sprite.bloodline_skill {
-        return Some(BattleSkill::from_base(sk.clone()));
+    Some(crate::turn::build_wish_impact_skill(&sprite.bloodline))
+}
+
+fn should_use_photosynthesis(state: &BattleState, team: &str) -> bool {
+    let p_idx = pi(team);
+    let p = &state.players[p_idx];
+    let Some(item) = &p.item else { return false };
+    if item.name != "光合治愈" || !item_usable(state, team) {
+        return false;
     }
-    let sid = sprite.bloodline_skills.get(&sprite.bloodline).copied()?;
-    let sj = crate::data::skills::skill_by_id(sid)?;
-    Some(BattleSkill::from_base(sj.clone()))
+    let s = p.active();
+    s.max_hp > 0 && (s.current_hp as f64 / s.max_hp as f64) <= 0.75
 }
 
 fn should_evolve(state: &BattleState, team: &str) -> bool {
@@ -852,8 +865,8 @@ impl RuleAgent {
         // 已力竭 → 强制换宠
         if s.is_fainted() {
             return match p.find_replacement() {
-                Some(r) => Action { kind: "switch", skill_index: None, switch_index: Some(r) },
-                None => Action { kind: "gather", skill_index: None, switch_index: None },
+                Some(r) => Action { kind: "switch", skill_index: None, switch_index: Some(r), branch: None },
+                None => Action { kind: "gather", skill_index: None, switch_index: None, branch: None },
             };
         }
 
@@ -863,7 +876,7 @@ impl RuleAgent {
                 && item.name == "进化之力"
                 && should_evolve(state, self.team)
             {
-                return Action { kind: "item", skill_index: None, switch_index: None };
+                return Action { kind: "item", skill_index: None, switch_index: None, branch: None };
             }
         }
 
@@ -871,14 +884,14 @@ impl RuleAgent {
         let hp_ratio = if s.max_hp > 0 { s.current_hp as f64 / s.max_hp as f64 } else { 0.0 };
         if may_switch && hp_ratio < SWITCH_HP_THRESHOLD {
             if let Some(r) = p.find_replacement() {
-                return Action { kind: "switch", skill_index: None, switch_index: Some(r) };
+                return Action { kind: "switch", skill_index: None, switch_index: Some(r), branch: None };
             }
         }
 
         // 低能量 → 聚能（蓄力中除外）
         let has_charging = s.charging;
         if s.energy <= GATHER_ENERGY_THRESHOLD && !has_charging {
-            return Action { kind: "gather", skill_index: None, switch_index: None };
+            return Action { kind: "gather", skill_index: None, switch_index: None, branch: None };
         }
 
         // 蓄力中：强制释放蓄力技能（游弋/嫉妒 可任选）
@@ -893,19 +906,22 @@ impl RuleAgent {
             if free_charge && charged_idx.is_none() {
                 // fall through to normal skill selection
             } else if let Some(i) = charged_idx {
-                return Action { kind: "skill", skill_index: Some(i), switch_index: None };
+                return Action { kind: "skill", skill_index: Some(i), switch_index: None, branch: None };
             } else if may_switch {
                 return match p.find_replacement() {
-                    Some(r) => Action { kind: "switch", skill_index: None, switch_index: Some(r) },
-                    None => Action { kind: "gather", skill_index: None, switch_index: None },
+                    Some(r) => Action { kind: "switch", skill_index: None, switch_index: Some(r), branch: None },
+                    None => Action { kind: "gather", skill_index: None, switch_index: None, branch: None },
                 };
             }
         }
 
-        // 道具·愿力（放在换宠/聚能/蓄力之后）
+        // 道具·愿力 / 光合治愈（放在换宠/聚能/蓄力之后）
         if let Some(item) = &p.item {
-            if item.can_use(state.turn) && should_use_wish(state, self.team) {
-                return Action { kind: "item", skill_index: None, switch_index: None };
+            if item.can_use(state.turn)
+                && (should_use_wish(state, self.team)
+                    || should_use_photosynthesis(state, self.team))
+            {
+                return Action { kind: "item", skill_index: None, switch_index: None, branch: None };
             }
         }
 
@@ -935,17 +951,17 @@ impl RuleAgent {
         }
 
         if best_idx >= 0 {
-            return Action { kind: "skill", skill_index: Some(best_idx as usize), switch_index: None };
+            return Action { kind: "skill", skill_index: Some(best_idx as usize), switch_index: None, branch: None };
         }
 
         if s.energy < 10 {
-            return Action { kind: "gather", skill_index: None, switch_index: None };
+            return Action { kind: "gather", skill_index: None, switch_index: None, branch: None };
         }
         if may_switch {
             if let Some(r) = p.find_replacement() {
-                return Action { kind: "switch", skill_index: None, switch_index: Some(r) };
+                return Action { kind: "switch", skill_index: None, switch_index: Some(r), branch: None };
             }
         }
-        Action { kind: "gather", skill_index: None, switch_index: None }
+        Action { kind: "gather", skill_index: None, switch_index: None, branch: None }
     }
 }

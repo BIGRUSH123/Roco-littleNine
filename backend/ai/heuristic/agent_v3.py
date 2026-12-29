@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from backend.ai.heuristic import plan
-from backend.ai.heuristic.item_policy import should_evolve, wish_decision
+from backend.ai.heuristic.item_policy import should_evolve, should_use_photosynthesis, wish_decision
 from backend.ai.heuristic.tactics import (
     moves_first,
     opponent_likely_switch,
@@ -327,6 +327,9 @@ class RuleAgentV3:
             idx = self._pick_replacement(battle, opp)
             if idx >= 0:
                 return emit("retreat", _switch_action(idx))
+
+        if item and item.can_use(battle.turn) and should_use_photosynthesis(battle, self.team, s):
+            return emit("photosynthesis", _ITEM_ACTION)
 
         wish = (wish_decision(battle, self.team, s, opp, best_dmg)
                 if item and item.can_use(battle.turn) and item.name == "愿力"

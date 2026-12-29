@@ -88,7 +88,8 @@ def test_direct_agent_encodes_own_side_and_records_only_legal_actions(monkeypatc
         seen.append(perspective)
         return {"x": np.array([1.], dtype=np.float32)}
     monkeypatch.setattr(module, "encode_battle_state", encode)
-    monkeypatch.setattr(module, "get_valid_actions", lambda player, battle: ([15], np.eye(22)[15]))
+    from backend.ai.search.mcts_actions import NUM_ACTIONS
+    monkeypatch.setattr(module, "get_valid_actions", lambda player, battle: ([15], np.eye(NUM_ACTIONS)[15]))
     player = SimpleNamespace()
     battle = SimpleNamespace(player_a=player if side == "A" else object(),
                              player_b=player if side == "B" else object())
