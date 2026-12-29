@@ -88,3 +88,7 @@ backend/engine/ai/data/nrc_cache/
 /logs/
 /offline_epoch_preflight*.json
 /offline_epoch_compare/
+
+# 本地数据目录（含训练产物、视觉缓存及本地数据文件，不入库）
+/data/
+
