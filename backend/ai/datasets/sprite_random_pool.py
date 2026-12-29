@@ -32,7 +32,19 @@ SPRITE_RANDOM_POOL: dict[str, list[str]] = {}
 def _build_pool() -> dict[str, list[str]]:
     sprites_dir = _PROJECT_ROOT / "data" / "sprites"
     skills_dir = _PROJECT_ROOT / "data" / "skills"
-    on_disk: set[str] = {p.stem for p in skills_dir.glob("*.json") if not p.stem.startswith("_")}
+    on_disk: set[str] = set()
+    disk_id_to_name: dict[int, str] = {}
+    for sp in skills_dir.glob("*.json"):
+        if sp.stem.startswith("_"):
+            continue
+        on_disk.add(sp.stem)
+        try:
+            sdata = json.loads(sp.read_text(encoding="utf-8"))
+            sid_val = sdata.get("id")
+            if isinstance(sid_val, int):
+                disk_id_to_name[sid_val] = sp.stem
+        except (json.JSONDecodeError, OSError):
+            continue
 
     raw: list[dict] = []
     for path in sprites_dir.glob("*.json"):
@@ -52,7 +64,7 @@ def _build_pool() -> dict[str, list[str]]:
         skill_ids = list(set(data.get("skills", []) + data.get("stone_skills", [])))
         skill_names: list[str] = []
         for sid in skill_ids:
-            sname = SKILL_ID_TO_NAME.get(sid)
+            sname = SKILL_ID_TO_NAME.get(sid) or disk_id_to_name.get(sid)
             if sname and sname in on_disk:
                 skill_names.append(sname)
         raw.append({

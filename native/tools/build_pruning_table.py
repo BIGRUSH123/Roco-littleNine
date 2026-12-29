@@ -45,7 +45,7 @@ from backend.common.constants import STAT_KEYS  # noqa: E402
 from backend.common.nature import NATURE_TABLE  # noqa: E402
 from backend.sim.factory import SimFactory  # noqa: E402
 
-# 通用高价值 PVP 功能/联防/天气/清印记技能（仅在该精灵合法可学时优先保留）
+# 通用高价值 PVP 功能/联防/天气/清印记/反制技能（用于语义加分，不再是唯一入口）
 PVP_UTILITY_WHITELIST: tuple[str, ...] = (
     "防御",
     "有效预防",
@@ -68,7 +68,215 @@ PVP_UTILITY_WHITELIST: tuple[str, ...] = (
     "地刺",
     "流沙",
     "风隐",
+    "守护咒",
+    "移花接木",
+    "漫反射",
+    "摇篮曲",
+    "精神扰乱",
+    "无畏之心",
+    "血气",
+    "嗜痛",
 )
+
+# 高价值机制关键词（结合 data/skills/*.json 的 effects / description 自动识别）
+_HIGH_VALUE_MECHANIC_KEYWORDS: tuple[str, ...] = (
+    "印记",
+    "冻结",
+    "灼烧",
+    "中毒",
+    "寄生",
+    "脱离",
+    "更换",
+    "先手",
+    "应对",
+    "天气",
+    "驱散",
+    "回复",
+    "减伤",
+    "护盾",
+    "能耗",
+    "眩晕",
+    "打断",
+    "连击",
+    "吸血",
+    "复活",
+)
+
+_SKILL_META_CACHE: dict[str, dict] = {}
+_SKILLS_DIR = _ROOT / "data" / "skills"
+
+
+def _load_skill_meta(skill_name: str) -> dict:
+    cached = _SKILL_META_CACHE.get(skill_name)
+    if cached is not None:
+        return cached
+    p = _SKILLS_DIR / f"{skill_name}.json"
+    meta: dict = {}
+    if p.exists():
+        try:
+            meta = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+    _SKILL_META_CACHE[skill_name] = meta
+    return meta
+
+
+def _is_pure_vanilla_attack(meta: dict) -> bool:
+    """无特效、无特殊先手的纯白板物攻/魔攻技能。"""
+    stype = str(meta.get("skill_type", ""))
+    if stype not in ("物攻", "魔攻"):
+        return False
+    if meta.get("effects"):
+        return False
+    if int(meta.get("priority") or 0) != 0:
+        return False
+    return True
+
+
+def _filter_noise_skills(
+    pool_sks: list[str],
+    sp,
+    must_keep: set[str],
+    *,
+    min_keep: int = 12,
+) -> list[str]:
+    """反向去噪：仅剔除明显无价值的白板垃圾技，绝不误删机制技、高威本系技或 train 实证技。
+
+    剔除规则（均跳过 must_keep）：
+      1. 偏科宠（|atk - sp_atk| >= 30）的错攻向纯白板输出技；
+      2. 同系同攻向纯白板输出技中，被更优技能严格支配（power <= 且 energy >=，至少一项严格劣）者；
+      3. 威力 <= 45 的极低威纯白板过渡技。
+    """
+    if len(pool_sks) <= min_keep:
+        return list(pool_sks)
+
+    metas = {sk: _load_skill_meta(sk) for sk in pool_sks}
+    is_phys_heavy = (sp.atk - sp.sp_atk) >= 30
+    is_spec_heavy = (sp.sp_atk - sp.atk) >= 30
+    wrong_cat = "魔攻" if is_phys_heavy else ("物攻" if is_spec_heavy else "")
+
+    # 预收集纯白板输出技按 (element, skill_type) 分组用于严格支配判定
+    vanilla_groups: dict[tuple[str, str], list[tuple[str, int, int]]] = defaultdict(list)
+    for sk in pool_sks:
+        m = metas[sk]
+        if _is_pure_vanilla_attack(m):
+            elem = str(m.get("element", ""))
+            stype = str(m.get("skill_type", ""))
+            pw = int(m.get("power") or 0)
+            ec = int(m.get("energy_cost") or 0)
+            vanilla_groups[(elem, stype)].append((sk, pw, ec))
+
+    dominated: set[str] = set()
+    for group in vanilla_groups.values():
+        for sk_a, pw_a, ec_a in group:
+            for sk_b, pw_b, ec_b in group:
+                if sk_a == sk_b:
+                    continue
+                if pw_b >= pw_a and ec_b <= ec_a and (pw_b > pw_a or ec_b < ec_a):
+                    dominated.add(sk_a)
+                    break
+
+    kept: list[str] = []
+    dropped: list[str] = []
+    for sk in pool_sks:
+        if sk in must_keep:
+            kept.append(sk)
+            continue
+        m = metas[sk]
+        if _is_pure_vanilla_attack(m):
+            stype = str(m.get("skill_type", ""))
+            pw = int(m.get("power") or 0)
+            if wrong_cat and stype == wrong_cat:
+                dropped.append(sk)
+                continue
+            if sk in dominated:
+                dropped.append(sk)
+                continue
+            if pw <= 45:
+                dropped.append(sk)
+                continue
+        kept.append(sk)
+
+    # 若过滤后不足 min_keep，按威力降序从 dropped 补回
+    if len(kept) < min(min_keep, len(pool_sks)):
+        dropped.sort(key=lambda s: -int(metas[s].get("power") or 0))
+        for sk in dropped:
+            if len(kept) >= min(min_keep, len(pool_sks)):
+                break
+            kept.append(sk)
+    return kept
+
+
+def _score_skill_for_sprite(
+    sk: str,
+    sp,
+    *,
+    train_cnt: int,
+    wiki_weight: float,
+) -> tuple[float, float]:
+    """返回 `(rank_score, sample_weight)`。
+
+    - `rank_score` 用于超过 `max_skills`（如多技宠）时的截断排序：
+      以技能语义价值 + 主攻向本系强度为核心，wiki 旧统计经 log1p 压缩仅作柔和先验。
+    - `sample_weight` 写入剪枝表用于搜索/采样时的加权抽取：
+      保证高频实证技优先收敛，同时给低权重/新技能石保留保底探索概率（floor >= 1.0）。
+    """
+    m = _load_skill_meta(sk)
+    stype = str(m.get("skill_type", ""))
+    elem = str(m.get("element", ""))
+    pw = int(m.get("power") or 0)
+    prio = int(m.get("priority") or 0)
+    effects = m.get("effects") or []
+    desc = str(m.get("description", ""))
+
+    sp_elems = set(sp.attributes or [])
+    is_phys_heavy = (sp.atk - sp.sp_atk) >= 30
+    is_spec_heavy = (sp.sp_atk - sp.atk) >= 30
+    matches_offense = (
+        (stype == "物攻" and not is_spec_heavy)
+        or (stype == "魔攻" and not is_phys_heavy)
+    )
+    wrong_offense = (
+        (stype == "物攻" and is_spec_heavy)
+        or (stype == "魔攻" and is_phys_heavy)
+    )
+
+    sem_score = 0.0
+    if effects:
+        sem_score += 10.0
+    if prio != 0:
+        sem_score += 8.0
+    if any(k in desc for k in _HIGH_VALUE_MECHANIC_KEYWORDS):
+        sem_score += 12.0
+    if stype in ("状态", "防御"):
+        sem_score += 6.0
+    if stype in ("物攻", "魔攻"):
+        if matches_offense:
+            if elem in sp_elems and pw >= 80:
+                sem_score += 14.0
+            elif pw >= 90:
+                sem_score += 8.0
+            elif pw >= 60:
+                sem_score += 4.0
+        elif wrong_offense:
+            sem_score -= 10.0
+    if sk in PVP_UTILITY_WHITELIST:
+        sem_score += 10.0
+
+    # wiki 统计已偏旧，使用 log1p 温和压缩，防止旧统计一刀切新技能石
+    wiki_prior = 2.5 * math.log1p(max(0.0, float(wiki_weight)))
+    train_bonus = 1000.0 + 20.0 * math.log1p(train_cnt) if train_cnt > 0 else 0.0
+    rank_score = train_bonus + sem_score + wiki_prior
+
+    # 采样权重（floor = 1.0，使冷门/新技能石始终可被抽到）
+    sample_w = (
+        1.0
+        + 0.05 * max(0.0, sem_score)
+        + 0.35 * math.log1p(max(0.0, float(wiki_weight)))
+        + 1.2 * math.log1p(train_cnt)
+    )
+    return rank_score, round(sample_w, 3)
+
 
 # 优先排列在前的 6 套经典实战个体模板（其余 14 套按字典序紧随其后）
 PRIORITY_IV_TRIPLES: tuple[tuple[str, str, str], ...] = (
@@ -118,10 +326,10 @@ def _score_iv_triple(tri: tuple[str, str, str], talent_weights: dict[str, float]
 
 def generate_pruning_table(
     *,
-    top_k_skills: int = 12,
-    max_skills: int = 16,
-    top_k_bloodlines: int = 6,
-    max_bloodlines: int = 8,
+    top_k_skills: int = 24,
+    max_skills: int = 28,
+    top_k_bloodlines: int = 8,
+    max_bloodlines: int = 10,
     top_k_ivs: int = 4,
     max_ivs: int = 6,
     min_natures_per_iv: int = 2,
@@ -224,43 +432,40 @@ def generate_pruning_table(
                         kept.append(b)
             chosen_bls = kept
 
-        # ── 2) 实用技能剪枝 ──────────────────────────────
+        # ── 2) 实用技能剪枝（v2：反向去噪 + 语义打分 + 解耦采样权重）──────
+        must_sk = {sk for sk in train_skills_by_sp[pname] if sk in pool_set}
+        wiki_sk_weight = {sk: float(w) for sk, w in r_sk}
+        cleaned_pool = _filter_noise_skills(
+            list(pool_sks),
+            sp,
+            must_sk,
+            min_keep=min(12, len(pool_sks)),
+        )
+        scored_sks: list[tuple[float, float, str]] = []
+        for sk in cleaned_pool:
+            rank_s, sample_w = _score_skill_for_sprite(
+                sk,
+                sp,
+                train_cnt=int(train_skills_by_sp[pname].get(sk, 0)),
+                wiki_weight=wiki_sk_weight.get(sk, 0.0),
+            )
+            scored_sks.append((rank_s, sample_w, sk))
+        scored_sks.sort(key=lambda x: (-x[0], x[2]))
+
+        # 保留全部 train 实证技 + 按语义/柔和先验排序至 max_skills 上限
         chosen_sks: list[str] = []
-        # (a) train 实证中出现在基础池的技能（保证 train 覆盖 100%）
-        for sk, _ in train_skills_by_sp[pname].most_common():
-            if sk in pool_set and sk not in chosen_sks:
+        skill_weights: dict[str, float] = {}
+        for _, sw, sk in scored_sks:
+            if sk in must_sk:
                 chosen_sks.append(sk)
-        # (b) reference Top-K 合法技能
-        ref_added = 0
-        for sk, _ in r_sk:
-            if sk in pool_set:
-                if sk not in chosen_sks:
-                    chosen_sks.append(sk)
-                ref_added += 1
-                if ref_added >= top_k_skills and len(chosen_sks) >= top_k_skills:
-                    break
-        # (c) 通用 PVP 功能技白名单（补齐到 max_skills 上限内）
-        for sk in PVP_UTILITY_WHITELIST:
-            if len(chosen_sks) >= max_skills:
+                skill_weights[sk] = sw
+        cap = max(max_skills, len(chosen_sks))
+        for _, sw, sk in scored_sks:
+            if len(chosen_sks) >= cap:
                 break
-            if sk in pool_set and sk not in chosen_sks:
+            if sk not in skill_weights:
                 chosen_sks.append(sk)
-        # (d) 若仍不足 top_k_skills（例如无 wiki 参考的新宠），从池内按顺序补足
-        for sk in pool_sks:
-            if len(chosen_sks) >= min(top_k_skills, len(pool_sks)):
-                break
-            if sk not in chosen_sks:
-                chosen_sks.append(sk)
-        # 截断上限（但绝不丢掉 train 实证技能）
-        if len(chosen_sks) > max_skills:
-            must_sk = {sk for sk in train_skills_by_sp[pname] if sk in pool_set}
-            kept_sk = [sk for sk in chosen_sks if sk in must_sk]
-            for sk in chosen_sks:
-                if len(kept_sk) >= max_skills:
-                    break
-                if sk not in kept_sk:
-                    kept_sk.append(sk)
-            chosen_sks = kept_sk
+                skill_weights[sk] = sw
 
         # ── 3) 个体三项剪枝 ──────────────────────────────
         tal_weights = {
@@ -337,6 +542,7 @@ def generate_pruning_table(
             "tier": tier,
             "can_boss": can_boss,
             "skills": chosen_sks,
+            "skill_weights": skill_weights,
             "bloodlines": chosen_bls,
             "iv_triple_ids": chosen_iv_ids,
             "natures_by_iv": natures_by_iv,
@@ -346,9 +552,10 @@ def generate_pruning_table(
         iv_counts.append(len(chosen_iv_ids))
 
     table = {
-        "version": 1,
+        "version": 2,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "config": {
+            "strategy": "negative_noise_filter_plus_semantic_weights",
             "top_k_skills": top_k_skills,
             "max_skills": max_skills,
             "top_k_bloodlines": top_k_bloodlines,
@@ -460,10 +667,10 @@ def generate_pruning_table(
 def main() -> int:
     parser = argparse.ArgumentParser(description="生成局外构筑剪枝表 build_pruning_table.json")
     parser.add_argument("--out", type=Path, default=_ROOT / DEFAULT_PRUNING_TABLE_PATH)
-    parser.add_argument("--top-k-skills", type=int, default=12)
-    parser.add_argument("--max-skills", type=int, default=16)
-    parser.add_argument("--top-k-bloodlines", type=int, default=6)
-    parser.add_argument("--max-bloodlines", type=int, default=8)
+    parser.add_argument("--top-k-skills", type=int, default=24)
+    parser.add_argument("--max-skills", type=int, default=28)
+    parser.add_argument("--top-k-bloodlines", type=int, default=8)
+    parser.add_argument("--max-bloodlines", type=int, default=10)
     args = parser.parse_args()
 
     table = generate_pruning_table(

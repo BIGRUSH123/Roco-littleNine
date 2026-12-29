@@ -259,6 +259,42 @@ def build_team_objects(team: dict[str, Any], factory: SimFactory) -> tuple[list,
     return sprites, item
 
 
+def _weighted_sample_skills(
+    cand_skills: list[str],
+    skill_weights: dict[str, float] | None,
+    k: int,
+    rng: random.Random,
+) -> list[str]:
+    """按剪枝表中的 `skill_weights` 无放回加权抽取 k 个技能（缺失权重时平滑回退均匀采样）。"""
+    if k <= 0 or not cand_skills:
+        return []
+    if k >= len(cand_skills):
+        out = list(cand_skills)
+        rng.shuffle(out)
+        return out
+    if not skill_weights:
+        return rng.sample(cand_skills, k)
+    # 血脉解锁技能若不在基础权重字典中，赋予均值权重（鼓励探索血脉独占技）
+    known_w = [float(skill_weights[s]) for s in cand_skills if s in skill_weights and float(skill_weights[s]) > 0]
+    default_w = (sum(known_w) / len(known_w)) if known_w else 1.5
+    pool = list(cand_skills)
+    weights = [max(0.1, float(skill_weights.get(s, default_w))) for s in pool]
+    chosen: list[str] = []
+    for _ in range(k):
+        total = sum(weights)
+        r = rng.random() * total
+        acc = 0.0
+        pick_idx = len(pool) - 1
+        for idx, w in enumerate(weights):
+            acc += w
+            if r <= acc:
+                pick_idx = idx
+                break
+        chosen.append(pool.pop(pick_idx))
+        weights.pop(pick_idx)
+    return chosen
+
+
 def _sample_single_sprite_from_table(
     sprite_name: str,
     table: dict[str, Any],
@@ -275,7 +311,7 @@ def _sample_single_sprite_from_table(
     bl = rng.choice(bls)
     cand_skills = pruned_skills_with_bloodline(table, sprite_name, bl)
     k = min(4, len(cand_skills))
-    skills = rng.sample(cand_skills, k)
+    skills = _weighted_sample_skills(cand_skills, entry.get("skill_weights"), k, rng)
     iv_id = rng.choice(entry["iv_triple_ids"])
     iv_fixed = list(table["global_iv_triples"][iv_id])
     nats = entry["natures_by_iv"][str(iv_id)]
@@ -370,7 +406,8 @@ def perturb_team_from_pruning_table(
             others = [sk for sk in cand if sk not in sp_entry["skills"]]
             if others and sp_entry["skills"]:
                 idx = rng.randrange(len(sp_entry["skills"]))
-                sp_entry["skills"][idx] = rng.choice(others)
+                wmap = table["sprites"][nm].get("skill_weights")
+                sp_entry["skills"][idx] = _weighted_sample_skills(others, wmap, 1, rng)[0]
         elif mode == "iv_nat":
             t_entry = table["sprites"][nm]
             iv_id = rng.choice(t_entry["iv_triple_ids"])
@@ -448,7 +485,8 @@ def perturb_cultivation_only(
             others = [sk for sk in cand if sk not in sp_entry["skills"]]
             if others and sp_entry["skills"]:
                 idx = rng.randrange(len(sp_entry["skills"]))
-                sp_entry["skills"][idx] = rng.choice(others)
+                wmap = t_entry.get("skill_weights")
+                sp_entry["skills"][idx] = _weighted_sample_skills(others, wmap, 1, rng)[0]
         elif mode == "iv_nat":
             iv_ids = list(t_entry["iv_triple_ids"])
             cur_iv = list(sp_entry.get("iv_fixed") or [])

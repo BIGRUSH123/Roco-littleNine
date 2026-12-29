@@ -4,13 +4,14 @@
   "generated_at": "2026-09-19T17:32:07+00:00",
   "raw_count": 107,
   "usable_count": 107,
-  "selected_count": 61,
+  "selected_count": 72,
   "selection_notes": [
     "首领血脉队 8/8",
     "精灵上限 4 下仅 35 支，放宽到 5",
     "flex 替补位 40 个",
     "手工增补：粉粉钥鹿鹤（B站阵容，来源非站点；重建 meta_teams 时会丢）",
-    "新赛季增补：从 rocoduel.com（lane=new/hot）导入 20 支不同体系 train 队（2026-12-27）"
+    "新赛季增补：从 rocoduel.com（lane=new/hot）导入 20 支不同体系 train 队（2026-12-27）",
+    "斯嘉丽推荐增补：手工录入游戏内 AI 助手推荐的 11 支 train 队（保留光合治愈字段，2026-12-29）"
   ],
   "teams": [
     {
@@ -8967,10 +8968,1484 @@
       "item": "进化之力",
       "item_source": "rocoduel",
       "split": "train"
+    },
+    {
+      "name": "斯嘉丽推荐_01_彩蝶冥古水灵",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_01",
+      "like_count": 0,
+      "item": "光合治愈",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "彩蝶鲨",
+          "skills": [
+            "贮藏",
+            "天洪",
+            "回旋风暴",
+            "灵媒"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "飞飞钥",
+          "skills": [
+            "飞羽",
+            "风隐",
+            "倾泻",
+            "霜降"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "巨噬针鼹",
+          "skills": [
+            "先发制人",
+            "地刺",
+            "力量增效",
+            "虫击"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "冥古龙",
+          "skills": [
+            "力量增效",
+            "荒芜之噬",
+            "撞鬼",
+            "火焰箭"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "古卷执政官",
+          "skills": [
+            "彗星",
+            "湮灭",
+            "先发制人",
+            "大爆炸"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "水灵",
+          "skills": [
+            "水波术",
+            "气泡",
+            "水泡盾",
+            "冷风"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_02_火羽恶系帕尔",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_02",
+      "like_count": 0,
+      "item": "光合治愈",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "火羽",
+          "skills": [
+            "龙卷风",
+            "焚烧烙印",
+            "回旋风暴",
+            "花火"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "邪眼巨魔",
+          "skills": [
+            "虫击",
+            "吓退",
+            "先发制人",
+            "假冒"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "虫",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "石冠王蜥（本来的样子）",
+          "skills": [
+            "力量增效",
+            "石锁",
+            "遁地",
+            "地刺"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "小丑公爵",
+          "skills": [
+            "血气",
+            "骗局",
+            "欺诈契约",
+            "假冒"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "恶",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "龙息帕尔",
+          "skills": [
+            "火云车",
+            "力量增效",
+            "极限撕裂",
+            "当头棒喝"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "恶",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "绒光优优",
+          "skills": [
+            "硬化",
+            "放晴",
+            "天光",
+            "引燃"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_03_晴天光火愿力",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_03",
+      "like_count": 0,
+      "item": "愿力",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "红绒十字",
+          "skills": [
+            "引燃",
+            "除厄",
+            "火焰护盾",
+            "筑梦"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "斑枭",
+          "skills": [
+            "午夜噪音",
+            "飞羽",
+            "倾泻",
+            "欺诈契约"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_def",
+            "speed"
+          ],
+          "bloodline": "恶",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "九幽菇",
+          "skills": [
+            "甜蜜陷阱",
+            "陨石",
+            "移花接木",
+            "溶解"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_def"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "绒光优优",
+          "skills": [
+            "虹光冲击",
+            "热砂",
+            "放晴",
+            "硬化"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "光",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "星光狮（月光能量的样子）",
+          "skills": [
+            "闪击折返",
+            "光之矛",
+            "影袭",
+            "重启"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "智辉章脑",
+          "skills": [
+            "水光冲击",
+            "加大功率",
+            "摇篮曲",
+            "吓退"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_04_灼烧火系联防",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_04",
+      "like_count": 0,
+      "item": "光合治愈",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "尖嘴狐仙",
+          "skills": [
+            "火焰护盾",
+            "除厄",
+            "焚烧烙印",
+            "高温回火"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "翠顶夫人",
+          "skills": [
+            "飞羽",
+            "力量增效",
+            "风隐",
+            "水环"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_def"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "火焰猿",
+          "skills": [
+            "焚烧烙印",
+            "吹火",
+            "地刺",
+            "爆米花爆破"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "龙鱼",
+          "skills": [
+            "龙之利爪",
+            "水刃",
+            "力量增效",
+            "隼鳞"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "烈火守护",
+          "skills": [
+            "撕咬",
+            "力量增效",
+            "先发制人",
+            "双响炮"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "流明坎德拉",
+          "skills": [
+            "闪燃",
+            "淬火",
+            "光之矛",
+            "贪婪"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_05_首领水灵雨风",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_05",
+      "like_count": 0,
+      "item": "进化之力",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "水灵",
+          "skills": [
+            "洗礼",
+            "水泡盾",
+            "天洪",
+            "落雨"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "sp_def"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "聪明",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "翼龙",
+          "skills": [
+            "龙爪",
+            "伺机而动",
+            "水花四溅",
+            "羽刃"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "彩蝶鲨",
+          "skills": [
+            "天洪",
+            "血气",
+            "回旋风暴",
+            "风起"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "圣羽翼王",
+          "skills": [
+            "伺机而动",
+            "水花四溅",
+            "回旋风暴",
+            "疾风连袭"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "贝古斯",
+          "skills": [
+            "灵媒",
+            "燃尽",
+            "联动装置",
+            "能量守恒"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "里拉鳐",
+          "skills": [
+            "风起",
+            "降灵",
+            "打湿",
+            "速冻"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_def"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_06_首领白金风翼",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_06",
+      "like_count": 0,
+      "item": "进化之力",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "白金独角兽",
+          "skills": [
+            "折射",
+            "追打",
+            "回旋风暴",
+            "气泡"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "胆小",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "里拉鳐",
+          "skills": [
+            "加油",
+            "落雨",
+            "打湿",
+            "速冻"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_def"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "圣羽翼王",
+          "skills": [
+            "阻断",
+            "回旋风暴",
+            "水花四溅",
+            "天光"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "古卷匣魔像",
+          "skills": [
+            "风墙",
+            "彗星",
+            "听桥",
+            "叠势"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_def"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "噼啪鸟",
+          "skills": [
+            "引雷",
+            "倾泻",
+            "远行",
+            "阻断"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "珀尔鼬",
+          "skills": [
+            "加油",
+            "委屈",
+            "可爱",
+            "晒太阳"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "萌",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_07_幻光愿力音碟",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_07",
+      "like_count": 0,
+      "item": "愿力",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "巨噬针鼹",
+          "skills": [
+            "地刺",
+            "虫击",
+            "先发制人",
+            "力量增效"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "幻",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": true,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "加油蟹",
+          "skills": [
+            "超级糖果",
+            "水幕冲击",
+            "预备势",
+            "潮汐"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "古卷执政官",
+          "skills": [
+            "湮灭",
+            "天光",
+            "彗星",
+            "先发制人"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "飞飞钥",
+          "skills": [
+            "倾泻",
+            "吓退",
+            "风隐",
+            "飞羽"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "冰",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "音碟吼",
+          "skills": [
+            "蓄能轰击",
+            "水泡盾",
+            "音爆",
+            "魔法增效"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "布灵布灵",
+          "skills": [
+            "光刃",
+            "双星",
+            "影袭",
+            "叠加态"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_08_首领棋祈督地武",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_08",
+      "like_count": 0,
+      "item": "进化之力",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "棋祈督（黑子）",
+          "skills": [
+            "矿物置换",
+            "碎银",
+            "暗箱操作",
+            "防御"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "稳重",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "泥吼牙",
+          "skills": [
+            "羽刃",
+            "落石",
+            "泥浆铠甲",
+            "羽化加速"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "嘟嘟锅",
+          "skills": [
+            "毒孢子",
+            "轴承支撑",
+            "焚烧烙印",
+            "溶解"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_def"
+          ],
+          "bloodline": "毒",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "化蝶（平常的样子）",
+          "skills": [
+            "退化",
+            "晒太阳",
+            "掩护",
+            "破罐破摔"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "光",
+          "nature_fixed": "聪明",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "冥古龙",
+          "skills": [
+            "火焰箭",
+            "荒芜之噬",
+            "力量增效",
+            "撞鬼"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "瞌睡王",
+          "skills": [
+            "后发制人",
+            "能量刃",
+            "先发制人",
+            "有效预防"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "普通",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_09_首领火神电机械",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_09",
+      "like_count": 0,
+      "item": "进化之力",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "火神",
+          "skills": [
+            "吹火",
+            "山火",
+            "火云车",
+            "诋毁"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "开朗",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "流浪鼠",
+          "skills": [
+            "倾泻",
+            "壁垒",
+            "热砂",
+            "加大功率"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "地",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "幽影树",
+          "skills": [
+            "撞鬼",
+            "伪造账单",
+            "极限撕裂",
+            "移花接木"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "草",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "雷神之子",
+          "skills": [
+            "惊雷",
+            "通电",
+            "集中",
+            "高温回火"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "电",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "锤头鹳",
+          "skills": [
+            "潮涌",
+            "清洗",
+            "取念",
+            "风起"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "水",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "机幕方舟",
+          "skills": [
+            "过山车",
+            "晒太阳",
+            "有效预防",
+            "倾泻"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_def"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_10_首领迪莫阿布银月",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_10",
+      "like_count": 0,
+      "item": "进化之力",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "迪莫",
+          "skills": [
+            "棘突",
+            "寒风吹",
+            "气泡",
+            "过曝"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "胆小",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "寂灭骨龙",
+          "skills": [
+            "偷袭",
+            "电弧",
+            "报复",
+            "龙威"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "音速犬",
+          "skills": [
+            "流星火雨",
+            "力量增效",
+            "焚烧烙印",
+            "跌落"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "普通",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "画间沉铁兽",
+          "skills": [
+            "截拳",
+            "能量刃",
+            "惊吓盒子",
+            "有效预防"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "普通",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "阿布",
+          "skills": [
+            "龙炮",
+            "先发制人",
+            "圣龙狂斩",
+            "光刃"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "龙",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "银月狼王",
+          "skills": [
+            "离魂术",
+            "月蚀",
+            "惊吓盒子",
+            "地刺"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "幽",
+          "nature_fixed": "开朗",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
+    },
+    {
+      "name": "斯嘉丽推荐_11_首领迪莫白金翼光",
+      "tags": [
+        "斯嘉丽推荐",
+        "新赛季"
+      ],
+      "archetype": "体系队",
+      "source_id": "scarlett_batch1_11",
+      "like_count": 0,
+      "item": "进化之力",
+      "split": "train",
+      "sprites": [
+        {
+          "name": "迪莫",
+          "skills": [
+            "气泡",
+            "折射",
+            "棘突",
+            "热砂"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "首领",
+          "nature_fixed": "胆小",
+          "role": "closer",
+          "lead": true,
+          "preserve": true,
+          "energy_hold": 0
+        },
+        {
+          "name": "权杖-V",
+          "skills": [
+            "冰晶坠",
+            "晒太阳",
+            "钢铁洪流",
+            "无畏之心"
+          ],
+          "iv_fixed": [
+            "atk",
+            "def",
+            "hp"
+          ],
+          "bloodline": "机械",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "白金独角兽",
+          "skills": [
+            "折射",
+            "气泡",
+            "追打",
+            "回旋风暴"
+          ],
+          "iv_fixed": [
+            "hp",
+            "sp_atk",
+            "speed"
+          ],
+          "bloodline": "光",
+          "nature_fixed": "胆小",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "兽花蕾",
+          "skills": [
+            "疾风刺",
+            "力量增效",
+            "光之矛",
+            "羽化加速"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "平和",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "皇家狮鹫（崖间地的样子）",
+          "skills": [
+            "试飞",
+            "倾泻",
+            "光之矛",
+            "羽化加速"
+          ],
+          "iv_fixed": [
+            "atk",
+            "hp",
+            "speed"
+          ],
+          "bloodline": "翼",
+          "nature_fixed": "固执",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        },
+        {
+          "name": "珀尔鼬",
+          "skills": [
+            "可爱",
+            "委屈",
+            "加油",
+            "引燃"
+          ],
+          "iv_fixed": [
+            "def",
+            "hp",
+            "sp_atk"
+          ],
+          "bloodline": "火",
+          "nature_fixed": "沉默",
+          "role": "attack",
+          "lead": false,
+          "preserve": false,
+          "energy_hold": 0
+        }
+      ]
     }
   ],
   "split_counts": {
-    "train": 53,
+    "train": 64,
     "holdout": 8
   }
 }

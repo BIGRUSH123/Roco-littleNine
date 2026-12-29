@@ -14,16 +14,19 @@ from backend.sim.factory import SimFactory
 
 def test_pruning_table_valid_and_sim_buildable():
     table = load_pruning_table()
-    assert table["version"] == 1
+    assert table["version"] == 2
     assert len(table["global_iv_triples"]) == 20
     assert validate_pruning_table(table, SPRITE_RANDOM_POOL) == []
 
     # 抽样校验每只精灵的前 4 剪枝技能 + 默认血脉（及首领血脉）均可由 SimFactory 构建
     factory = SimFactory()
     for name, entry in table["sprites"].items():
-        assert 4 <= len(entry["skills"]) <= 16
-        assert 1 <= len(entry["bloodlines"]) <= 8
+        assert 4 <= len(entry["skills"]) <= 28
+        assert 1 <= len(entry["bloodlines"]) <= 10
         assert 1 <= len(entry["iv_triple_ids"]) <= 6
+        sw = entry.get("skill_weights") or {}
+        assert set(sw.keys()) == set(entry["skills"])
+        assert all(float(w) > 0.0 for w in sw.values())
         bl = entry["bloodlines"][0]
         factory.build_sprite(name, entry["skills"][:4], bloodline=bl)
         if entry["can_boss"]:
@@ -36,9 +39,9 @@ def test_pruning_table_train_full_coverage_and_blind_holdout():
     sprites = table["sprites"]
     iv_to_id = {tuple(tri): idx for idx, tri in enumerate(table["global_iv_triples"])}
 
-    # 1) 53 支 train 实战队 100% 覆盖
+    # 1) 64 支 train 实战队 100% 覆盖
     train_teams = load_meta_teams(split="train")
-    assert len(train_teams) == 53
+    assert len(train_teams) == 64
     for t in train_teams:
         for s in t["sprites"]:
             nm = resolve_entry_name(s["name"])[0]
@@ -89,6 +92,6 @@ def test_pruning_table_train_full_coverage_and_blind_holdout():
                 if iv_to_id[iv] in entry["iv_triple_ids"]:
                     iv_hit += 1
 
-    assert sk_hit / sk_tot >= 0.85, f"holdout skill coverage too low: {sk_hit}/{sk_tot}"
+    assert sk_hit / sk_tot >= 0.95, f"holdout skill coverage too low: {sk_hit}/{sk_tot}"
     assert bl_hit / bl_tot >= 0.90, f"holdout bloodline coverage too low: {bl_hit}/{bl_tot}"
     assert iv_hit / iv_tot >= 0.85, f"holdout iv coverage too low: {iv_hit}/{iv_tot}"
