@@ -61,6 +61,16 @@ npm run dev
 
 Markdown 格式的游戏维基，包含 701 篇精灵图鉴、494 篇技能图鉴、174 篇特性文档，以及完整的对战机制说明（属性克制、状态效果、回合流程等）。按属性分类组织，支持 Obsidian 阅读。
 
+### 实战吸附插件与视觉管线
+
+提供基于 Tauri + Vue 3 的**纯只读**实机 PVP 吸附悬浮窗（不读取、不注入游戏进程），配合 `backend/vision/pipeline/` 分层视觉状态机、`backend/ai/service/auto_tracker.py` 后台追踪、`spire_advisor.py` 影子推演与 `user_team_store.py` 本地队伍库，支持：
+
+- WGC 优先窗口抓取（降级链 PrintWindow → ImageGrab）与全阶段实时遥测（`cap_ms`、`ocr_ms`、`infer_ms`、推荐时效与细粒度子阶段胶囊）；
+- 首领/非首领血脉实时纠偏（`Alt+E` 全局热键与抽屉开关，仅在当前己方精灵判定为首领血脉时提示）；
+- 本地预设队伍代码导入、开局阵容自动匹配与血脉覆写持久化。
+
+完整架构、状态机不变量、API 端点与热键说明见 `docs/实战吸附插件与视觉管线.md`。
+
 ---
 
 ## 核心特色：数据驱动架构
