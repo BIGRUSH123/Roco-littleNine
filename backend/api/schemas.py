@@ -270,3 +270,160 @@ class SnapshotsResponse(BaseModel):
 
 class ExportsListResponse(BaseModel):
     exports: list[dict]  # [{name, type, path, size}]
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 实战雾战副驾驶（SpireAdvisor + 实时影子对局）
+# ═══════════════════════════════════════════════════════════════════
+
+class AdvisorBenchUpdate(BaseModel):
+    index: int | None = None
+    name: str | None = None
+    hp: int | None = None
+    max_hp: int | None = None
+    hp_pct: float | None = None
+    energy: int | None = None
+    is_fainted: bool | None = None
+
+
+class AdvisorOwnSync(BaseModel):
+    active_index: int | None = None
+    active_name: str | None = None
+    evolved_to: str | None = None
+    hp: int | None = None
+    max_hp: int | None = None
+    hp_pct: float | None = None
+    energy: int | None = None
+    lives: int | None = None
+    skills: list[str] | None = None
+    abnormals: dict[str, int] | None = None
+    bench_updates: list[AdvisorBenchUpdate] | None = None
+
+
+class AdvisorOppSync(BaseModel):
+    active_name: str | None = None
+    active_form: str = ""
+    active_bloodline: str | None = None
+    hp: int | None = None
+    hp_pct: float | None = None
+    energy: int | None = None
+    lives: int | None = None
+    revealed_skills: list[str] | None = None
+    revealed_skills_by_sprite: dict[str, list[str]] | None = None
+    fainted_names: list[str] | None = None
+    alive_count: int | None = None
+    abnormals: dict[str, int] | None = None
+
+
+class AdvisorSessionCreateRequest(BaseModel):
+    team: list[SpriteSelection]
+    lead_index: int = 0
+    item: str | None = None
+    opp_team_size: int = 6
+    opp_lead: str | None = None
+    opp_lead_form: str = ""
+    opp_lead_bloodline: str | None = None
+    opp_lead_skills: list[str] | None = None
+    model_path: str | None = None
+    device: str = "cpu"
+    top_k: int = 3
+    recommend: bool = True
+
+
+class AdvisorSyncRequest(BaseModel):
+    session_id: str
+    turn: int | None = None
+    advance_turn: bool = False
+    own: AdvisorOwnSync | None = None
+    opp: AdvisorOppSync | None = None
+    weather: str | None = None
+    weather_turns: int | None = None
+    top_k: int = 3
+    recommend: bool = True
+    model_path: str | None = None
+
+
+class AdvisorActionRecommendation(BaseModel):
+    action_index: int
+    kind: str
+    label: str
+    prob: float
+    skill_slot: int | None = None
+    skill_name: str | None = None
+    branch: int | None = None
+    branch_name: str | None = None
+    switch_index: int | None = None
+    switch_name: str | None = None
+    variant: int | None = None
+
+
+class AdvisorAdviceResponse(BaseModel):
+    win_prob: float
+    value: float
+    fog_of_war: bool = True
+    model_path: str = ""
+    top_actions: list[AdvisorActionRecommendation] = []
+    post_item: dict | None = None
+    notes: list[str] = []
+
+
+class AdvisorStepRequest(BaseModel):
+    session_id: str
+    own: AdvisorOwnSync | None = None
+    opp: AdvisorOppSync | None = None
+    weather: str | None = None
+    weather_turns: int | None = None
+    own_action_index: int | None = None
+    own_kind: str | None = None
+    own_skill_name: str | None = None
+    own_switch_index: int | None = None
+    own_branch: int | None = None
+    own_variant: int | None = None
+    opp_active_name: str | None = None
+    opp_kind: str = "gather"
+    opp_skill_name: str | None = None
+    opp_switch_name: str | None = None
+    opp_branch: int | None = None
+    top_k: int = 3
+    recommend: bool = True
+    model_path: str | None = None
+
+
+class AdvisorUndoRequest(BaseModel):
+    session_id: str
+    top_k: int = 3
+    recommend: bool = True
+
+
+class AdvisorAutoTrackStartRequest(BaseModel):
+    target_title: str = "洛克王国"
+    item: str | None = "进化之力"
+    team: list[SpriteSelection] | None = None
+    model_path: str | None = None
+    device: str = "cpu"
+    top_k: int = 24
+
+
+class AdvisorBloodlineOverrideRequest(BaseModel):
+    session_id: str
+    sprite_index: int | None = None
+    bloodline: str | None = None
+    allow_leader: bool | None = None
+    remember: bool = False
+    top_k: int = 24
+    recommend: bool = True
+
+
+class AdvisorUserTeamImportRequest(BaseModel):
+    name: str | None = None
+    team_code: str
+
+
+class AdvisorSessionResponse(BaseModel):
+    session_id: str
+    model_path: str
+    state: dict
+    advice: AdvisorAdviceResponse | None = None
+    warnings: list[str] = []
+    sim_events: list[str] = []
+

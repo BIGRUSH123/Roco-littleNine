@@ -2,6 +2,7 @@
 import random
 import re
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -182,6 +183,8 @@ SPRITES_DIR = BASE / "data" / "sprites"
 # In-memory session store
 sessions: dict[str, dict] = {}
 debug_sessions: dict[str, dict] = {}
+advisor_sessions: dict[str, dict] = {}
+_ADVISOR_SESSIONS_LOCK = threading.RLock()
 
 def _build_skill_id_map() -> dict[int, str]:
     """Build a mapping from skill ID to skill name."""
@@ -1198,6 +1201,615 @@ def list_exports():
                 })
 
     return {"exports": exports}
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 实战雾战副驾驶 API（SpireBattleNet fog_of_war=True + 影子对局）
+# ═══════════════════════════════════════════════════════════════════
+
+_ADVISOR_PRESETS_CACHE: list[dict] | None = None
+
+
+def _load_advisor_presets() -> list[dict]:
+    global _ADVISOR_PRESETS_CACHE
+    if _ADVISOR_PRESETS_CACHE is not None:
+        return _ADVISOR_PRESETS_CACHE
+
+    presets: list[dict] = []
+    meta_path = BASE / "backend" / "engine" / "ai" / "data" / "meta_teams.json"
+    if meta_path.exists():
+        try:
+            raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            for item in raw.get("teams", []):
+                sprites = item.get("sprites") or []
+                if not sprites:
+                    continue
+                lead_idx = 0
+                team_specs = []
+                for idx, sp in enumerate(sprites):
+                    if sp.get("lead"):
+                        lead_idx = idx
+                    team_specs.append({
+                        "name": sp.get("name", ""),
+                        "skills": list(sp.get("skills") or []),
+                        "bloodline": sp.get("bloodline"),
+                        "form": sp.get("form") or "",
+                    })
+                presets.append({
+                    "name": item.get("name") or f"预设队 #{len(presets) + 1}",
+                    "tags": list(item.get("tags") or []),
+                    "archetype": item.get("archetype") or "",
+                    "lead_index": lead_idx,
+                    "team": team_specs,
+                })
+        except Exception:
+            pass
+
+    _ADVISOR_PRESETS_CACHE = presets
+    return presets
+
+
+@app.get("/api/advisor/presets")
+def list_advisor_presets():
+    """返回可用于覆盖层一键开局的预设阵容列表。"""
+    return {"presets": _load_advisor_presets()}
+
+
+@app.get("/api/advisor/latest")
+def get_latest_advisor_session(since: str | None = None):
+    """返回最近创建的活跃实战副驾驶会话快照与最新建议（战前选首发阶段附带首发推荐）。"""
+    tracker_status = _AUTO_TRACKER.status() if _AUTO_TRACKER is not None else None
+    auto_track_running = bool(tracker_status and tracker_status.get("running"))
+    tracker_sid = tracker_status.get("session_id") if tracker_status else None
+    lead_rec = tracker_status.get("lead_recommendation") if tracker_status else None
+    lead_cands = (lead_rec or {}).get("candidates") or []
+    tracker_sig = (
+        f"{int(auto_track_running)}:{tracker_status.get('phase') if tracker_status else ''}:"
+        f"{tracker_status.get('activity') if tracker_status else ''}:"
+        f"{int(bool(tracker_status.get('activity_busy'))) if tracker_status else 0}:"
+        f"{tracker_status.get('commits_count') if tracker_status else 0}:"
+        f"{len(lead_cands)}:{(lead_rec or {}).get('mode') or ''}:"
+        f"{tracker_status.get('last_error') if tracker_status else ''}"
+    )
+    tracker_info = (
+        {
+            "running": auto_track_running,
+            "phase": tracker_status.get("phase"),
+            "activity": tracker_status.get("activity") or "",
+            "busy": bool(tracker_status.get("activity_busy")),
+            "frame_count": int(tracker_status.get("frame_count") or 0),
+        }
+        if tracker_status is not None
+        else None
+    )
+
+    if auto_track_running and not tracker_sid:
+        state_ver = f"{tracker_sig}|none"
+        if since and since == state_ver:
+            return {"unchanged": True, "state_ver": state_ver}
+        return {
+            "session_id": None,
+            "state": None,
+            "advice": None,
+            "lead_recommendation": lead_rec,
+            "auto_track_running": True,
+            "tracker": tracker_info,
+            "state_ver": state_ver,
+        }
+
+    with _ADVISOR_SESSIONS_LOCK:
+        if not advisor_sessions:
+            state_ver = f"{tracker_sig}|empty"
+            if since and since == state_ver:
+                return {"unchanged": True, "state_ver": state_ver}
+            return {
+                "session_id": None,
+                "state": None,
+                "advice": None,
+                "lead_recommendation": lead_rec,
+                "auto_track_running": auto_track_running,
+                "tracker": tracker_info,
+                "state_ver": state_ver,
+            }
+        if auto_track_running and tracker_sid in advisor_sessions:
+            session_id = tracker_sid
+        else:
+            session_id = next(reversed(advisor_sessions))
+        entry = advisor_sessions[session_id]
+        shadow = entry["shadow"]
+        advisor = entry["advisor"]
+        pa = shadow.battle.player_a
+        pb = shadow.battle.player_b
+        awaiting_skills = bool(getattr(shadow, "_awaiting_own_skills", False))
+        state_ver = (
+            f"{tracker_sig}|{session_id}:{shadow.battle.turn}:{len(shadow.turn_history)}:"
+            f"{int(awaiting_skills)}:{pa.active_index}:{pa.active.current_hp}:{pa.active.energy}:"
+            f"{pb.active_index}:{pb.active.current_hp}:{len(shadow.seen_opp_sprites)}"
+        )
+        if since and since == state_ver:
+            return {"unchanged": True, "state_ver": state_ver}
+        history = [] if awaiting_skills else list(shadow.turn_history)
+        latest_advice = None if awaiting_skills else (history[-1].get("advice") if history else None)
+        snapshot = shadow.snapshot()
+    return {
+        "session_id": session_id,
+        "model_path": advisor.model_path,
+        "state": snapshot,
+        "advice": latest_advice,
+        "history": history,
+        "awaiting_skills": awaiting_skills,
+        "auto_track_running": auto_track_running,
+        "tracker": tracker_info,
+        "state_ver": state_ver,
+    }
+
+
+@app.post("/api/advisor/session", response_model=schemas.AdvisorSessionResponse)
+def create_advisor_session(req: schemas.AdvisorSessionCreateRequest):
+    """创建一场面向真实游戏的雾战影子对局，并可选立即给出首回合 Top-K 建议。"""
+    if not req.team:
+        raise HTTPException(status_code=400, detail="我方队伍 team 不能为空。")
+
+    from backend.ai.service.spire_advisor import LiveShadowBattle, SpireAdvisor
+
+    team_specs = [
+        {
+            "name": s.name,
+            "skills": s.skills,
+            "bloodline": s.bloodline,
+            "form": s.form,
+        }
+        for s in req.team
+    ]
+    try:
+        advisor = SpireAdvisor(checkpoint=req.model_path, device=req.device, fog_of_war=True)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"加载 SpireBattleNet 失败: {exc}") from exc
+
+    try:
+        shadow = LiveShadowBattle(
+            FACTORY,
+            team_specs,
+            lead_index=req.lead_index,
+            own_item=req.item,
+            opp_team_size=req.opp_team_size,
+            opp_lead=req.opp_lead,
+            opp_lead_form=req.opp_lead_form,
+            opp_lead_bloodline=req.opp_lead_bloodline,
+            opp_lead_skills=req.opp_lead_skills,
+            night=kingdom_is_night(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    session_id = str(uuid.uuid4())
+    with _ADVISOR_SESSIONS_LOCK:
+        advisor_sessions[session_id] = {
+            "shadow": shadow,
+            "advisor": advisor,
+        }
+        advice_dict = None
+        if req.recommend:
+            advice = shadow.advise(advisor, top_k=req.top_k)
+            advice_dict = advice.to_dict(top_k=req.top_k)
+        snapshot = shadow.snapshot()
+
+    return {
+        "session_id": session_id,
+        "model_path": advisor.model_path,
+        "state": snapshot,
+        "advice": advice_dict,
+        "warnings": [],
+    }
+
+
+@app.post("/api/advisor/sync", response_model=schemas.AdvisorSessionResponse)
+def sync_advisor_session(req: schemas.AdvisorSyncRequest):
+    """将实机 HUD/战报观测覆写到影子对局，并返回最新的 Top-K 推荐动作与胜率。"""
+    with _ADVISOR_SESSIONS_LOCK:
+        entry = advisor_sessions.get(req.session_id)
+        if entry is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Advisor session not found — 请先通过 POST /api/advisor/session 创建实战会话。",
+            )
+
+        from backend.ai.service.spire_advisor import SpireAdvisor
+
+        shadow = entry["shadow"]
+        advisor = entry["advisor"]
+        if req.model_path:
+            try:
+                advisor = SpireAdvisor(checkpoint=req.model_path, device=advisor.device, fog_of_war=True)
+                entry["advisor"] = advisor
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"切换 SpireBattleNet 失败: {exc}") from exc
+
+        own = req.own
+        opp = req.opp
+        bench_updates = (
+            [u.model_dump() for u in own.bench_updates]
+            if (own is not None and own.bench_updates is not None)
+            else None
+        )
+
+        try:
+            warnings = shadow.sync(
+                turn=req.turn,
+                advance_turn=req.advance_turn,
+                own_active_index=own.active_index if own else None,
+                own_active_name=own.active_name if own else None,
+                own_evolved_to=own.evolved_to if own else None,
+                own_hp=own.hp if own else None,
+                own_max_hp=own.max_hp if own else None,
+                own_hp_pct=own.hp_pct if own else None,
+                own_energy=own.energy if own else None,
+                own_lives=own.lives if own else None,
+                own_skills=own.skills if own else None,
+                own_abnormals=own.abnormals if own else None,
+                own_bench_updates=bench_updates,
+                opp_active_name=opp.active_name if opp else None,
+                opp_active_form=opp.active_form if opp else "",
+                opp_active_bloodline=opp.active_bloodline if opp else None,
+                opp_hp=opp.hp if opp else None,
+                opp_hp_pct=opp.hp_pct if opp else None,
+                opp_energy=opp.energy if opp else None,
+                opp_lives=opp.lives if opp else None,
+                opp_revealed_skills=opp.revealed_skills if opp else None,
+                opp_revealed_skills_by_sprite=opp.revealed_skills_by_sprite if opp else None,
+                opp_fainted_names=opp.fainted_names if opp else None,
+                opp_alive_count=opp.alive_count if opp else None,
+                opp_abnormals=opp.abnormals if opp else None,
+                weather=req.weather,
+                weather_turns=req.weather_turns,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        advice_dict = None
+        if req.recommend:
+            advice = shadow.advise(advisor, top_k=req.top_k)
+            advice_dict = advice.to_dict(top_k=req.top_k)
+        snapshot = shadow.snapshot()
+
+    return {
+        "session_id": req.session_id,
+        "model_path": advisor.model_path,
+        "state": snapshot,
+        "advice": advice_dict,
+        "warnings": warnings,
+    }
+
+
+@app.post("/api/advisor/step", response_model=schemas.AdvisorSessionResponse)
+def step_advisor_session(req: schemas.AdvisorStepRequest):
+    """使用真实对战引擎模拟推演一回合，自动更新血量/能量/异常/天气并给出下一回合推荐。"""
+    with _ADVISOR_SESSIONS_LOCK:
+        entry = advisor_sessions.get(req.session_id)
+        if entry is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Advisor session not found — 请先通过 POST /api/advisor/session 创建实战会话。",
+            )
+
+        from backend.ai.service.spire_advisor import SpireAdvisor
+
+        shadow = entry["shadow"]
+        advisor = entry["advisor"]
+        if req.model_path:
+            try:
+                advisor = SpireAdvisor(checkpoint=req.model_path, device=advisor.device, fog_of_war=True)
+                entry["advisor"] = advisor
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"切换 SpireBattleNet 失败: {exc}") from exc
+
+        pre_warnings: list[str] = []
+        if req.own is not None or req.opp is not None or req.weather is not None or req.weather_turns is not None:
+            own = req.own
+            opp = req.opp
+            try:
+                pre_warnings = shadow.sync(
+                    advance_turn=False,
+                    own_active_index=own.active_index if own else None,
+                    own_active_name=own.active_name if own else None,
+                    own_evolved_to=own.evolved_to if own else None,
+                    own_hp=own.hp if own else None,
+                    own_max_hp=own.max_hp if own else None,
+                    own_hp_pct=own.hp_pct if own else None,
+                    own_energy=own.energy if own else None,
+                    own_lives=own.lives if own else None,
+                    own_skills=own.skills if own else None,
+                    own_abnormals=own.abnormals if own else None,
+                    own_bench_updates=(
+                        [u.model_dump() for u in own.bench_updates]
+                        if (own is not None and own.bench_updates is not None)
+                        else None
+                    ),
+                    opp_active_name=opp.active_name if opp else None,
+                    opp_active_form=opp.active_form if opp else "",
+                    opp_active_bloodline=opp.active_bloodline if opp else None,
+                    opp_hp=opp.hp if opp else None,
+                    opp_hp_pct=opp.hp_pct if opp else None,
+                    opp_energy=opp.energy if opp else None,
+                    opp_lives=opp.lives if opp else None,
+                    opp_revealed_skills=opp.revealed_skills if opp else None,
+                    opp_revealed_skills_by_sprite=opp.revealed_skills_by_sprite if opp else None,
+                    opp_fainted_names=opp.fainted_names if opp else None,
+                    opp_alive_count=opp.alive_count if opp else None,
+                    opp_abnormals=opp.abnormals if opp else None,
+                    weather=req.weather,
+                    weather_turns=req.weather_turns,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        try:
+            sim_events, warnings = shadow.simulate_turn(
+                own_action_index=req.own_action_index,
+                own_kind=req.own_kind,
+                own_skill_name=req.own_skill_name,
+                own_switch_index=req.own_switch_index,
+                own_branch=req.own_branch,
+                own_variant=req.own_variant,
+                opp_active_name=req.opp_active_name,
+                opp_kind=req.opp_kind,
+                opp_skill_name=req.opp_skill_name,
+                opp_switch_name=req.opp_switch_name,
+                opp_branch=req.opp_branch,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        warnings = pre_warnings + warnings
+
+        advice_dict = None
+        if req.recommend:
+            advice = shadow.advise(advisor, top_k=req.top_k)
+            advice_dict = advice.to_dict(top_k=req.top_k)
+        snapshot = shadow.snapshot()
+
+    return {
+        "session_id": req.session_id,
+        "model_path": advisor.model_path,
+        "state": snapshot,
+        "advice": advice_dict,
+        "warnings": warnings,
+        "sim_events": sim_events,
+    }
+
+
+@app.post("/api/advisor/undo", response_model=schemas.AdvisorSessionResponse)
+def undo_advisor_step(req: schemas.AdvisorUndoRequest):
+    """撤销最近一次引擎推演，恢复推演前的对局状态与推荐。"""
+    with _ADVISOR_SESSIONS_LOCK:
+        entry = advisor_sessions.get(req.session_id)
+        if entry is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Advisor session not found — 请先通过 POST /api/advisor/session 创建实战会话。",
+            )
+
+        shadow = entry["shadow"]
+        advisor = entry["advisor"]
+        if not shadow.undo_last_step():
+            raise HTTPException(status_code=400, detail="没有可撤销的引擎推演记录。")
+
+        advice_dict = None
+        if req.recommend:
+            advice = shadow.advise(advisor, top_k=req.top_k, record_history=False)
+            advice_dict = advice.to_dict(top_k=req.top_k)
+        snapshot = shadow.snapshot()
+
+    return {
+        "session_id": req.session_id,
+        "model_path": advisor.model_path,
+        "state": snapshot,
+        "advice": advice_dict,
+        "warnings": ["已撤销最近一次引擎推演"],
+        "sim_events": [],
+    }
+
+
+@app.get("/api/advisor/session/{session_id}")
+def get_advisor_session(session_id: str):
+    """查看当前影子对局快照及已记录的回合建议历史。"""
+    tracker_status = _AUTO_TRACKER.status() if _AUTO_TRACKER is not None else None
+    auto_track_running = bool(tracker_status and tracker_status.get("running"))
+    tracker_info = (
+        {
+            "running": auto_track_running,
+            "phase": tracker_status.get("phase"),
+            "activity": tracker_status.get("activity") or "",
+            "busy": bool(tracker_status.get("activity_busy")),
+            "frame_count": int(tracker_status.get("frame_count") or 0),
+        }
+        if tracker_status is not None
+        else None
+    )
+    with _ADVISOR_SESSIONS_LOCK:
+        entry = advisor_sessions.get(session_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Advisor session not found.")
+        shadow = entry["shadow"]
+        advisor = entry["advisor"]
+        snapshot = shadow.snapshot()
+        history = list(shadow.turn_history)
+    return {
+        "session_id": session_id,
+        "model_path": advisor.model_path,
+        "state": snapshot,
+        "history": history,
+        "auto_track_running": auto_track_running,
+        "tracker": tracker_info,
+    }
+
+
+@app.delete("/api/advisor/session/{session_id}")
+def delete_advisor_session(session_id: str):
+    """结束并清理一场实战副驾驶会话。"""
+    with _ADVISOR_SESSIONS_LOCK:
+        if session_id not in advisor_sessions:
+            raise HTTPException(status_code=404, detail="Advisor session not found.")
+        advisor_sessions.pop(session_id, None)
+    return {"deleted": session_id}
+
+
+_AUTO_TRACKER = None
+
+
+def _get_auto_tracker():
+    global _AUTO_TRACKER
+    if _AUTO_TRACKER is None:
+        from backend.ai.service.auto_tracker import BattleAutoTracker
+
+        _AUTO_TRACKER = BattleAutoTracker(
+            factory=FACTORY,
+            advisor_sessions=advisor_sessions,
+            is_night_fn=kingdom_is_night,
+            sessions_lock=_ADVISOR_SESSIONS_LOCK,
+        )
+    return _AUTO_TRACKER
+
+
+@app.post("/api/advisor/auto-track/start")
+def start_advisor_auto_track(req: schemas.AdvisorAutoTrackStartRequest):
+    """启动后台 BattleFlowFSM 全自动追踪（供 Tauri 吸附悬浮窗零手动消费）。"""
+    team_specs = None
+    if req.team:
+        team_specs = [
+            {
+                "name": s.name,
+                "skills": s.skills,
+                "bloodline": s.bloodline,
+                "form": s.form,
+            }
+            for s in req.team
+        ]
+    tracker = _get_auto_tracker()
+    return tracker.start(
+        target_title=req.target_title,
+        item=req.item,
+        team=team_specs,
+        model_path=req.model_path,
+        device=req.device,
+        top_k=req.top_k,
+    )
+
+
+@app.post("/api/advisor/auto-track/stop")
+def stop_advisor_auto_track():
+    """停止后台 BattleFlowFSM 全自动追踪。"""
+    return _get_auto_tracker().stop()
+
+
+@app.get("/api/advisor/auto-track/status")
+def get_advisor_auto_track_status():
+    """查询后台 BattleFlowFSM 全自动追踪状态。"""
+    return _get_auto_tracker().status()
+
+
+@app.post("/api/advisor/bloodline", response_model=schemas.AdvisorSessionResponse)
+def override_advisor_bloodline(req: schemas.AdvisorBloodlineOverrideRequest):
+    """局内快捷覆写我方精灵血脉/首领进化资格，并立即重算当前回合推荐。"""
+    from backend.ai.service.user_team_store import NON_LEADER_MARKER, get_user_advisor_store
+
+    with _ADVISOR_SESSIONS_LOCK:
+        entry = advisor_sessions.get(req.session_id)
+        if entry is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Advisor session not found — 请先创建对局或开启自动追踪。",
+            )
+
+        shadow = entry["shadow"]
+        advisor = entry["advisor"]
+        warnings = shadow.set_own_bloodline(
+            sprite_index=req.sprite_index,
+            bloodline=req.bloodline,
+            allow_leader=req.allow_leader,
+        )
+
+        # 可选持久化到本地单宠血脉覆盖表
+        if req.remember:
+            team = shadow.battle.player_a.team
+            idx = shadow.battle.player_a.active_index if req.sprite_index is None else int(req.sprite_index)
+            if 0 <= idx < len(team):
+                sp_name = team[idx].name
+                store = get_user_advisor_store()
+                if req.allow_leader is False:
+                    store.set_bloodline_override(sp_name, NON_LEADER_MARKER)
+                elif req.allow_leader is True:
+                    store.set_bloodline_override(sp_name, "首领")
+                elif req.bloodline is not None:
+                    store.set_bloodline_override(sp_name, req.bloodline)
+
+        advice_dict = None
+        if req.recommend:
+            advice = shadow.advise(advisor, top_k=req.top_k, record_history=False)
+            advice_dict = advice.to_dict(top_k=req.top_k)
+            entry["last_advice"] = advice_dict
+        snapshot = shadow.snapshot()
+
+    return {
+        "session_id": req.session_id,
+        "model_path": advisor.model_path,
+        "state": snapshot,
+        "advice": advice_dict,
+        "warnings": warnings,
+    }
+
+
+@app.get("/api/advisor/user-teams")
+def list_advisor_user_teams():
+    """读取本地持久化的用户队伍库与单宠血脉记忆。"""
+    from backend.ai.service.user_team_store import get_user_advisor_store
+
+    return get_user_advisor_store().get_all()
+
+
+@app.post("/api/advisor/user-teams/import")
+def import_advisor_user_team(req: schemas.AdvisorUserTeamImportRequest):
+    """解析游戏导出的队伍文本码并保存到本地队伍库。"""
+    from backend.ai.service.user_team_store import get_user_advisor_store
+
+    store = get_user_advisor_store()
+    try:
+        saved = store.import_team_code(req.team_code, name=req.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"team": saved, **store.get_all()}
+
+
+@app.delete("/api/advisor/user-teams/{team_id}")
+def delete_advisor_user_team(team_id: str):
+    """删除本地队伍库中的指定队伍。"""
+    from backend.ai.service.user_team_store import get_user_advisor_store
+
+    store = get_user_advisor_store()
+    deleted = store.delete_team(team_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"未找到本地队伍: {team_id}")
+    return {"deleted": True, **store.get_all()}
+
+
+@app.delete("/api/advisor/user-bloodlines/{sprite_name}")
+def delete_advisor_user_bloodline_override(sprite_name: str):
+    """清除单只精灵的本地血脉记忆覆盖。"""
+    from backend.ai.service.user_team_store import get_user_advisor_store
+
+    store = get_user_advisor_store()
+    overrides = store.set_bloodline_override(sprite_name, None)
+    return {"bloodline_overrides": overrides}
+
+
+from backend.api.vision_router import router as vision_router  # noqa: E402
+
+app.include_router(vision_router)
 
 
 if __name__ == "__main__":

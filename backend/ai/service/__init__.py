@@ -5,19 +5,26 @@ from __future__ import annotations
 import sys as _sys
 
 _LAZY_SUBMODULES: dict[str, str] = {
-    "agent":   "backend.ai.service.agent",
-    "advisor": "backend.ai.service.advisor",
+    "agent":         "backend.ai.service.agent",
+    "advisor":       "backend.ai.service.advisor",
+    "spire_advisor": "backend.ai.service.spire_advisor",
 }
 
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
-    "set_checkpoint":        ("backend.ai.service.agent", "set_checkpoint"),
-    "PolicyAgent":           ("backend.ai.service.agent", "PolicyAgent"),
-    "NeuralMCTSAgent":       ("backend.ai.service.agent", "NeuralMCTSAgent"),
-    "Advice":                ("backend.ai.service.advisor", "Advice"),
-    "advise_single":         ("backend.ai.service.advisor", "advise_single"),
-    "advise":                ("backend.ai.service.advisor", "advise"),
-    "make_determinizations": ("backend.ai.service.advisor", "make_determinizations"),
-    "describe_action":       ("backend.ai.service.advisor", "describe_action"),
+    "set_checkpoint":               ("backend.ai.service.agent", "set_checkpoint"),
+    "PolicyAgent":                  ("backend.ai.service.agent", "PolicyAgent"),
+    "NeuralMCTSAgent":              ("backend.ai.service.agent", "NeuralMCTSAgent"),
+    "Advice":                       ("backend.ai.service.advisor", "Advice"),
+    "advise_single":                ("backend.ai.service.advisor", "advise_single"),
+    "advise":                       ("backend.ai.service.advisor", "advise"),
+    "make_determinizations":        ("backend.ai.service.advisor", "make_determinizations"),
+    "describe_action":              ("backend.ai.service.advisor", "describe_action"),
+    "ActionRecommendation":         ("backend.ai.service.spire_advisor", "ActionRecommendation"),
+    "DEFAULT_SPIRE_FOG_CHECKPOINT": ("backend.ai.service.spire_advisor", "DEFAULT_SPIRE_FOG_CHECKPOINT"),
+    "LiveShadowBattle":             ("backend.ai.service.spire_advisor", "LiveShadowBattle"),
+    "SpireAdvice":                  ("backend.ai.service.spire_advisor", "SpireAdvice"),
+    "SpireAdvisor":                 ("backend.ai.service.spire_advisor", "SpireAdvisor"),
+    "resolve_spire_checkpoint":     ("backend.ai.service.spire_advisor", "resolve_spire_checkpoint"),
 }
 
 _lazy_cache: dict[str, object] = {}

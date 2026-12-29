@@ -1,0 +1,243 @@
+@import "tailwindcss";
+
+:root {
+  /* Obsidian Brass & Astral Telemetry — Roco Advisor Overlay Tokens */
+  --ov-obsidian: rgba(13, 12, 18, 0.86);
+  --ov-obsidian-strong: rgba(13, 12, 18, 0.94);
+  --ov-obsidian-soft: rgba(20, 18, 28, 0.72);
+  --ov-surface-elevated: rgba(28, 25, 38, 0.78);
+
+  --ov-gold: #e6be74;
+  --ov-gold-bright: #f8dfa3;
+  --ov-gold-dim: rgba(230, 190, 116, 0.28);
+  --ov-gold-glow: rgba(230, 190, 116, 0.42);
+
+  --ov-jade: #5ad8a6;
+  --ov-jade-dim: rgba(90, 216, 166, 0.24);
+  --ov-cyan: #67d4ff;
+  --ov-cyan-dim: rgba(103, 212, 255, 0.22);
+  --ov-crimson: #f06d7a;
+  --ov-crimson-dim: rgba(240, 109, 122, 0.24);
+
+  --ov-text-primary: #f6f1e7;
+  --ov-text-secondary: #b4aec0;
+  --ov-text-muted: #7d778c;
+
+  --ov-border-subtle: rgba(246, 224, 178, 0.14);
+  --ov-border-brass: rgba(230, 190, 116, 0.36);
+
+  --ov-font-display: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', Georgia, serif;
+  --ov-font-sans: 'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  --ov-font-mono: 'Bahnschrift', 'DIN Alternate', 'Cascadia Mono', 'JetBrains Mono', ui-monospace, monospace;
+}
+
+html,
+body,
+#overlay-app {
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent !important;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: var(--ov-font-sans);
+  color: var(--ov-text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+.ov-font-display {
+  font-family: var(--ov-font-display);
+}
+
+.ov-font-mono {
+  font-family: var(--ov-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 黑曜鎏金材质面板 */
+.ov-glass {
+  background:
+    linear-gradient(165deg, rgba(36, 31, 48, 0.88) 0%, rgba(13, 12, 18, 0.92) 100%);
+  border: 1px solid var(--ov-border-subtle);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 206, 0.14),
+    0 10px 28px rgba(4, 3, 8, 0.56);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.ov-glass-drawer {
+  background:
+    radial-gradient(120% 80% at 100% 0%, rgba(230, 190, 116, 0.11) 0%, transparent 58%),
+    radial-gradient(90% 70% at 0% 100%, rgba(103, 212, 255, 0.08) 0%, transparent 55%),
+    linear-gradient(170deg, rgba(22, 19, 30, 0.95) 0%, rgba(11, 10, 16, 0.97) 100%);
+  border: 1px solid var(--ov-border-brass);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 241, 209, 0.2),
+    0 18px 46px rgba(2, 2, 6, 0.72),
+    0 0 0 1px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.ov-top1-card {
+  background:
+    radial-gradient(110% 90% at 50% 0%, rgba(230, 190, 116, 0.22) 0%, transparent 65%),
+    linear-gradient(165deg, rgba(32, 26, 20, 0.93) 0%, rgba(15, 13, 18, 0.95) 100%);
+  border: 1px solid rgba(248, 223, 163, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 220, 0.34),
+    0 0 20px rgba(230, 190, 116, 0.34),
+    0 8px 22px rgba(0, 0, 0, 0.55);
+  animation: ov-top1-breathe 2.6s ease-in-out infinite;
+}
+
+.ov-strong-card {
+  background:
+    radial-gradient(110% 90% at 50% 0%, rgba(90, 216, 166, 0.16) 0%, transparent 65%),
+    linear-gradient(165deg, rgba(18, 28, 28, 0.9) 0%, rgba(12, 14, 18, 0.92) 100%);
+  border: 1px solid rgba(90, 216, 166, 0.52);
+  box-shadow:
+    inset 0 1px 0 rgba(190, 255, 229, 0.18),
+    0 0 14px rgba(90, 216, 166, 0.18),
+    0 6px 18px rgba(0, 0, 0, 0.48);
+}
+
+.ov-muted-card {
+  background: linear-gradient(165deg, rgba(22, 20, 30, 0.78) 0%, rgba(12, 11, 17, 0.82) 100%);
+  border: 1px solid rgba(246, 224, 178, 0.13);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 4px 14px rgba(0, 0, 0, 0.38);
+}
+
+/* 校准模式虚线对齐框 */
+.ov-calibrate-ring {
+  outline: 1.5px dashed rgba(103, 212, 255, 0.85);
+  outline-offset: 3px;
+}
+
+/* 键帽样式 */
+.ov-keycap {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.05) 100%);
+  border: 1px solid rgba(255, 240, 206, 0.22);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+}
+
+/* 精密滑条样式 */
+.ov-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  outline: none;
+}
+
+.ov-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ov-gold-bright);
+  border: 2px solid #14121b;
+  box-shadow: 0 0 8px rgba(230, 190, 116, 0.55);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.ov-range::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+.ov-range-jade::-webkit-slider-thumb {
+  background: var(--ov-jade);
+  box-shadow: 0 0 8px rgba(90, 216, 166, 0.55);
+}
+
+.ov-range-crimson::-webkit-slider-thumb {
+  background: var(--ov-crimson);
+  box-shadow: 0 0 8px rgba(240, 109, 122, 0.55);
+}
+
+/* 键盘焦点可见性（无障碍与操作反馈） */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--ov-gold);
+  outline-offset: 1px;
+}
+
+@keyframes ov-top1-breathe {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 245, 220, 0.34),
+      0 0 18px rgba(230, 190, 116, 0.32),
+      0 8px 22px rgba(0, 0, 0, 0.55);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 245, 220, 0.44),
+      0 0 26px rgba(248, 223, 163, 0.52),
+      0 8px 22px rgba(0, 0, 0, 0.55);
+  }
+}
+
+@keyframes ov-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ov-animate-enter {
+  animation: ov-enter 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes ov-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ov-spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1.5px solid rgba(103, 212, 255, 0.25);
+  border-top-color: var(--ov-cyan);
+  animation: ov-spin 0.75s linear infinite;
+}
+
+@keyframes ov-live-pulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(90, 216, 166, 0.55);
+  }
+  50% {
+    opacity: 0.65;
+    box-shadow: 0 0 0 4px rgba(90, 216, 166, 0);
+  }
+}
+
+.ov-live-dot {
+  animation: ov-live-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ov-top1-card,
+  .ov-animate-enter,
+  .ov-spinner,
+  .ov-live-dot {
+    animation: none !important;
+  }
+}
