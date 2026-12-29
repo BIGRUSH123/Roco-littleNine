@@ -38,6 +38,10 @@ class SideVitals:
     max_hp: int | None = None
     hp_pct: float | None = None
     energy: int | None = None
+    abnormals: dict[str, int] | None = None
+    marks: dict[str, int] | None = None
+    statuses: dict[str, int] | None = None
+    traits: dict[str, int] | None = None
 
 
 @dataclass
@@ -51,6 +55,10 @@ class SideSnapshot:
     hp_pct: float | None = None
     energy: int | None = None
     fainted_count: int = 0
+    abnormals: dict[str, int] | None = None
+    marks: dict[str, int] | None = None
+    statuses: dict[str, int] | None = None
+    traits: dict[str, int] | None = None
 
     @property
     def lives(self) -> int:
@@ -65,6 +73,10 @@ class SideSnapshot:
             hp_pct=self.hp_pct,
             energy=self.energy,
             fainted_count=self.fainted_count,
+            abnormals=dict(self.abnormals) if self.abnormals is not None else None,
+            marks=dict(self.marks) if self.marks is not None else None,
+            statuses=dict(self.statuses) if self.statuses is not None else None,
+            traits=dict(self.traits) if self.traits is not None else None,
         )
 
 
@@ -244,7 +256,7 @@ class OwnSkillsUpdated:
 
 @dataclass(frozen=True)
 class MidturnStateChanged:
-    reason: Literal["进化后重算", "敌方首领化重算", "道具后重算", "敌方愿力后重算"]
+    reason: Literal["进化后重算", "敌方首领化重算", "道具后重算", "敌方愿力后重算", "补读能量后重算"]
     evolved_to: str | None = None
     opp_evolved_to: str | None = None
     mark_item_used: bool = False

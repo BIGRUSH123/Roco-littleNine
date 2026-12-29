@@ -69,11 +69,15 @@ class BattleAutoTracker:
         advisor_sessions: dict[str, dict[str, Any]],
         is_night_fn: Callable[[], bool],
         sessions_lock: threading.RLock | None = None,
+        use_shadow_simulation: bool = False,
     ) -> None:
         self._factory = factory
         self._advisor_sessions = advisor_sessions
         self._is_night_fn = is_night_fn
         self._sessions_lock = sessions_lock or threading.RLock()
+        # 默认走 HUD 权威幂等同步（不调用 simulate_turn 增量推演，避免脱节/误判阵亡）；
+        # 保留 simulate_turn 路径以便后续按需开启（如用于下回合预测）。
+        self._use_shadow_simulation: bool = bool(use_shadow_simulation)
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -443,7 +447,7 @@ class BattleAutoTracker:
                     self._advisor_sessions.pop(oldest, None)
             else:
                 shadow = entry["shadow"]
-                if step_p:
+                if step_p and getattr(self, "_use_shadow_simulation", False):
                     if own_sync.get("evolved_to"):
                         warnings.extend(shadow.evolve_own_sprite_to_leader(own_sync["evolved_to"]))
                     eff_own_kind = step_p.get("own_kind")
@@ -472,17 +476,27 @@ class BattleAutoTracker:
                         if synced_own_name
                         else None
                     )
-                    _logs, step_w = shadow.simulate_turn(
-                        own_kind=eff_own_kind,
-                        own_skill_name=eff_own_skill,
-                        own_switch_index=own_sw_idx,
-                        own_replacement_index=own_rep_idx,
-                        opp_active_name=step_p.get("opp_active_name"),
-                        opp_kind=step_p.get("opp_kind") or "gather",
-                        opp_skill_name=step_p.get("opp_skill_name"),
-                        opp_switch_name=step_p.get("opp_switch_name"),
+                    # 若此前 commit_wait_skills 或 forced_switch_recovery 已把目标精灵切上场，
+                    # 后续补读技能/重复帧再以同槽位 switch 提交且敌方无有效动作时，跳过空推演避免误报回退聚能
+                    is_dup_same_slot_switch = (
+                        eff_own_kind == "switch"
+                        and own_sw_idx is not None
+                        and own_sw_idx == shadow.battle.player_a.active_index
+                        and not step_p.get("opp_skill_name")
+                        and not step_p.get("opp_switch_name")
                     )
-                    warnings.extend(step_w)
+                    if not is_dup_same_slot_switch:
+                        _logs, step_w = shadow.simulate_turn(
+                            own_kind=eff_own_kind,
+                            own_skill_name=eff_own_skill,
+                            own_switch_index=own_sw_idx,
+                            own_replacement_index=own_rep_idx,
+                            opp_active_name=step_p.get("opp_active_name"),
+                            opp_kind=step_p.get("opp_kind") or "gather",
+                            opp_skill_name=step_p.get("opp_skill_name"),
+                            opp_switch_name=step_p.get("opp_switch_name"),
+                        )
+                        warnings.extend(step_w)
 
             sync_w = shadow.sync(
                 turn=commit.turn,
@@ -497,6 +511,10 @@ class BattleAutoTracker:
                 own_lives=own_sync.get("lives"),
                 own_skills=own_sync.get("skills"),
                 own_item_used=own_sync.get("item_used"),
+                own_abnormals=own_sync.get("abnormals"),
+                own_marks=own_sync.get("marks"),
+                own_statuses=own_sync.get("statuses"),
+                own_traits=own_sync.get("traits"),
                 own_bench_updates=own_sync.get("bench_updates"),
                 opp_active_name=opp_sync.get("active_name"),
                 opp_leader_evolved=bool(opp_sync.get("leader_evolved")),
@@ -507,6 +525,11 @@ class BattleAutoTracker:
                 opp_revealed_skills_by_sprite=opp_sync.get("revealed_skills_by_sprite"),
                 opp_fainted_names=opp_sync.get("fainted_names"),
                 opp_alive_count=opp_sync.get("alive_count"),
+                opp_abnormals=opp_sync.get("abnormals"),
+                opp_marks=opp_sync.get("marks"),
+                opp_statuses=opp_sync.get("statuses"),
+                opp_traits=opp_sync.get("traits"),
+                replace_abnormals=True,
             )
             warnings.extend(sync_w)
 
@@ -565,10 +588,18 @@ class BattleAutoTracker:
             "own_raw": commit.own.raw_name,
             "own_hp": [commit.own.hp, commit.own.max_hp],
             "own_energy": commit.own.energy,
+            "own_abnormals": own_sync.get("abnormals"),
+            "own_marks": own_sync.get("marks"),
+            "own_statuses": own_sync.get("statuses"),
+            "own_traits": own_sync.get("traits"),
             "own_skill": commit.own_skill,
             "opp_name": commit.opp.name,
             "opp_hp_pct": commit.opp.hp_pct,
             "opp_energy": commit.opp.energy,
+            "opp_abnormals": opp_sync.get("abnormals"),
+            "opp_marks": opp_sync.get("marks"),
+            "opp_statuses": opp_sync.get("statuses"),
+            "opp_traits": opp_sync.get("traits"),
             "opp_skill": commit.opp_skill,
             "own_skills_ocr": own_sync.get("skills"),
             "own_skills_shadow": diag_skills,
@@ -605,18 +636,34 @@ class BattleAutoTracker:
             if entry is None:
                 return
             shadow = entry["shadow"]
-            warnings = shadow.sync(
-                advance_turn=False,
-                own_active_name=fsm.own.name,
-                own_hp=0,
-                own_lives=fsm.own.lives,
-                opp_active_name=fsm.opp.name,
-                opp_hp_pct=fsm.opp.hp_pct,
-                opp_energy=fsm.opp.energy,
-                opp_lives=fsm.opp.lives,
-                opp_alive_count=max(0, 6 - fsm.opp.fainted_count),
-            )
-            advice = shadow.advise(advisor, top_k=self._top_k)
+            # _handle_forced_switch 仅用于临时推理“换谁上场”；本回合的真实动作结算会由随后的
+            # forced_switch_recovery 调 simulate_turn 补跑。若此处把扣完命后的 own_lives 和 hp=0
+            # 永久写进 shadow.battle，后续 simulate_turn 会对同一次阵亡再扣 1 点魔力（如 1→0 误判已输）。
+            prev_own_active = shadow.battle.player_a.active
+            prev_own_hp = prev_own_active.current_hp
+            prev_own_lives = shadow.battle.player_a.lives
+            prev_opp_lives = shadow.battle.player_b.lives
+            try:
+                warnings = shadow.sync(
+                    advance_turn=False,
+                    own_active_name=fsm.own.name,
+                    own_hp=0,
+                    own_lives=fsm.own.lives,
+                    opp_active_name=fsm.opp.name,
+                    opp_hp_pct=fsm.opp.hp_pct,
+                    opp_energy=fsm.opp.energy,
+                    opp_lives=fsm.opp.lives,
+                    opp_alive_count=max(0, 6 - fsm.opp.fainted_count),
+                    opp_abnormals=getattr(fsm.opp, "abnormals", None),
+                    opp_marks=getattr(fsm.opp, "marks", None),
+                    opp_statuses=getattr(fsm.opp, "statuses", None),
+                    replace_abnormals=True,
+                )
+                advice = shadow.advise(advisor, top_k=self._top_k)
+            finally:
+                prev_own_active.current_hp = prev_own_hp
+                shadow.battle.player_a.lives = prev_own_lives
+                shadow.battle.player_b.lives = prev_opp_lives
         best = advice.best_action
         best_lbl = f"{best.label} ({best.prob * 100:.0f}%)" if best else "-"
         summary = (
@@ -683,6 +730,10 @@ class BattleAutoTracker:
                 own_energy=fsm.own.energy,
                 own_lives=fsm.own.lives,
                 own_skills=fsm.get_own_skills(fsm.own.name),
+                own_abnormals=getattr(fsm.own, "abnormals", None),
+                own_marks=getattr(fsm.own, "marks", None),
+                own_statuses=getattr(fsm.own, "statuses", None),
+                own_traits=getattr(fsm.own, "traits", None),
                 opp_active_name=opp_evolved_to or fsm.opp.name,
                 opp_leader_evolved=bool(getattr(fsm, "opp_leader_evolved", False) or opp_evolved_to),
                 opp_item_used="愿力" if mark_opp_wish_used else None,
@@ -690,6 +741,11 @@ class BattleAutoTracker:
                 opp_energy=fsm.opp.energy,
                 opp_lives=fsm.opp.lives,
                 opp_alive_count=max(0, 6 - fsm.opp.fainted_count),
+                opp_abnormals=getattr(fsm.opp, "abnormals", None),
+                opp_marks=getattr(fsm.opp, "marks", None),
+                opp_statuses=getattr(fsm.opp, "statuses", None),
+                opp_traits=getattr(fsm.opp, "traits", None),
+                replace_abnormals=True,
             )
             warnings.extend(sync_w)
             pa = shadow.battle.player_a

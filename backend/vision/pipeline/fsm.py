@@ -163,6 +163,19 @@ class BattleContext:
 
     def ingest_toasts(self, obs: FrameObservation) -> None:
         for t in obs.toasts:
+            # 刚提交完换宠/强制换宠恢复后，屏幕上可能仍残留「换上了 X」播报；
+            # 不可能换上当前已在场精灵，未进入新回合结算时直接忽略以防重复推进回合
+            if (
+                t.kind == "switch"
+                and not self.pending_settle_after_action
+                and self.baseline is not None
+                and t.switch_target
+                and (
+                    (t.side == "own" and t.switch_target == self.baseline.own.name)
+                    or (t.side == "opp" and t.switch_target == self.baseline.opp.name)
+                )
+            ):
+                continue
             if not self.buffer.add_toast(t):
                 continue
             if self.inferer.is_leader_toast(t):
@@ -214,6 +227,14 @@ class BattleContext:
                             mark_item_used=True,
                         )
                     )
+            if self.own.name and obs.own.name != self.own.name:
+                # 换宠或首领进化后特性必然变更，立即清空旧特性
+                self.own.traits = None
+                if not evolved_name:
+                    # 切换到不同精灵时清空旧能量、旧异常与旧精灵态，避免当帧漏读时继承上一只精灵的脏状态
+                    self.own.energy = None
+                    self.own.abnormals = None
+                    self.own.statuses = None
             self.own.name = obs.own.name
             self.own.raw_name = obs.own.raw_name
 
@@ -238,6 +259,14 @@ class BattleContext:
 
         if obs.own.energy is not None:
             self.own.energy = obs.own.energy
+        if obs.own.abnormals is not None:
+            self.own.abnormals = dict(obs.own.abnormals)
+        if obs.own.marks is not None:
+            self.own.marks = dict(obs.own.marks)
+        if obs.own.statuses is not None:
+            self.own.statuses = dict(obs.own.statuses)
+        if obs.own.traits is not None:
+            self.own.traits = dict(obs.own.traits)
         self.own.fainted_count = self.own_balls.value
 
         if self.own.name and self.own.hp is not None:
@@ -270,6 +299,12 @@ class BattleContext:
                     self.midturn_opp_evolved_to = opp_ev
                     midturn_evolved = True
                     events.append(MidturnStateChanged(reason="敌方首领化重算", opp_evolved_to=opp_ev))
+            if self.opp.name and obs.opp.name != self.opp.name:
+                self.opp.traits = None
+                if not opp_ev:
+                    self.opp.energy = None
+                    self.opp.abnormals = None
+                    self.opp.statuses = None
             self.opp.name = obs.opp.name
             self.opp.raw_name = obs.opp.raw_name
 
@@ -277,6 +312,14 @@ class BattleContext:
             self.opp.hp_pct = obs.opp.hp_pct
         if obs.opp.energy is not None:
             self.opp.energy = obs.opp.energy
+        if obs.opp.abnormals is not None:
+            self.opp.abnormals = dict(obs.opp.abnormals)
+        if obs.opp.marks is not None:
+            self.opp.marks = dict(obs.opp.marks)
+        if obs.opp.statuses is not None:
+            self.opp.statuses = dict(obs.opp.statuses)
+        if obs.opp.traits is not None:
+            self.opp.traits = dict(obs.opp.traits)
         self.opp.fainted_count = self.opp_balls.value
 
         if midturn_evolved:
@@ -339,7 +382,7 @@ class BattleContext:
             cur_opp_name=opp_snap.name,
         )
 
-        if opp_primary and opp_primary.skill_name:
+        if opp_primary and opp_primary.skill_name and opp_primary.skill_name != "聚能":
             actor = opp_primary.actor_name or prev_opp_name or opp_snap.name
             if actor:
                 pool = self.seen_opp_skills.setdefault(actor, [])
@@ -375,12 +418,28 @@ class BattleContext:
         scanned_sk = self.get_own_skills(own_snap.name)
         if scanned_sk:
             sync_payload["own"]["skills"] = scanned_sk
+        if own_snap.abnormals is not None:
+            sync_payload["own"]["abnormals"] = dict(own_snap.abnormals)
+        if own_snap.marks is not None:
+            sync_payload["own"]["marks"] = dict(own_snap.marks)
+        if own_snap.statuses is not None:
+            sync_payload["own"]["statuses"] = dict(own_snap.statuses)
+        if own_snap.traits is not None:
+            sync_payload["own"]["traits"] = dict(own_snap.traits)
         if self.buffer.own_evolved_to:
             sync_payload["own"]["evolved_to"] = self.buffer.own_evolved_to
         if self.own_leader_evolved:
             sync_payload["own"]["leader_evolved"] = True
         if self.buffer.own_items:
             sync_payload["own"]["item_used"] = self.buffer.own_items[-1]
+        if opp_snap.abnormals is not None:
+            sync_payload["opp"]["abnormals"] = dict(opp_snap.abnormals)
+        if opp_snap.marks is not None:
+            sync_payload["opp"]["marks"] = dict(opp_snap.marks)
+        if opp_snap.statuses is not None:
+            sync_payload["opp"]["statuses"] = dict(opp_snap.statuses)
+        if opp_snap.traits is not None:
+            sync_payload["opp"]["traits"] = dict(opp_snap.traits)
         if self.opp_leader_evolved:
             sync_payload["opp"]["leader_evolved"] = True
         if self.buffer.opp_items:
@@ -512,9 +571,8 @@ def _try_commit_turn(ctx: BattleContext, obs: FrameObservation) -> list[BattleEv
     """TURN_DECISION 与 ACTION_RESOLVING 共享的回合边界结算判定。
 
     核心不变量：
-    - 绝不在动画中途（decision_ui_ready=False 且仅过 2 秒）提前提交，彻底杜绝“一回合拆成两回合”；
-    - 正常路径必须等决策 UI 重新出现且血量/能量稳定；
-    - 仅在右下角按钮长期被遮挡/漏扫导致核心状态完全静止 >= 6.5s 且无新播报时，才走长尾安全网提交。
+    - 绝不在决策菜单未出现（decision_ui_ready=False）时提前提交，彻底杜绝对手长思考或脱离换宠时“一回合拆成两回合”；
+    - 所有正常与兜底提交路径均以决策 UI 模板匹配/识别恢复（decision_ui_ready=True）为硬门禁。
     """
     turn_gap_ok = ctx.turn_gap_gate.reached(obs.timestamp_s, ctx.min_turn_gap_seconds)
     if not turn_gap_ok:
@@ -570,17 +628,6 @@ def _try_commit_turn(ctx: BattleContext, obs: FrameObservation) -> list[BattleEv
     ):
         commit_reason = "fallback_combat_vitals"
 
-    # 路径 3：长尾安全网（仅在右下角菜单持续漏扫时防卡死：要求核心血量/能量完全静止 >= 6.5s 且播报静默 >= 6.5s）
-    elif (
-        ctx.pending_settle_after_action
-        and ctx.buffer.has_action()
-        and obs.hud_likely_present
-        and ctx.vitals_stable.is_stable
-        and ctx.quiet_gate.reached(obs.timestamp_s, 6.5)
-        and ctx.vitals_frozen_gate.reached(obs.timestamp_s, 6.5)
-    ):
-        commit_reason = "toast_frozen_timeout"
-
     if commit_reason is None:
         return []
 
@@ -604,6 +651,9 @@ def _maybe_emit_forced_switch(ctx: BattleContext) -> list[BattleEvent]:
     fainted_name = ctx.own.name or (ctx.baseline.own.name if ctx.baseline else None)
     if fainted_name:
         ctx.fainted_own_names.add(fainted_name)
+    # 我方 4 点魔力值已耗尽（lives == 0）说明对局已判负，不再触发强制换宠推荐
+    if ctx.own.lives <= 0:
+        return []
     if ctx.last_forced_switch_turn != ctx.turn:
         ctx.last_forced_switch_turn = ctx.turn
         return [ForcedSwitchRequired(turn=ctx.turn, fainted_name=fainted_name)]
@@ -701,8 +751,9 @@ class _ForcedSwitchHandler:
             and ctx.own.hp is not None
             and ctx.own.hp > 0
         )
-        # 快速通道：决策栏已恢复且顶栏已是不同的存活精灵（不强等对手血量/能量 2 帧静止）
-        if is_new_living_own and (obs.decision_ui_ready or ctx.vitals_stable.is_stable):
+        # 快速通道：决策栏已恢复、顶栏已是不同的存活精灵且当帧已读到新宠能量（防漏读时沿用阵亡宠脏能量）
+        fast_ready = obs.decision_ui_ready and obs.own.energy is not None
+        if is_new_living_own and (fast_ready or ctx.vitals_stable.is_stable):
             ctx.phase = BattlePhase.TURN_DECISION
             ctx.resolving_gate.reset()
             return [
@@ -911,7 +962,8 @@ class BattleFlowFSM:
             ctx.no_hud_gate.reset(keep_max=True)
         elif ctx.phase not in (BattlePhase.IDLE, BattlePhase.LEAD_SELECT):
             ctx.no_hud_gate.start_if_inactive(obs.timestamp_s)
-            decided = (ctx.own.fainted_count >= 6) or (ctx.opp.fainted_count >= 6)
+            # PVP 胜负按 4 点魔力值（lives == 0）判定，而非 6 只精灵阵亡数
+            decided = (ctx.own.lives <= 0) or (ctx.opp.lives <= 0)
             end_threshold = 3.0 if decided else ctx.no_hud_end_seconds
             if ctx.no_hud_gate.reached(obs.timestamp_s, end_threshold):
                 ctx.phase = BattlePhase.MATCH_END
@@ -957,6 +1009,7 @@ class BattleFlowFSM:
             has_lead_team=bool(ctx.lead_team),
             has_opp_lead_team=bool(ctx.opp_lead_team),
             active_own_name=ctx.own.name,
+            own_team_names=[m.name for m in ctx.lead_team if getattr(m, "name", None)],
             need_skill_scan=not ctx.skills_complete_for_active(),
             allow_static_skip=allow_static_skip,
         )

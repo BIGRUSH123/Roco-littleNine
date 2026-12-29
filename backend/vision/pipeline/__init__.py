@@ -1,5 +1,6 @@
 """backend/vision/pipeline — 视觉感知、候选融合与事件驱动对局状态机管道。"""
 
+from backend.vision.pipeline.abnormal_detector import AbnormalDetectResult, AbnormalIconDetector
 from backend.vision.pipeline.extractor import FrameExtractor, RawSceneSignals, RuleSceneClassifier, SceneClassifier
 from backend.vision.pipeline.fsm import BattleContext, BattleFlowFSM
 from backend.vision.pipeline.fusion import (
@@ -11,6 +12,15 @@ from backend.vision.pipeline.fusion import (
 )
 from backend.vision.pipeline.inferer import TransitionInferer, parse_toast_lines, pick_primary_skill
 from backend.vision.pipeline.stabilizer import ElapsedGate, MonotonicBallFilter, StableSignal
+from backend.vision.pipeline.trait_detector import (
+    DEFAULT_OPP_GROUND_STATUS_ROI,
+    DEFAULT_OWN_GROUND_STATUS_ROI,
+    DetectedGroundSlot,
+    GroundStatusTraitDetector,
+    GroundTraitDetectResult,
+    SpriteTraitInfo,
+    SpriteTraitRegistry,
+)
 from backend.vision.pipeline.types import (
     BattleEvent,
     BattlePhase,
@@ -30,16 +40,23 @@ from backend.vision.pipeline.types import (
 )
 
 __all__ = [
+    "AbnormalDetectResult",
+    "AbnormalIconDetector",
     "BattleContext",
     "BattleEvent",
     "BattleFlowFSM",
     "BattlePhase",
     "CandidateFusionScorer",
     "CommittedBaseline",
+    "DEFAULT_OPP_GROUND_STATUS_ROI",
+    "DEFAULT_OWN_GROUND_STATUS_ROI",
+    "DetectedGroundSlot",
     "ElapsedGate",
     "ForcedSwitchRequired",
     "FrameExtractor",
     "FrameObservation",
+    "GroundStatusTraitDetector",
+    "GroundTraitDetectResult",
     "FusionConfig",
     "FusionResult",
     "LeadTeamDetected",
@@ -54,6 +71,8 @@ __all__ = [
     "ScoredCandidate",
     "SideSnapshot",
     "SideVitals",
+    "SpriteTraitInfo",
+    "SpriteTraitRegistry",
     "StableSignal",
     "TransitionInferer",
     "TurnCommit",

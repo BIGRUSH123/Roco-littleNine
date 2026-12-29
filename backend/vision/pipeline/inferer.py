@@ -94,13 +94,18 @@ def parse_toast_lines(
             is_counter = bool(hud_ocr._RE_COUNTER_PREFIX.search(skill_raw))
             skill_clean = hud_ocr._clean_cjk(hud_ocr._RE_COUNTER_PREFIX.sub("", skill_raw))
             matched_sk, sk_score = hud_ocr._fuzzy_match(skill_clean, known_skills, cutoff=0.72)
+            final_skill = matched_sk if (matched_sk and sk_score >= 0.72) else skill_clean
+            if len(final_skill) < 2 and final_skill not in known_skills:
+                if unmatched_out is not None:
+                    unmatched_out.append(raw)
+                continue
             actor = hud_ocr._match_sprite_suffix(actor_raw, known_sprites, base_map)
             events.append(
                 hud_ocr.RecognizedActionToast(
                     side=side,
                     kind="skill",
                     actor_name=actor,
-                    skill_name=matched_sk if (matched_sk and sk_score >= 0.72) else skill_clean,
+                    skill_name=final_skill,
                     energy_cost=int(cost_s) if cost_s is not None else None,
                     is_counter=is_counter,
                     raw_text=raw,
@@ -277,6 +282,16 @@ class TransitionInferer:
                 and int(cur_opp.energy) < int(advised_opp[2])
             )
         )
+
+        if (
+            not own_hp_dropped
+            and not opp_combat_changed
+            and cur_own.name is not None
+            and cur_own.name == advised_own[0]
+            and advised_own[2] is None
+            and cur_own.energy is not None
+        ):
+            return MidturnStateChanged(reason="补读能量后重算", mark_item_used=False)
 
         if (
             not own_hp_dropped

@@ -16,6 +16,16 @@ from typing import Any, Protocol
 import numpy as np
 from PIL import Image
 
+from backend.vision.pipeline.abnormal_detector import (
+    DEFAULT_OPP_ABNORMALS_ROI,
+    DEFAULT_OWN_ABNORMALS_ROI,
+    AbnormalIconDetector,
+)
+from backend.vision.pipeline.trait_detector import (
+    DEFAULT_OPP_GROUND_STATUS_ROI,
+    DEFAULT_OWN_GROUND_STATUS_ROI,
+    GroundStatusTraitDetector,
+)
 from backend.vision.pipeline.inferer import parse_toast_lines
 from backend.vision.pipeline.types import (
     BattlePhase,
@@ -23,6 +33,7 @@ from backend.vision.pipeline.types import (
     SceneKind,
     SideVitals,
 )
+from backend.vision.pipeline.ui_detector import ActionMenuDetector
 from scripts import hud_ocr
 
 
@@ -70,6 +81,9 @@ class FrameExtractor:
         *,
         engine: Any | None = None,
         scene_classifier: SceneClassifier | None = None,
+        ui_detector: ActionMenuDetector | None = None,
+        abnormal_detector: AbnormalIconDetector | None = None,
+        trait_detector: GroundStatusTraitDetector | None = None,
         scan_interval_s: float = 0.45,
     ) -> None:
         self.known_sprites = known_sprites
@@ -78,6 +92,15 @@ class FrameExtractor:
         self.engine = engine or hud_ocr.get_ocr_engine()
         self._base_map = hud_ocr._build_sprite_base_map(known_sprites)
         self._scene_classifier: SceneClassifier = scene_classifier or RuleSceneClassifier()
+        self._ui_detector: ActionMenuDetector = ui_detector if ui_detector is not None else ActionMenuDetector()
+        self._abnormal_detector: AbnormalIconDetector = (
+            abnormal_detector if abnormal_detector is not None else AbnormalIconDetector()
+        )
+        self._trait_detector: GroundStatusTraitDetector = (
+            trait_detector
+            if trait_detector is not None
+            else GroundStatusTraitDetector(abnormal_detector=self._abnormal_detector)
+        )
         self._scan_interval_s = scan_interval_s
 
         self._prev_hud_thumb: np.ndarray | None = None
@@ -92,6 +115,7 @@ class FrameExtractor:
             "ocr_ms": 0.0,
             "skills_ms": 0.0,
             "lead_ms": 0.0,
+            "ui_ms": 0.0,
             "mode": "none",
         }
 
@@ -201,7 +225,12 @@ class FrameExtractor:
                 opp_lead = tuple(opp)
         return own_lead, opp_lead
 
-    def _parse_own_status_lines(self, lines: list[tuple[str, float]]) -> SideVitals:
+    def _parse_own_status_lines(
+        self,
+        lines: list[tuple[str, float]],
+        *,
+        own_team_names: list[str] | tuple[str, ...] | None = None,
+    ) -> SideVitals:
         name: str | None = None
         raw_name = ""
         is_leader_tag = False
@@ -211,6 +240,9 @@ class FrameExtractor:
         energy: int | None = None
         best_score = 0.0
         hp_y: float | None = None
+
+        cands = [n for n in (own_team_names or ()) if n]
+        cand_base_map = hud_ocr._build_sprite_base_map(cands) if cands else None
 
         for text, yc in lines:
             hp_m = hud_ocr._RE_HP_PAIR.search(hud_ocr._normalize_hp_text(text))
@@ -237,7 +269,20 @@ class FrameExtractor:
             cleaned = hud_ocr._clean_cjk(text)
             if len(cleaned) < 2 or cleaned.endswith("级") or set(cleaned) <= {"年", "中", "母"}:
                 continue
-            matched, score = hud_ocr._match_sprite_name(cleaned, self.known_sprites, self._base_map, cutoff=0.72)
+
+            # 1) 全库真精确匹配优先（保留首领进化新形态如“风暴战犬”的直接命中，不被前缀启发式截胡）
+            exact_name = self._base_map.get(cleaned) or (cleaned if cleaned in self.known_sprites else None)
+            if exact_name:
+                matched, score = exact_name, 1.0
+            else:
+                matched, score = None, 0.0
+            # 2) 若已锁定我方 6 宠阵容，优先只在 6 宠候选内做宽松匹配（根治“巨噬针/巨噬针服”等错字）
+            if not matched and cands and cand_base_map is not None:
+                matched, score = hud_ocr._match_sprite_name(cleaned, cands, cand_base_map, cutoff=0.58)
+            # 3) 兜底全库模糊匹配（兼容未出现在初始阵容里的首领进化形态 + 轻微 OCR 错字）
+            if not matched:
+                matched, score = hud_ocr._match_sprite_name(cleaned, self.known_sprites, self._base_map, cutoff=0.72)
+
             if matched and score > best_score:
                 best_score = score
                 name = matched
@@ -314,6 +359,7 @@ class FrameExtractor:
         *,
         allow_static_skip: bool,
         timestamp_s: float,
+        own_team_names: list[str] | tuple[str, ...] | None = None,
     ) -> tuple[SideVitals, SideVitals, tuple[hud_ocr.RecognizedActionToast, ...], int | None, bool, dict[str, list[str]]] | None:
         """单次 RapidOCR 2x2 堆叠扫完：上排(我方+敌方顶栏) + 下排(左下角能量+右下角菜单)。"""
         w, h = img.size
@@ -331,28 +377,33 @@ class FrameExtractor:
             )
         corner_roi = self.layout.get("own_energy_corner", (0.02, 0.89, 0.09, 0.96))
         corner_crop = hud_ocr._upscale_if_small(hud_ocr.crop_normalized_roi(img, corner_roi), min_h=120)
-        menu_roi = self.layout.get("action_menu", (0.74, 0.84, 0.99, 0.995))
-        menu_crop = hud_ocr.crop_normalized_roi(img, menu_roi)
+        include_menu_ocr = not self._ui_detector.available
+        menu_crop = (
+            hud_ocr.crop_normalized_roi(img, self.layout.get("action_menu", (0.74, 0.84, 0.99, 0.995)))
+            if include_menu_ocr
+            else None
+        )
 
         lw, lh = left_crop.size
         rw, rh = right_crop.size
         cw, ch = corner_crop.size
-        mw, mh = menu_crop.size
+        mw, mh = menu_crop.size if menu_crop is not None else (0, 0)
 
         gap = 20
         top_h = max(lh, rh)
         row2_y0 = top_h + gap
         bot_h = max(ch, mh)
         right_x0 = lw + gap
-        menu_x0 = cw + gap
-        canvas_w = max(lw + gap + rw, cw + gap + mw)
+        menu_x0 = cw + gap if include_menu_ocr else 10**9
+        canvas_w = max(lw + gap + rw, cw + (gap + mw if include_menu_ocr else 0))
         canvas_h = row2_y0 + bot_h
 
         canvas = Image.new("RGB", (canvas_w, canvas_h), (0, 0, 0))
         canvas.paste(left_crop, (0, 0))
         canvas.paste(right_crop, (right_x0, 0))
         canvas.paste(corner_crop, (0, row2_y0))
-        canvas.paste(menu_crop, (menu_x0, row2_y0))
+        if menu_crop is not None:
+            canvas.paste(menu_crop, (menu_x0, row2_y0))
         split_x = lw + gap // 2
         toast_y = int(0.105 * h * top_scale)
 
@@ -405,7 +456,7 @@ class FrameExtractor:
             "l": [t for t, _ in l_st_lines][:6],
             "r": [t for t, _ in r_st_lines][:6],
         }
-        own_vitals = self._parse_own_status_lines(l_st_lines)
+        own_vitals = self._parse_own_status_lines(l_st_lines, own_team_names=own_team_names)
         if corner_energy is not None:
             own_vitals = SideVitals(
                 name=own_vitals.name,
@@ -444,6 +495,7 @@ class FrameExtractor:
         active_own_name: str | None,
         need_skill_scan: bool,
         allow_static_skip: bool,
+        own_team_names: list[str] | tuple[str, ...] | None = None,
     ) -> FrameObservation:
         """提取单帧观测。按阶段与节流策略按需触发 OCR，避免不必要的 CPU 开销。"""
         hud_diff = self._hud_l1_diff(img)
@@ -531,6 +583,7 @@ class FrameExtractor:
                 img,
                 allow_static_skip=allow_static_skip,
                 timestamp_s=timestamp_s,
+                own_team_names=own_team_names,
             )
             t_ocr_ms = (time.perf_counter() - tp0) * 1000.0
             if scan_res is None:
@@ -544,6 +597,100 @@ class FrameExtractor:
                 top_bar_ok = bool(
                     own_vitals.name and own_vitals.hp is not None and opp_vitals.name and opp_vitals.hp_pct is not None
                 )
+                if top_bar_ok:
+                    own_abn_res = (
+                        self._abnormal_detector.detect(
+                            img,
+                            self.layout.get("own_abnormals", DEFAULT_OWN_ABNORMALS_ROI),
+                            ocr_engine=self.engine,
+                        )
+                        if self._abnormal_detector.available
+                        else None
+                    )
+                    opp_abn_res = (
+                        self._abnormal_detector.detect(
+                            img,
+                            self.layout.get("opp_abnormals", DEFAULT_OPP_ABNORMALS_ROI),
+                            ocr_engine=self.engine,
+                        )
+                        if self._abnormal_detector.available
+                        else None
+                    )
+                    # 脚下状态栏/特性图标仅在我方技能栏展开（左下角 ★N/10 能量角标可见）后检测，
+                    # 此时镜头与脚下状态栏完全静止，避免播动画或切镜头期间误检。
+                    ground_ready = corner_energy is not None and self._trait_detector.available
+                    own_ground_res = (
+                        self._trait_detector.detect(
+                            img,
+                            self.layout.get("own_ground_status", DEFAULT_OWN_GROUND_STATUS_ROI),
+                            sprite_name=own_vitals.name,
+                            ocr_engine=self.engine,
+                        )
+                        if ground_ready
+                        else None
+                    )
+                    opp_ground_res = (
+                        self._trait_detector.detect(
+                            img,
+                            self.layout.get("opp_ground_status", DEFAULT_OPP_GROUND_STATUS_ROI),
+                            sprite_name=opp_vitals.name,
+                            ocr_engine=self.engine,
+                        )
+                        if ground_ready
+                        else None
+                    )
+                    if own_abn_res is not None or own_ground_res is not None:
+                        merged_abn = dict(own_abn_res.abnormals) if own_abn_res is not None else {}
+                        merged_marks = dict(own_abn_res.marks) if own_abn_res is not None else {}
+                        merged_statuses = dict(own_abn_res.statuses) if own_abn_res is not None else {}
+                        merged_traits: dict[str, int] | None = None
+                        if own_ground_res is not None:
+                            for k, v in own_ground_res.abnormals.items():
+                                merged_abn[k] = max(merged_abn.get(k, 0), v)
+                            for k, v in own_ground_res.marks.items():
+                                merged_marks[k] = max(merged_marks.get(k, 0), v)
+                            for k, v in own_ground_res.statuses.items():
+                                merged_statuses[k] = max(merged_statuses.get(k, 0), v)
+                            merged_traits = dict(own_ground_res.traits)
+                        own_vitals = SideVitals(
+                            name=own_vitals.name,
+                            raw_name=own_vitals.raw_name,
+                            is_leader_tag=own_vitals.is_leader_tag,
+                            hp=own_vitals.hp,
+                            max_hp=own_vitals.max_hp,
+                            hp_pct=own_vitals.hp_pct,
+                            energy=own_vitals.energy,
+                            abnormals=merged_abn,
+                            marks=merged_marks,
+                            statuses=merged_statuses,
+                            traits=merged_traits,
+                        )
+                    if opp_abn_res is not None or opp_ground_res is not None:
+                        merged_abn = dict(opp_abn_res.abnormals) if opp_abn_res is not None else {}
+                        merged_marks = dict(opp_abn_res.marks) if opp_abn_res is not None else {}
+                        merged_statuses = dict(opp_abn_res.statuses) if opp_abn_res is not None else {}
+                        merged_traits = None
+                        if opp_ground_res is not None:
+                            for k, v in opp_ground_res.abnormals.items():
+                                merged_abn[k] = max(merged_abn.get(k, 0), v)
+                            for k, v in opp_ground_res.marks.items():
+                                merged_marks[k] = max(merged_marks.get(k, 0), v)
+                            for k, v in opp_ground_res.statuses.items():
+                                merged_statuses[k] = max(merged_statuses.get(k, 0), v)
+                            merged_traits = dict(opp_ground_res.traits)
+                        opp_vitals = SideVitals(
+                            name=opp_vitals.name,
+                            raw_name=opp_vitals.raw_name,
+                            is_leader_tag=opp_vitals.is_leader_tag,
+                            hp=opp_vitals.hp,
+                            max_hp=opp_vitals.max_hp,
+                            hp_pct=opp_vitals.hp_pct,
+                            energy=opp_vitals.energy,
+                            abnormals=merged_abn,
+                            marks=merged_marks,
+                            statuses=merged_statuses,
+                            traits=merged_traits,
+                        )
                 if (
                     not top_bar_ok
                     and hint_phase in (BattlePhase.IDLE, BattlePhase.LEAD_SELECT)
@@ -594,10 +741,17 @@ class FrameExtractor:
             if unmatched:
                 raw_debug["toast_unmatched"] = unmatched[:6]
 
+        menu_roi = self.layout.get("action_menu", (0.74, 0.84, 0.99, 0.995))
+        ui_match = self._ui_detector.detect(img, menu_roi) if self._ui_detector.available else None
+        t_ui_ms = ui_match.elapsed_ms if ui_match is not None else 0.0
+        if ui_match is not None:
+            action_menu_visible = ui_match.ready
+
         self.last_timing_ms = {
             "ocr_ms": round(t_ocr_ms, 1),
             "skills_ms": round(t_skills_ms, 1),
             "lead_ms": round(t_lead_ms, 1),
+            "ui_ms": round(t_ui_ms, 2),
             "mode": scan_mode,
         }
 
